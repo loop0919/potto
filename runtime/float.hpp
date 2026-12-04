@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
+// potto.hpp から読み込む部品で、単独では完結しない（ほかの部品を potto.hpp の順に前提とする）。
 // float（double）の計算と表示。CPython の floatobject.c の振る舞いをなぞる。
 // 0 での割り算、負の数の小数乗、累乗のあふれは、Python では例外なので、どちらのモードでも止まる。
 #pragma once
@@ -22,8 +23,10 @@ inline f64 truediv(i64 a, i64 b) {
   if (a >= -exact && a <= exact && b >= -exact && b <= exact) return static_cast<f64>(a) / static_cast<f64>(b);
   const bool negative = (a < 0) != (b < 0);
   const u64 ua = a < 0 ? 0 - static_cast<u64>(a) : static_cast<u64>(a);
-  const u64 ub = b < 0 ? 0 - static_cast<u64>(b) : static_cast<u64>(b);
-  // ここでは ua > 2**53 か ub > 2**53 なので、ua も ub も 0 ではない。
+  const u64 ub = b < 0 ? 0 - static_cast<u64>(b) : static_cast<u64>(b);  // b != 0 なので ub > 0
+  // 0 / b は 0.0 で、符号は b の符号（Python で 0 / -10**18 は -0.0）。
+  // ここで返さないと、下で __builtin_clzll(0)（未定義動作）を呼んでしまう。
+  if (ua == 0) return negative ? -0.0 : 0.0;
   const int la = 64 - __builtin_clzll(ua);
   const int lb = 64 - __builtin_clzll(ub);
   // 商の整数部分が 55 ビット以上（64 ビット未満）になるように、割られる数をずらす。

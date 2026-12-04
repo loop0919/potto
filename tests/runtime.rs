@@ -1,6 +1,7 @@
 //! ランタイム（runtime/*.hpp）のテスト。runtime/tests の C++ を g++ でコンパイルして動かす。
 //!
-//! - `runtime_test.cpp`：単体テスト。POTTO_CHECKED=1 と 0、-O0 と -O2 の4通りで、終了コード 0 になること。
+//! - `runtime_test.cpp`：単体テスト。POTTO_CHECKED=1 と 0、-O0 と -O2 の4通りと、UBSan をつけた2通りで、
+//!   終了コード 0 になること。
 //! - `overflow_message.cpp`：桁あふれの文言と終了コード。
 //! - `cases.cpp`：実行時エラー・入出力の小さなプログラム。run（POTTO_CHECKED=1、-O0）と
 //!   build（POTTO_CHECKED=0、-O2）の2通りで、標準出力・標準エラー・終了コードを確かめる。
@@ -21,11 +22,17 @@ fn runtime_dir() -> PathBuf {
 
 /// `runtime/tests/{name}.cpp` をコンパイルし、実行ファイルのパスを返す。
 fn compile(name: &str, opt: &str, checked: bool) -> PathBuf {
+    compile_with(name, opt, checked, &[], "")
+}
+
+/// `compile` に g++ のフラグ `extra` を足したもの。`tag` は実行ファイルの名前を分けるために使う。
+fn compile_with(name: &str, opt: &str, checked: bool, extra: &[&str], tag: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtime");
     std::fs::create_dir_all(&dir).unwrap();
-    let exe = dir.join(format!("{name}-{opt}-checked{}", u8::from(checked)));
+    let exe = dir.join(format!("{name}-{opt}-checked{}{tag}", u8::from(checked)));
     let out = Command::new("g++")
         .args(FLAGS)
+        .args(extra)
         .arg(format!("-{opt}"))
         .arg(format!("-DPOTTO_CHECKED={}", u8::from(checked)))
         .arg(format!("-I{}", runtime_dir().display()))
@@ -104,6 +111,36 @@ fn unit_unchecked_o2() {
     unit("O2", false);
 }
 
+/// 未定義動作（符号つきの桁あふれ、範囲外のシフト、__builtin_clz(0) など）がないことを UBSan で確かめる。
+fn unit_ubsan(checked: bool) {
+    let exe = compile_with(
+        "runtime_test",
+        "O1",
+        checked,
+        &["-fsanitize=undefined,builtin", "-fno-sanitize-recover=all"],
+        "-ubsan",
+    );
+    let out = run(&exe, &[], b"");
+    assert_eq!(
+        out.code,
+        Some(0),
+        "runtime_test（UBSan）が失敗しました:\n{}{}",
+        out.stdout,
+        out.stderr
+    );
+    assert_eq!(out.stderr, "");
+}
+
+#[test]
+fn unit_ubsan_checked() {
+    unit_ubsan(true);
+}
+
+#[test]
+fn unit_ubsan_unchecked() {
+    unit_ubsan(false);
+}
+
 #[test]
 fn overflow_message() {
     let exe = compile("overflow_message", "O0", true);
@@ -140,6 +177,7 @@ use Want::{Exit, Fail, Out, Skip};
 const ZERO: &str = "0 で割りました";
 const OVERFLOW: &str = "整数があふれました";
 const EOF: &str = "入力が足りません";
+const NO_MEMORY: &str = "メモリが足りません";
 
 /// (ケース名, 標準入力, run での結果, build での結果)
 const CASES: &[(&str, &str, Want, Want)] = &[
@@ -320,17 +358,24 @@ const CASES: &[(&str, &str, Want, Want)] = &[
         Out("-4611686018427387904\n"),
     ),
     ("lshift_overflow_big", "", Fail(OVERFLOW, ""), Out("0\n")),
+    // 入力や float から int に変えた値があふれるときは、build でも止まる（黙って違う値を読まない）。
     (
         "int_from_str_overflow",
         "",
         Fail(OVERFLOW, ""),
-        Out("-9223372036854775808\n"),
+        Fail(OVERFLOW, ""),
     ),
     (
         "int_from_float_overflow",
         "",
         Fail(OVERFLOW, ""),
-        Out("-8446744073709551616\n"),
+        Fail(OVERFLOW, ""),
+    ),
+    (
+        "input",
+        "9223372036854775808 1",
+        Fail(OVERFLOW, ""),
+        Fail(OVERFLOW, ""),
     ),
     // 範囲外の添字と assert は run だけ検査する。
     (
@@ -372,6 +417,14 @@ const CASES: &[(&str, &str, Want, Want)] = &[
     ),
     ("exit_code", "", Exit(3, "bye\n"), Exit(3, "bye\n")),
     ("exit_wrap", "", Exit(3, ""), Exit(3, "")),
+    // C++ の例外（メモリの確保の失敗など）は、異常終了ではなく実行時エラーにする。
+    ("repeat_huge", "", Fail(NO_MEMORY, ""), Fail(NO_MEMORY, "")),
+    (
+        "throw_bad_alloc",
+        "",
+        Fail(NO_MEMORY, ""),
+        Fail(NO_MEMORY, ""),
+    ),
     ("print", "", Out(PRINT_OUT), Out(PRINT_OUT)),
     // 入力。CRLF の行、最後に改行がない行、トークンの後の行。
     (
@@ -424,7 +477,12 @@ const CASES: &[(&str, &str, Want, Want)] = &[
         Out("1.5\n-0.0\ninf\n10\nabc\n-7\n"),
         Out("1.5\n-0.0\ninf\n10\nabc\n-7\n"),
     ),
+    ("input_mixed", MIXED_IN, Out(MIXED_OUT), Out(MIXED_OUT)),
 ];
+
+/// input_mixed の入力と出力。トークンと行を交互に読む。
+const MIXED_IN: &str = "12 \r\nab c\r\n 3\n4 x y\n\nlast";
+const MIXED_OUT: &str = "12\n'ab c'\n3\n4\n' x y'\n''\n'last'\n";
 
 /// python3 -c 'print(1, 2.5, True, None, "s", (1, "a")); ...' と同じ出力。
 const PRINT_OUT: &str = "1 2.5 True None s (1, 'a')\n\
@@ -493,6 +551,98 @@ fn big_input_and_output() {
         want.push_str(&"x".repeat(200000));
         want.push_str("\nend\n");
         assert!(out.stdout == want, "print_many の出力が違います");
+    }
+}
+
+/// 入力が1バイトずつ届いても（read(2) が1バイトずつ返しても）、まとめて届いたときと同じに読む。
+#[test]
+fn dripped_input() {
+    for checked in [true, false] {
+        let mut child = Command::new(cases(checked))
+            .arg("input_mixed")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || {
+            for &b in MIXED_IN.as_bytes() {
+                if pipe.write_all(&[b]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        let out = child.wait_with_output().unwrap();
+        writer.join().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), MIXED_OUT);
+    }
+}
+
+/// 標準出力がノンブロッキングでパイプが詰まっても、出力を捨てずに書き切る。
+#[test]
+fn nonblocking_output() {
+    for checked in [true, false] {
+        let child = Command::new(cases(checked))
+            .arg("nonblocking_output")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // 読まずに待って、パイプを詰まらせる。
+        std::thread::sleep(Duration::from_millis(300));
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut want = String::new();
+        for i in 0..200000 {
+            want.push_str(&format!("{i}\n"));
+        }
+        want.push_str("end\n");
+        assert!(
+            out.stdout == want.as_bytes(),
+            "出力が欠けました（{} バイト、期待は {} バイト）",
+            out.stdout.len(),
+            want.len()
+        );
+    }
+}
+
+/// 標準入力がノンブロッキングでも、まだ届いていない入力を入力の終わりと取り違えない。
+#[test]
+fn nonblocking_input() {
+    for checked in [true, false] {
+        let mut child = Command::new(cases(checked))
+            .arg("nonblocking_input")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = pipe.write_all(b"21\n");
+        drop(pipe);
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n");
     }
 }
 

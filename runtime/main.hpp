@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
+// potto.hpp から読み込む部品で、単独では完結しない（ほかの部品を potto.hpp の順に前提とする）。
 // プログラムの入り口。深い再帰でも落ちないように、大きなスタックを持つスレッドで動かす。
 #pragma once
 #include "io.hpp"
@@ -11,9 +12,19 @@ struct MainArgs {
   int result;
 };
 
+// body を呼ぶ。C++ の例外（メモリの確保の失敗 std::bad_alloc、大きすぎる文字列の std::length_error など）は、
+// 異常終了させずに実行時エラーにする。ランタイムがほかの例外を投げることはないが、来たら同じ文言で止める。
+inline int call_body(int (*body)()) {
+  try {
+    return body();
+  } catch (const std::exception&) {
+    fail(msg::out_of_memory);
+  }
+}
+
 inline void* run_body(void* p) {
   auto* args = static_cast<MainArgs*>(p);
-  args->result = args->body();
+  args->result = call_body(args->body);
   return nullptr;
 }
 }  // namespace detail
@@ -34,7 +45,7 @@ inline int run_main(int (*body)()) {
     }
     pthread_attr_destroy(&attr);
   }
-  if (!ran) args.result = body();
+  if (!ran) args.result = detail::call_body(body);
   flush();
   return args.result;
 }

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
+// potto.hpp から読み込む部品で、単独では完結しない（flush は io.hpp で定義する）。
 // potto のランタイムの土台：型、実行時エラー、利用者に見せる文言。
 #pragma once
 #include <bits/stdc++.h>
+#include <poll.h>
 #include <pthread.h>
 #include <unistd.h>
 
@@ -37,6 +39,7 @@ inline constexpr std::string_view assert_failed = "assert が失敗しました"
 inline constexpr std::string_view pow_no_inverse = "pow の逆元がありません";
 inline constexpr std::string_view negative_float_pow = "負の数を小数で累乗できません";
 inline constexpr std::string_view float_overflow = "小数があふれました";
+inline constexpr std::string_view out_of_memory = "メモリが足りません";
 
 inline Str index_out_of_range(i64 i, i64 n) {
   return "添字 " + std::to_string(i) + " は長さ " + std::to_string(n) + " の範囲外です";
@@ -53,15 +56,23 @@ inline Str bad_int_base(i64 base) {
 }  // namespace msg
 
 namespace detail {
-// fd に n バイトをすべて書く。短い書き込みと EINTR は続きを書き、ほかの失敗ではあきらめる。
+// fd がノンブロッキングで、読み書きできる状態になっていないとき（EAGAIN）に、なるまで待つ。
+inline void wait_fd(int fd, short events) {
+  pollfd p{fd, events, 0};
+  ::poll(&p, 1, -1);  // EINTR で戻っても、呼び出し側がもう一度読み書きを試す
+}
+
+// fd に n バイトをすべて書く。短い書き込み・EINTR・EAGAIN は続きを書き、ほかの失敗（EPIPE など）ではあきらめる。
 inline void write_all(int fd, const char* p, std::size_t n) {
   while (n > 0) {
-    ssize_t w = ::write(fd, p, n);
+    const ssize_t w = ::write(fd, p, n);
     if (w > 0) {
       p += w;
       n -= static_cast<std::size_t>(w);
     } else if (w < 0 && errno == EINTR) {
       continue;
+    } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      wait_fd(fd, POLLOUT);
     } else {
       return;
     }

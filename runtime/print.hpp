@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
+// potto.hpp から読み込む部品で、単独では完結しない（ほかの部品を potto.hpp の順に前提とする）。
 // str()・repr()・bool()・print()。表示は Python と同じ文字列にする。
 #pragma once
 #include "float.hpp"

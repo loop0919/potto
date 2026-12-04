@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 // 実行時エラーと入出力を確かめる小さなプログラム。tests/runtime.rs が第1引数でどれを動かすか選ぶ。
+#include <fcntl.h>
+
 #include "potto.hpp"
 
 using pt::f64;
@@ -69,6 +71,7 @@ static int body() {
   else if (w == "ipow_overflow") show(pt::ipow(v(2), v(63)));
   else if (w == "lshift_overflow") show(pt::lshift(v(3), v(62)));
   else if (w == "lshift_overflow_big") show(pt::lshift(v(1), v(64)));
+  // 文字列や float から int に変えた値のあふれは、build でも止まる。
   else if (w == "int_from_str_overflow") show(pt::int_from_str(Str("9223372036854775808")));
   else if (w == "int_from_float_overflow") show(pt::int_from_float(vf(1e19)));
   // 範囲外の添字と assert。run だけ検査する。
@@ -81,6 +84,15 @@ static int body() {
   else if (w == "flush_on_fail") { show(Str("partial")); show(pt::floordiv(v(1), v(0))); }
   else if (w == "exit_code") { show(Str("bye")); pt::exit(v(3)); }
   else if (w == "exit_wrap") pt::exit(v(259));
+  // C++ の例外は「メモリが足りません」で止まる。
+  else if (w == "repeat_huge") show(pt::str_repeat(Str("ab"), v(INT64_C(1) << 62)));
+  else if (w == "throw_bad_alloc") throw std::bad_alloc();
+  // ノンブロッキングの標準出力でも、出力を捨てずに書き切る。
+  else if (w == "nonblocking_output") {
+    ::fcntl(1, F_SETFL, ::fcntl(1, F_GETFL) | O_NONBLOCK);
+    for (i64 i = 0; i < 200000; ++i) show(i);
+    show(Str("end"));
+  }
   else if (w == "print") {
     pt::print(" ", "\n", i64{1}, 2.5, true, pt::None{}, Str("s"), std::tuple<i64, Str>{1, "a"});
     pt::print(", ", "!\n", i64{0}, -0.0, 1e16, 1e-5);
@@ -127,6 +139,19 @@ static int body() {
     show(sum);
     show(i64(pt::input_line().size()));
     show(pt::input_line());
+  } else if (w == "input_mixed") {
+    // トークンと行を混ぜて読む。
+    show(pt::read_int());
+    show(pt::repr(pt::input_line()));
+    show(pt::read_int());
+    show(pt::read_int());
+    show(pt::repr(pt::input_line()));
+    show(pt::repr(pt::input_line()));
+    show(pt::repr(pt::input_line()));
+  } else if (w == "nonblocking_input") {
+    // ノンブロッキングの標準入力でも、入力の終わりと取り違えずに待つ。
+    ::fcntl(0, F_SETFL, ::fcntl(0, F_GETFL) | O_NONBLOCK);
+    show(pt::mul(pt::read_int(), 2));
   } else if (w == "interactive") {
     show(Str("?"));
     i64 x = pt::read_int();

@@ -114,12 +114,6 @@ static void int_semantics() {
     CHECK(pt::ipow(3, 41) == -420491770248316829LL);  // 3**41 を 2**64 で割った余りを符号つきにした値
     CHECK(pt::lshift(1, 64) == 0);
     CHECK(pt::lshift(3, 62) == -4611686018427387904LL);
-    CHECK(pt::int_from_str("9223372036854775808") == INT64_MIN);
-    CHECK(pt::int_from_str("18446744073709551617") == 1);
-    CHECK(pt::int_from_str("99999999999999999999999") == 200376420520689663LL);
-    CHECK(pt::int_from_float(1e19) == -8446744073709551616LL);
-    CHECK(pt::int_from_float(-1e19) == 8446744073709551616LL);
-    CHECK(pt::int_from_float(1.8446744073709552e19) == 0);
   }
 }
 
@@ -223,6 +217,7 @@ static void float_ops() {
       {INT64_MIN, 3LL, -3.0744573456182584e+18}, {7LL, 2LL, 3.5}, {-7LL, 2LL, -3.5},
       {INT64_MAX, 1LL, 9.223372036854776e+18}, {1LL, INT64_MAX, 1.0842021724855044e-19},
       {1LL, INT64_MIN, -1.0842021724855044e-19}, {9007199254740993LL, 9007199254740995LL, 0.9999999999999998},
+      {0LL, 1LL << 60, 0.0}, {0LL, -(1LL << 60), -0.0}, {0LL, INT64_MIN, -0.0},
   };
   for (auto& d : idivs) CHECK(same(pt::truediv(d.a, d.b), d.want));
   CHECK(same(pt::truediv(1.0, 4.0), 0.25));

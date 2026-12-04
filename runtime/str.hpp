@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
+// potto.hpp から読み込む部品で、単独では完結しない（ほかの部品を potto.hpp の順に前提とする）。
 // str の操作。str はバイト列として扱う（添字と長さは1バイトずつ）。ord と chr だけは UTF-8 の1文字を扱う。
 #pragma once
 #include "core.hpp"

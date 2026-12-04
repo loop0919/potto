@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
+// potto.hpp から読み込む部品で、単独では完結しない（ほかの部品を potto.hpp の順に前提とする）。
 // 標準入出力。どちらも read(2)・write(2) と自前のバッファで行う。
 // 出力は、標準入力から読み込む直前・exit・fail・run_main の終わりに送り出す（インタラクティブ問題で止まらないように）。
 #pragma once
@@ -44,7 +45,11 @@ inline bool in_fill() {
       return true;
     }
     if (r < 0 && errno == EINTR) continue;
-    in_eof = true;  // 読めないときも入力の終わりとして扱う
+    if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {  // ノンブロッキングでまだ届いていない
+      wait_fd(0, POLLIN);
+      continue;
+    }
+    in_eof = true;  // ほかの失敗は入力の終わりとして扱う
     return false;
   }
 }

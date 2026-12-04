@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
+// potto.hpp から読み込む部品で、単独では完結しない（ほかの部品を potto.hpp の順に前提とする）。
 // int（64 ビット）の計算。値の意味は常に Python と同じにする。
-// 桁あふれは POTTO_CHECKED のときだけ検査し、検査しないときは 2**64 を法として巻き戻る（未定義動作にしない）。
-// 0 での割り算など、Python で例外になるものは、どちらのモードでも止まる。
+// 計算の桁あふれは POTTO_CHECKED のときだけ検査し、検査しないときは 2**64 を法として巻き戻る（未定義動作にしない）。
+// 0 での割り算など、Python で例外になるものと、文字列や float から読んだ値が 64 ビットに収まらないものは、
+// どちらのモードでも止まる。
 #pragma once
 #include "core.hpp"
 
@@ -220,6 +222,7 @@ inline ParseInt parse_int(std::string_view s, i64 base, i64& out) {
 }  // namespace detail
 
 // int(s, base)。読めなければ止まる（文言には渡された s をそのまま入れる）。
+// 値が 64 ビットに収まらなければ、build でも止まる。入力の数を黙って別の値として読まないためである。
 inline i64 int_from_str(std::string_view s, i64 base = 10) {
   if (base != 0 && (base < 2 || base > 36)) [[unlikely]]
     fail(msg::bad_int_base(base));
@@ -230,25 +233,21 @@ inline i64 int_from_str(std::string_view s, i64 base = 10) {
     case detail::ParseInt::bad:
       fail(msg::bad_int(s));
     case detail::ParseInt::overflow:
-      if constexpr (checked) detail::overflow();
-      break;
+      detail::overflow();
   }
   return v;
 }
 
 // int(x)。0 の向きに切り捨てる。無限大と NaN は Python と同じく止まる。
+// 値が 64 ビットに収まらなければ、build でも止まる（int_from_str と同じ理由）。
 inline i64 int_from_float(f64 x) {
   if (std::isnan(x)) [[unlikely]]
     fail(msg::float_to_int("nan"));
   if (std::isinf(x)) [[unlikely]]
     fail(msg::float_to_int(x > 0 ? "inf" : "-inf"));
-  if (x >= -0x1p63 && x < 0x1p63) [[likely]]
-    return static_cast<i64>(x);
-  if constexpr (checked) detail::overflow();
-  // |x| >= 2**63 の double は 2**11 の倍数の整数なので、次の計算はどれも誤差なく行える。
-  f64 r = std::fmod(x, 0x1p64);
-  if (r < 0) r += 0x1p64;
-  return static_cast<i64>(static_cast<u64>(r));
+  if (!(x >= -0x1p63 && x < 0x1p63)) [[unlikely]]
+    detail::overflow();
+  return static_cast<i64>(x);
 }
 
 }  // namespace pt
