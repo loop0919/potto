@@ -15,18 +15,28 @@ export POTTO_CACHE_DIR="$cache"
 now() { date +%s.%N; }
 median() { sort -n | awk '{a[NR]=$1} END {print a[int((NR+1)/2)]}'; }
 
+# 失敗したら、速く見える偽の時間を出さないように、スクリプトごと止める。
+run_once() {
+    local status=0
+    POTTO_NO_BIN_CACHE=1 "$potto" run "$1" </dev/null >/dev/null || status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "$2で失敗しました：-O$opt、$1（終了コード $status）" >&2
+        exit 1
+    fi
+}
+
 printf '| 最適化 |'; for p in "${programs[@]}"; do printf ' %s |' "$(basename "$p")"; done; printf '\n'
 printf '| --- |'; for _ in "${programs[@]}"; do printf ' --- |'; done; printf '\n'
 for opt in 0 1 2; do
     export POTTO_RUN_OPT=$opt
     # ヘッダーの事前コンパイルを済ませる（キャッシュなしの1回目）。
-    for p in "${programs[@]}"; do POTTO_NO_BIN_CACHE=1 "$potto" run "$p" </dev/null >/dev/null 2>&1 || true; done
+    for p in "${programs[@]}"; do run_once "$p" ウォームアップ; done
     printf '| -O%s |' "$opt"
     for p in "${programs[@]}"; do
         times=""
         for _ in $(seq $runs); do
             s=$(now)
-            POTTO_NO_BIN_CACHE=1 "$potto" run "$p" </dev/null >/dev/null 2>&1 || true
+            run_once "$p" 計測
             e=$(now)
             times+="$(awk -v a="$s" -v b="$e" 'BEGIN{print b-a}')"$'\n'
         done

@@ -8,7 +8,7 @@ AtCoder 向けに、Python のように書いて C++ に変換する言語です
 cargo install --path .
 ```
 
-`run` には g++ が必要です。場所を変えるときは環境変数 `POTTO_CXX` で指定します。
+`run` には g++ が必要です（なければ「g++ が見つかりません」と出て、終了コード 1）。`build` と `check` は要りません。場所を変えるときは環境変数 `POTTO_CXX` で指定します。
 
 ## コマンド
 
@@ -18,7 +18,13 @@ cargo install --path .
 | `potto build main.pto -o submit.cpp` | 提出用の C++ を作る（`-o` を省くと標準出力） |
 | `potto check main.pto` | 書き方と型だけを調べる |
 
-- 終了コード：0 は成功、1 は失敗（書き方の誤り、実行時エラー、使い方の誤り）。
+| 終了コード | 意味 |
+| --- | --- |
+| 0 | 成功（`run` は、プログラム自身の終了コード） |
+| 1 | 書き方・型の誤り、使い方の誤り、g++ が見つからない（`check` は誤りが1つでもあれば 1） |
+| 2 | 内部エラー（生成した C++ を g++ が通せなかった。C++ と g++ の出力を保存する） |
+
+- `run` は、プログラムが終了コードを返せばそれをそのまま返し、シグナルで死んだら 128 + シグナル番号を返します。
 - `build` の出力は、先頭が https://github.com/loop0919/potto へのリンクのコメントで、元のソースもコメントとして入ります。
 
 ## justfile の例
@@ -31,17 +37,13 @@ sub:
     potto build main.pto -o submit.cpp && powershell.exe -NoProfile -Command "Get-Content -Raw -Encoding UTF8 '$(wslpath -w submit.cpp)' | Set-Clipboard"
 ```
 
-WSL で提出用のコードをクリップボードに送るには、次のように書きます。
-
-```sh
-potto build main.pto -o submit.cpp && powershell.exe -NoProfile -Command "Get-Content -Raw -Encoding UTF8 '$(wslpath -w submit.cpp)' | Set-Clipboard"
-```
+`sub` は WSL 用です。提出用のコードをクリップボードに送ります。
 
 ## まだできないこと
 
 以下は後の計画で対応します。
 
-- リスト・辞書・集合、内包表記、lambda、f 文字列、スライス、class
+- リスト・辞書・集合、内包表記、無名関数（`x => e`）、f 文字列、スライス、class
 - `collections`・`heapq` などのライブラリ、`math`
 - `input = sys.stdin.readline`
 
