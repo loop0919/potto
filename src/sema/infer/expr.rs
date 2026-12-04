@@ -14,9 +14,11 @@ use crate::syntax::ast::*;
 pub(super) struct CallArgs {
     pub(super) pos: Vec<(Type, Span)>,
     pub(super) kw: Vec<(String, Type, Span)>,
+    /// 引数の書き方の診断（知らない名前・同じ名前を2回・置けない `=`）を出した。
+    pub(super) bad: bool,
 }
 
-impl Infer {
+impl Infer<'_> {
     /// 式の型を決め、今のコードに記録する。
     pub(super) fn expr(&mut self, e: &Expr) -> Type {
         let t = self.expr_kind(e);
@@ -213,20 +215,6 @@ impl Infer {
         }
     }
 
-    /// 関数の呼び出し。**Task 9 がここを書き換える**（インスタンスを作り、`OpImpl::Call` を書く）。
-    /// 今は引数の式だけをたどり、診断を出さずに毒を返す（毒があるので check は Checked を
-    /// 作らない）。
-    pub(super) fn infer_user_call(&mut self, _e: &Expr, _def: NodeId, args: &[Arg]) -> Type {
-        for a in args {
-            match a {
-                Arg::Positional(x) | Arg::Keyword(_, x) | Arg::Inclusive(x) | Arg::Star(x) => {
-                    self.expr(x);
-                }
-            }
-        }
-        self.poison()
-    }
-
     /// 関数でない値の呼び出し（`x()` など）。
     fn call_value(&mut self, e: &Expr, func: &Expr) -> Type {
         let t = self.expr(func);
@@ -287,6 +275,7 @@ impl Infer {
         let mut out = CallArgs {
             pos: Vec::new(),
             kw: Vec::new(),
+            bad: false,
         };
         for a in args {
             match a {
@@ -294,6 +283,7 @@ impl Infer {
                 Arg::Inclusive(x) => {
                     if !(range && out.pos.len() < 2) {
                         self.error(msg::inclusive_misplaced(), x.span);
+                        out.bad = true;
                     }
                     out.pos.push((self.expr(x), x.span));
                 }
@@ -302,8 +292,10 @@ impl Infer {
                     let t = self.expr(x);
                     if !kws.contains(&k.name.as_str()) {
                         self.error(msg::unknown_kw(fname, &k.name), k.span);
+                        out.bad = true;
                     } else if out.kw.iter().any(|(n, _, _)| *n == k.name) {
                         self.error(msg::syntax(&msg::detail_repeated_kw(&k.name)), k.span);
+                        out.bad = true;
                     } else {
                         out.kw.push((k.name.clone(), t, x.span));
                     }
@@ -360,7 +352,7 @@ impl Infer {
             Builtin::Int => &["base"],
             _ => &[],
         };
-        let Some(CallArgs { pos, kw }) = self.call_args(name, args, kws, false) else {
+        let Some(CallArgs { pos, kw, .. }) = self.call_args(name, args, kws, false) else {
             return self.poison();
         };
         if !self.arity_ok(name, b.arity(), pos.len(), e.span) {
@@ -500,6 +492,7 @@ impl Infer {
             }
             Rule::Index(lit) => self.index_rule(*lit, args, &heads, span),
             Rule::Call(b) => self.builtin_rule(*b, &heads, span),
+            Rule::UserCall { def, real } => self.user_call_rule(*def, *real, args, span),
         }
     }
 

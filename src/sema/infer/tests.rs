@@ -61,7 +61,7 @@ pub(super) fn errs(src: &str) -> Vec<String> {
 
 // ---- 式の位置を集める（ops と expr_types を確かめるため） ----
 
-fn walk_stmts(ss: &[Stmt], out: &mut Vec<(NodeId, Span)>) {
+pub(super) fn walk_stmts(ss: &[Stmt], out: &mut Vec<(NodeId, Span)>) {
     for s in ss {
         out.push((s.id, s.span));
         match &s.kind {
@@ -100,6 +100,7 @@ fn walk_stmts(ss: &[Stmt], out: &mut Vec<(NodeId, Span)>) {
                 walk_expr(test, out);
                 msg.iter().for_each(|m| walk_expr(m, out));
             }
+            StmtKind::Return(Some(e)) => walk_expr(e, out),
             _ => {}
         }
     }
@@ -320,7 +321,7 @@ fn mismatch_labels() {
     assert_eq!(secondary.message, "ここで int になっています");
 }
 
-fn text_of(file: &SourceFile, sp: Span) -> &str {
+pub(super) fn text_of(file: &SourceFile, sp: Span) -> &str {
     &file.text[sp.start as usize..sp.end as usize]
 }
 
@@ -686,7 +687,7 @@ mod deferred {
 
     const SP: Span = Span { start: 0, end: 0 };
 
-    fn new() -> Infer {
+    fn new() -> Infer<'static> {
         Infer::new(Resolution::default())
     }
 
@@ -953,15 +954,17 @@ fn nested_destructuring_and_annotated_tuple() {
 }
 
 #[test]
-fn defs_are_left_for_task_9() {
-    // 関数の本体はまだ検査しない。呼び出しのないプログラムは通る。
+fn defs_and_calls_are_checked() {
+    // 呼ばれない関数は診断だけのために検査する。x の型は決めないので、x + "a" は誤りにしない。
     assert_eq!(types("def f(x):\n  return x + \"a\"\nn = 1\n"), "n: int");
-    // 関数の呼び出しはまだ型を決められないので、Checked を作らない（診断も出さない）。
+    // 関数の呼び出しはインスタンスになり、Checked を作る（詳しいテストは func.rs）。
     let file = SourceFile::new("t.pto", "def f():\n  return 1\nprint(f() + 1)\n");
     let (m, _) = parse(&file);
     let (c, ds) = check(&m, &file);
-    assert!(c.is_none());
-    assert!(ds.is_empty());
+    assert!(ds.is_empty(), "{ds:?}");
+    let c = c.expect("Checked がない");
+    assert_eq!(c.instances.len(), 1);
+    assert_eq!(show(&c.instances[0].ret), "int");
 }
 
 #[test]

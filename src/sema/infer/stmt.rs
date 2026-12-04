@@ -10,7 +10,7 @@ use crate::sema::types::Type;
 use crate::source::Span;
 use crate::syntax::ast::*;
 
-impl Infer {
+impl Infer<'_> {
     pub(super) fn stmts(&mut self, ss: &[Stmt]) {
         for s in ss {
             self.stmt(s);
@@ -57,8 +57,8 @@ impl Infer {
                 }
             }
             StmtKind::Input(decls) => self.input(decls),
-            // def の本体・既定値・デコレータは Task 9 がたどる。
-            StmtKind::Def(_) => {}
+            // def の本体はインスタンスごとに func.rs がたどる。ここでは既定値の型を記録する。
+            StmtKind::Def(f) => self.def_stmt(s.id, f),
             StmtKind::Break
             | StmtKind::Continue
             | StmtKind::Pass
@@ -68,10 +68,6 @@ impl Infer {
             | StmtKind::Error => {}
         }
     }
-
-    /// **Task 9 がここを書き換える**（関数の本体では戻り値の型と単一化する）。
-    /// モジュール直下の return は、名前解決が return_outside を出した。
-    fn return_stmt(&mut self, _s: &Stmt, _value: Option<&Expr>) {}
 
     // ---- 代入 ----
 
@@ -238,7 +234,7 @@ impl Infer {
     }
 
     /// 型注釈。`int`・`float`・`bool`・`str`・`None`・`tuple[...]` だけ。
-    fn ann_type(&mut self, ann: &TypeExpr) -> Option<Type> {
+    pub(super) fn ann_type(&mut self, ann: &TypeExpr) -> Option<Type> {
         match ann {
             TypeExpr::Name(n) => match n.name.as_str() {
                 "int" => Some(Type::Int),
@@ -363,7 +359,7 @@ impl Infer {
     }
 }
 
-fn type_expr_span(t: &TypeExpr) -> Span {
+pub(super) fn type_expr_span(t: &TypeExpr) -> Span {
     match t {
         TypeExpr::Name(n) => n.span,
         TypeExpr::Generic(n, args) => args.last().map_or(n.span, |a| n.span.to(type_expr_span(a))),

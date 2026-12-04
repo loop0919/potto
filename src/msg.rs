@@ -171,6 +171,10 @@ pub fn detail_bad_input_line() -> String {
 pub fn detail_repeated_kw(name: &str) -> String {
     format!("`{name}=` を2回以上書いています")
 }
+/// 同じ引数に、位置引数と名前つき引数の両方で値を渡した（Python では TypeError）。
+pub fn detail_arg_twice(name: &str) -> String {
+    format!("`{name}` に値を2回渡しています")
+}
 
 #[cfg(test)]
 mod tests {

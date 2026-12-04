@@ -1,13 +1,18 @@
-//! 型推論。式は expr.rs、文は stmt.rs。
+//! 型推論。式は expr.rs、文は stmt.rs、関数（呼び出しごとのインスタンス）は func.rs。
 //!
 //! モジュールを上から順にたどり、式ごとに型を決めて、今たどっているコードの `Body` に書く。
 //! 演算子や組み込み関数の引数の型がその時点でまだ変数なら、制約（`Deferred`）として保留し、
 //! たどり終えた後に `solve` で解き直す。
 //!
+//! 順番：def の引数の型注釈と既定値 → モジュール直下（呼び出しのたびにインスタンスを作って本体を
+//! 検査する）→ `solve`（既定の型を入れる）→ unresolved → 呼ばれない関数の、診断だけのための検査
+//! （既定の型は入れない）。
+//!
 //! 診断を出した式の型は「毒」の型変数にする。毒の型を使う演算は診断を重ねず、毒の型が
 //! 最後まで決まらなくても `unresolved` を出さない（1つの誤りに診断は1つ）。
 
 mod expr;
+mod func;
 mod stmt;
 #[cfg(test)]
 mod tests;
@@ -17,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use crate::diag::{Diagnostic, has_errors};
 use crate::msg;
 use crate::sema::builtins::Builtin;
-use crate::sema::checked::{Body, Checked, CmpImpl, OpImpl};
+use crate::sema::checked::{Body, Checked, CmpImpl, Instance, OpImpl};
 use crate::sema::resolve::{Owner, Resolution, VarId, VarKind, resolve};
 use crate::sema::types::{TyVar, Type, TypeStore};
 use crate::source::{SourceFile, Span};
@@ -32,9 +37,13 @@ use crate::syntax::ast::{BinOp, CmpOp, Module, NodeId, UnaryOp};
 pub fn check(module: &Module, src: &SourceFile) -> (Option<Checked>, Vec<Diagnostic>) {
     let (res, mut diags) = resolve(module, src);
     let mut inf = Infer::new(res);
+    inf.collect_defs(module);
     inf.stmts(&module.body);
     inf.solve(None);
     inf.report_unresolved();
+    // 呼ばれない関数の検査は、unresolved を出した後に行う。この検査が実のコードの決まらない
+    // 型変数を決めてしまっても、unresolved を見逃さないため。
+    inf.check_uncalled();
     diags.append(&mut inf.diags);
     let mut checked = None;
     // 毒は、どこかで診断を出した式にだけ作る。構文の診断は diags に入らないので、毒が
@@ -56,14 +65,16 @@ fn sort_unique(mut diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
     diags
 }
 
-/// 1つのコード（モジュール直下か、Task 9 の関数のインスタンス）の検査結果と、途中の情報。
+/// 1つのコード（モジュール直下、関数のインスタンス、呼ばれない関数の検査）の検査結果と、途中の情報。
 pub(super) struct Slot {
     pub(super) body: Body,
     /// 型を記録した式と位置（記録した順）。unresolved の診断に使う。
     order: Vec<(NodeId, Span)>,
     /// 比較の式の id → 段ごとの結果。すべて決まったら ops に入れる。
     stages: HashMap<NodeId, Vec<Option<CmpImpl>>>,
-    /// false なら、このコードの式には unresolved を出さない（Task 9 の、呼ばれない関数の検査）。
+    /// true なら実のコード（モジュール直下と、そこから呼んだインスタンス）。false なら、呼ばれない
+    /// 関数の、診断だけのための検査。このコードの式には unresolved を出さず、ここからの呼び出しで
+    /// 作るインスタンスも Checked に入れない。
     pub(super) report_unresolved: bool,
 }
 
@@ -92,6 +103,12 @@ pub(super) enum Rule {
     /// 引数の型で中身を選ぶ組み込み関数（1引数の int・float・abs・len・pow・divmod・min・max）。
     /// min と max の引数は、すべての引数を単一化した型1つ。
     Call(Builtin),
+    /// 関数の呼び出し。引数は、既定値で埋めた後のすべての引数。型がすべて決まったら
+    /// インスタンスを選ぶ（なければ作る）。`real` は、呼んだコードが実のコードか。
+    UserCall {
+        def: NodeId,
+        real: bool,
+    },
 }
 
 /// 添字の式が整数リテラル（負も可）かどうか。
@@ -129,7 +146,7 @@ pub(super) enum Impl {
     Stage(usize, CmpImpl),
 }
 
-pub(super) struct Infer {
+pub(super) struct Infer<'a> {
     pub(super) res: Resolution,
     pub(super) store: TypeStore,
     pub(super) diags: Vec<Diagnostic>,
@@ -143,10 +160,18 @@ pub(super) struct Infer {
     /// 毒の型変数。代表が決まっていなければ、その代表も毒とみなす。1つでもあれば
     /// Checked を作らない。
     poison: Vec<TyVar>,
+    /// モジュール直下の def（def 文の id → 引数の型注釈と既定値）。
+    defs: HashMap<NodeId, func::DefInfo<'a>>,
+    /// 作ったインスタンス（作った順）。番号は `OpImpl::Call` の番号。
+    insts: Vec<func::Inst>,
+    /// 今検査している関数の戻り値の型。モジュール直下では None。
+    ret: Option<Type>,
+    /// 今検査している関数の本体の入れ子の深さ。
+    depth: usize,
 }
 
-impl Infer {
-    pub(super) fn new(res: Resolution) -> Infer {
+impl<'a> Infer<'a> {
+    pub(super) fn new(res: Resolution) -> Infer<'a> {
         Infer {
             res,
             store: TypeStore::new(),
@@ -156,6 +181,10 @@ impl Infer {
             cur: 0,
             pending: Vec::new(),
             poison: Vec::new(),
+            defs: HashMap::new(),
+            insts: Vec::new(),
+            ret: None,
+            depth: 0,
         }
     }
 
@@ -472,6 +501,7 @@ impl Infer {
             store,
             globals,
             slots,
+            insts,
             ..
         } = self;
         let mut ids: Vec<VarId> = globals.keys().copied().collect();
@@ -481,16 +511,35 @@ impl Infer {
             let decl = res.vars[v.0 as usize].decl;
             gs.push((v, zonk_full(&store, &globals[&v], decl)?));
         }
-        let main = slots
-            .into_iter()
-            .next()
-            .expect("モジュール直下のコードがない");
-        let main = finish_body(main, &store, &res)?;
+        // 呼ばれない関数の検査から作ったインスタンスは入れない。番号を詰め直す。
+        let mut index = HashMap::new();
+        for (i, inst) in insts.iter().enumerate() {
+            if inst.real {
+                let n = index.len();
+                index.insert(i, n);
+            }
+        }
+        let mut slots: Vec<Option<Slot>> = slots.into_iter().map(Some).collect();
+        let main = slots[0].take().expect("モジュール直下のコードがない");
+        let mut main = finish_body(main, &store, &res)?;
+        renumber_calls(&mut main, &index);
+        let mut instances = Vec::new();
+        for inst in insts.into_iter().filter(|i| i.real) {
+            let slot = slots[inst.slot].take().expect("インスタンスのコードがない");
+            let mut body = finish_body(slot, &store, &res)?;
+            renumber_calls(&mut body, &index);
+            instances.push(Instance {
+                def: inst.def,
+                params: inst.params,
+                ret: zonk_full(&store, &inst.ret, inst.name_span)?,
+                body,
+            });
+        }
         Ok(Checked {
             res,
             globals: gs,
             main,
-            instances: Vec::new(),
+            instances,
         })
     }
 }
@@ -498,7 +547,7 @@ impl Infer {
 /// 決まっていない引数 k に入れる型。`known` は決まっている引数の型（なければ None）。
 fn default_arg(rule: &Rule, k: usize, known: Option<&Type>) -> Option<Type> {
     Some(match rule {
-        Rule::AndOr => return None,
+        Rule::AndOr | Rule::UserCall { .. } => return None,
         Rule::Index(_) if k == 0 => Type::Str,
         Rule::Index(_) => Type::Int,
         Rule::Stage(CmpOp::In | CmpOp::NotIn, _) | Rule::Call(Builtin::Len) => Type::Str,
@@ -507,7 +556,7 @@ fn default_arg(rule: &Rule, k: usize, known: Option<&Type>) -> Option<Type> {
     })
 }
 
-fn has_var(t: &Type) -> bool {
+pub(super) fn has_var(t: &Type) -> bool {
     match t {
         Type::Var(_) => true,
         Type::Tuple(items) => items.iter().any(has_var),
@@ -518,6 +567,17 @@ fn has_var(t: &Type) -> bool {
 fn zonk_full(store: &TypeStore, t: &Type, span: Span) -> Result<Type, Span> {
     let z = store.zonk(t);
     if has_var(&z) { Err(span) } else { Ok(z) }
+}
+
+/// `OpImpl::Call` の番号を、Checked に入れるインスタンスの番号に直す。
+fn renumber_calls(body: &mut Body, index: &HashMap<usize, usize>) {
+    for op in body.ops.values_mut() {
+        if let OpImpl::Call { instance } = op
+            && let Some(&j) = index.get(instance)
+        {
+            *instance = j;
+        }
+    }
 }
 
 /// コードの型をすべて zonk し、比較の段を ops にまとめる。
