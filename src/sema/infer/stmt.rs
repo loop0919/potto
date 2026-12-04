@@ -1,0 +1,372 @@
+//! 文の型。代入、型注釈、`input:`、`for`。
+
+use super::Infer;
+use super::expr::CallArgs;
+use crate::diag::Diagnostic;
+use crate::msg;
+use crate::sema::builtins::Builtin;
+use crate::sema::resolve::{Ref, VarId};
+use crate::sema::types::Type;
+use crate::source::Span;
+use crate::syntax::ast::*;
+
+impl Infer {
+    pub(super) fn stmts(&mut self, ss: &[Stmt]) {
+        for s in ss {
+            self.stmt(s);
+        }
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        match &s.kind {
+            StmtKind::Expr(e) => {
+                self.expr(e);
+            }
+            StmtKind::Assign { targets, value } => {
+                let t = self.expr(value);
+                for target in targets {
+                    self.assign(target, &t, Some(value), value.span);
+                }
+            }
+            StmtKind::AnnAssign { target, ann, value } => {
+                self.ann_assign(target, ann, value.as_ref())
+            }
+            StmtKind::AugAssign { target, op, value } => self.aug_assign(s, target, *op, value),
+            StmtKind::If { branches, orelse } => {
+                for (cond, body) in branches {
+                    self.expr(cond);
+                    self.stmts(&body.stmts);
+                }
+                if let Some(b) = orelse {
+                    self.stmts(&b.stmts);
+                }
+            }
+            StmtKind::While { cond, body } => {
+                self.expr(cond);
+                self.stmts(&body.stmts);
+            }
+            StmtKind::For { target, iter, body } => {
+                self.for_head(target, iter);
+                self.stmts(&body.stmts);
+            }
+            StmtKind::Return(value) => self.return_stmt(s, value.as_ref()),
+            StmtKind::Assert { test, msg } => {
+                self.expr(test);
+                if let Some(m) = msg {
+                    self.expr(m);
+                }
+            }
+            StmtKind::Input(decls) => self.input(decls),
+            // def の本体・既定値・デコレータは Task 9 がたどる。
+            StmtKind::Def(_) => {}
+            StmtKind::Break
+            | StmtKind::Continue
+            | StmtKind::Pass
+            | StmtKind::Global(_)
+            | StmtKind::Nonlocal(_)
+            | StmtKind::Import { .. }
+            | StmtKind::Error => {}
+        }
+    }
+
+    /// **Task 9 がここを書き換える**（関数の本体では戻り値の型と単一化する）。
+    /// モジュール直下の return は、名前解決が return_outside を出した。
+    fn return_stmt(&mut self, _s: &Stmt, _value: Option<&Expr>) {}
+
+    // ---- 代入 ----
+
+    /// 代入先に型 t の値を入れる。`value` は値の式（タプルの分解で要素ごとの位置に使う）、
+    /// `at` は値の位置（型が合わないときの主ラベル）。
+    pub(super) fn assign(&mut self, target: &Expr, t: &Type, value: Option<&Expr>, at: Span) {
+        match &target.kind {
+            ExprKind::Name(_) => {
+                let Some(Ref::Var(v)) = self.res.refs.get(&target.id).copied() else {
+                    // 名前解決がエラーを出した。
+                    let p = self.poison();
+                    self.record(target.id, target.span, p);
+                    return;
+                };
+                let vt = self.var_type(v);
+                self.record(target.id, target.span, vt.clone());
+                self.store_var(v, &vt, t, at);
+            }
+            ExprKind::Tuple(xs) | ExprKind::List(xs) => self.unpack(target, xs, t, value, at),
+            ExprKind::Subscript(..) => {
+                self.unsupported("この添字", target.span);
+            }
+            ExprKind::Attribute(..) => {
+                if !self.root_unresolved(target) {
+                    self.unsupported("このメソッド", target.span);
+                }
+            }
+            // `*a` とほかの代入できない式は、構文解析が診断を出した。
+            _ => self.poison_target(target),
+        }
+    }
+
+    /// 変数に型 t の値を入れる。変数の型が決まっていて合わなければ type_change。
+    pub(super) fn store_var(&mut self, v: VarId, vt: &Type, t: &Type, at: Span) {
+        let quiet = self.is_poisoned(vt) || self.is_poisoned(t);
+        let Err(err) = self.store.unify(vt, t, at) else {
+            return;
+        };
+        if quiet {
+            return;
+        }
+        let info = &self.res.vars[v.0 as usize];
+        let (name, decl) = (info.name.clone(), info.decl);
+        let (old, new) = (self.display(&err.left), self.display(&err.right));
+        let d = Diagnostic::error(msg::type_change(&name, &old, &new), at)
+            .label(decl, msg::type_mismatch_secondary(&old))
+            .help(msg::type_change_help());
+        self.diags.push(d);
+    }
+
+    /// タプルへの分解。値は同じ要素数のタプル。
+    fn unpack(&mut self, target: &Expr, xs: &[Expr], t: &Type, value: Option<&Expr>, at: Span) {
+        let head = self.store.resolve(t);
+        // `*a, b = t` は構文解析が診断を出した。
+        let starred = xs.iter().any(|x| matches!(x.kind, ExprKind::Starred(_)));
+        if starred || (matches!(head, Type::Var(_)) && self.is_poisoned(t)) {
+            return self.poison_target(target);
+        }
+        let items = match head {
+            Type::Tuple(items) if items.len() == xs.len() => items,
+            Type::Var(_) => {
+                let items: Vec<Type> = xs.iter().map(|_| self.store.fresh()).collect();
+                let _ = self.store.unify(t, &Type::Tuple(items.clone()), at);
+                items
+            }
+            _ => {
+                let want = Type::Tuple(xs.iter().map(|x| self.target_type(x)).collect());
+                if !self.is_poisoned(t) {
+                    self.mismatch(&want, t, at, None);
+                }
+                return self.poison_target(target);
+            }
+        };
+        self.record(target.id, target.span, t.clone());
+        let parts = match value.map(|v| &v.kind) {
+            Some(ExprKind::Tuple(vs)) if vs.len() == xs.len() => Some(vs),
+            _ => None,
+        };
+        for (i, (x, item)) in xs.iter().zip(&items).enumerate() {
+            match parts {
+                Some(vs) => self.assign(x, item, Some(&vs[i]), vs[i].span),
+                None => self.assign(x, item, None, at),
+            }
+        }
+    }
+
+    /// 分解の代入先の、今の型（診断の表示用）。
+    fn target_type(&mut self, x: &Expr) -> Type {
+        match &x.kind {
+            ExprKind::Name(_) => match self.res.refs.get(&x.id).copied() {
+                Some(Ref::Var(v)) => self.var_type(v),
+                _ => self.store.fresh(),
+            },
+            ExprKind::Tuple(xs) | ExprKind::List(xs) => {
+                Type::Tuple(xs.iter().map(|x| self.target_type(x)).collect())
+            }
+            _ => self.store.fresh(),
+        }
+    }
+
+    /// 診断を出した代入の代入先。変数を毒にし、診断は出さない。
+    pub(super) fn poison_target(&mut self, target: &Expr) {
+        match &target.kind {
+            ExprKind::Name(_) => {
+                let p = self.poison();
+                self.assign(target, &p, None, target.span);
+            }
+            ExprKind::Tuple(xs) | ExprKind::List(xs) => {
+                for x in xs {
+                    self.poison_target(x);
+                }
+                let p = self.poison();
+                self.record(target.id, target.span, p);
+            }
+            ExprKind::Starred(x) => {
+                self.poison_target(x);
+                let p = self.poison();
+                self.record(target.id, target.span, p);
+            }
+            _ => {}
+        }
+    }
+
+    /// `x += v` は `x = x + v` と同じ規則で型を決め、結果を x の型と単一化する。
+    /// OpImpl は文の id に書く。
+    fn aug_assign(&mut self, s: &Stmt, target: &Expr, op: BinOp, value: &Expr) {
+        let Some(Ref::Var(v)) = self.res.refs.get(&target.id).copied() else {
+            // 添字・属性への代入（assign が診断を出す）か、名前解決がエラーを出した名前。
+            let p = self.poison();
+            return self.assign(target, &p, None, value.span);
+        };
+        let vt = self.var_type(v);
+        self.record(target.id, target.span, vt.clone());
+        let rt = self.expr(value);
+        let args = vec![(vt.clone(), target.span), (rt, value.span)];
+        let result = self.rule(s.id, s.span, super::Rule::Binary(op), args);
+        self.store_var(v, &vt, &result, value.span);
+    }
+
+    /// `x: T` と `x: T = v`。注釈で変数の型を決め、値をその型と単一化する。
+    fn ann_assign(&mut self, target: &Expr, ann: &TypeExpr, value: Option<&Expr>) {
+        let ann_ty = self.ann_type(ann);
+        let value = value.map(|v| (self.expr(v), v.span));
+        let Some(Ref::Var(v)) = self.res.refs.get(&target.id).copied() else {
+            let p = self.poison();
+            return self.assign(target, &p, None, target.span);
+        };
+        let vt = self.var_type(v);
+        self.record(target.id, target.span, vt.clone());
+        let Some(a) = ann_ty else {
+            if let Some((t, span)) = &value {
+                self.store_var(v, &vt, t, *span);
+            }
+            return self.mark_poison(&vt);
+        };
+        let ann_span = type_expr_span(ann);
+        self.store_var(v, &vt, &a, ann_span);
+        if let Some((t, span)) = value
+            && !self.is_poisoned(&t)
+            && let Err(err) = self.store.unify(&a, &t, span)
+        {
+            self.mismatch(&err.left, &err.right, span, Some(ann_span));
+        }
+    }
+
+    /// 型注釈。`int`・`float`・`bool`・`str`・`None`・`tuple[...]` だけ。
+    fn ann_type(&mut self, ann: &TypeExpr) -> Option<Type> {
+        match ann {
+            TypeExpr::Name(n) => match n.name.as_str() {
+                "int" => Some(Type::Int),
+                "float" => Some(Type::Float),
+                "bool" => Some(Type::Bool),
+                "str" => Some(Type::Str),
+                "None" => Some(Type::None),
+                _ => {
+                    self.unsupported("この型注釈", n.span);
+                    None
+                }
+            },
+            TypeExpr::Generic(n, args) if n.name == "tuple" => {
+                let mut items = Vec::new();
+                for a in args {
+                    items.push(self.ann_type(a)?);
+                }
+                Some(Type::Tuple(items))
+            }
+            TypeExpr::Generic(..) => {
+                self.unsupported("この型注釈", type_expr_span(ann));
+                None
+            }
+            // 構文解析が診断を出した。
+            TypeExpr::Error(_) => None,
+        }
+    }
+
+    /// `input:` のブロック。
+    fn input(&mut self, decls: &[InputDecl]) {
+        for d in decls {
+            let t = match &d.ty {
+                InputType::Int | InputType::Int1 => Some(Type::Int),
+                InputType::Float => Some(Type::Float),
+                InputType::Str => Some(Type::Str),
+                InputType::Array(..) => {
+                    self.unsupported("リスト", d.span);
+                    None
+                }
+                InputType::Tuple(_) => {
+                    self.unsupported("この型注釈", d.span);
+                    None
+                }
+                InputType::Error => None,
+            };
+            for n in &d.names {
+                let Some(Ref::Var(v)) = self.res.refs.get(&n.id).copied() else {
+                    continue;
+                };
+                let vt = self.var_type(v);
+                let value = match &t {
+                    Some(t) => t.clone(),
+                    None => self.poison(),
+                };
+                self.store_var(v, &vt, &value, n.span);
+            }
+        }
+    }
+
+    // ---- for ----
+
+    /// for の対象と反復対象。反復対象は range(...) か str、対象は名前1つ。
+    fn for_head(&mut self, target: &Expr, iter: &Expr) {
+        if !matches!(target.kind, ExprKind::Name(_)) {
+            if !matches!(target.kind, ExprKind::Error) {
+                self.unsupported("この for", target.span);
+            }
+            return self.poison_target(target);
+        }
+        let elem = match self.range_call(iter) {
+            Some(args) => {
+                self.range_args(iter, args);
+                Type::Int
+            }
+            None => {
+                let t = self.expr(iter);
+                self.iter_elem(&t, iter.span)
+            }
+        };
+        self.assign(target, &elem, None, iter.span);
+    }
+
+    /// 反復対象が組み込みの range の呼び出しなら、その引数。
+    fn range_call<'e>(&self, iter: &'e Expr) -> Option<&'e [Arg]> {
+        if let ExprKind::Call { func, args } = &iter.kind
+            && let ExprKind::Name(_) = func.kind
+            && self.res.refs.get(&func.id) == Some(&Ref::Builtin(Builtin::Range))
+        {
+            return Some(args);
+        }
+        None
+    }
+
+    /// range の引数。1〜3個の int で、始まりと終わりには `=` を付けられる。
+    /// range の呼び出しとその名前の式には型を記録しない（値として使わないため）。
+    fn range_args(&mut self, call: &Expr, args: &[Arg]) {
+        let name = Builtin::Range.name();
+        let Some(CallArgs { pos, .. }) = self.call_args(name, args, &[], true) else {
+            return;
+        };
+        if !self.arity_ok(name, Builtin::Range.arity(), pos.len(), call.span) {
+            return;
+        }
+        for (t, span) in &pos {
+            self.expect_arg(name, t, *span, &Type::Int);
+        }
+    }
+
+    /// range でない反復対象の要素の型。str だけ。
+    fn iter_elem(&mut self, t: &Type, span: Span) -> Type {
+        if self.is_poisoned(t) {
+            return self.poison();
+        }
+        match self.store.resolve(t) {
+            Type::Str => Type::Str,
+            Type::Var(_) => {
+                let _ = self.store.unify(t, &Type::Str, span);
+                Type::Str
+            }
+            _ => self.unsupported("この for", span),
+        }
+    }
+}
+
+fn type_expr_span(t: &TypeExpr) -> Span {
+    match t {
+        TypeExpr::Name(n) => n.span,
+        TypeExpr::Generic(n, args) => args.last().map_or(n.span, |a| n.span.to(type_expr_span(a))),
+        TypeExpr::Error(span) => *span,
+    }
+}

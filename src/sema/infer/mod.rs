@@ -1,0 +1,543 @@
+//! 型推論。式は expr.rs、文は stmt.rs。
+//!
+//! モジュールを上から順にたどり、式ごとに型を決めて、今たどっているコードの `Body` に書く。
+//! 演算子や組み込み関数の引数の型がその時点でまだ変数なら、制約（`Deferred`）として保留し、
+//! たどり終えた後に `solve` で解き直す。
+//!
+//! 診断を出した式の型は「毒」の型変数にする。毒の型を使う演算は診断を重ねず、毒の型が
+//! 最後まで決まらなくても `unresolved` を出さない（1つの誤りに診断は1つ）。
+
+mod expr;
+mod stmt;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+
+use crate::diag::{Diagnostic, has_errors};
+use crate::msg;
+use crate::sema::builtins::Builtin;
+use crate::sema::checked::{Body, Checked, CmpImpl, OpImpl};
+use crate::sema::resolve::{Owner, Resolution, VarId, VarKind, resolve};
+use crate::sema::types::{TyVar, Type, TypeStore};
+use crate::source::{SourceFile, Span};
+use crate::syntax::ast::{BinOp, CmpOp, Module, NodeId, UnaryOp};
+
+/// 名前解決と型推論をする。エラーがあれば None。診断は主ラベルの位置の順に並べる。
+pub fn check(module: &Module, src: &SourceFile) -> (Option<Checked>, Vec<Diagnostic>) {
+    let (res, mut diags) = resolve(module, src);
+    let mut inf = Infer::new(res);
+    inf.stmts(&module.body);
+    inf.solve(None);
+    inf.report_unresolved();
+    diags.append(&mut inf.diags);
+    let mut checked = None;
+    if !has_errors(&diags) && !inf.incomplete {
+        match inf.into_checked() {
+            Ok(c) => checked = Some(c),
+            Err(span) => diags.push(Diagnostic::error(msg::unresolved(), span)),
+        }
+    }
+    (checked, sort_unique(diags))
+}
+
+/// 主ラベルの位置の順に並べ（同じ位置なら出した順）、文言と主ラベルの位置が同じ診断は1つにする。
+fn sort_unique(mut diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    diags.sort_by_key(|d| d.primary_span().start);
+    let mut seen = HashSet::new();
+    diags.retain(|d| seen.insert((d.message.clone(), d.primary_span())));
+    diags
+}
+
+/// 1つのコード（モジュール直下か、Task 9 の関数のインスタンス）の検査結果と、途中の情報。
+pub(super) struct Slot {
+    pub(super) body: Body,
+    /// 型を記録した式と位置（記録した順）。unresolved の診断に使う。
+    order: Vec<(NodeId, Span)>,
+    /// 比較の式の id → 段ごとの結果。すべて決まったら ops に入れる。
+    stages: HashMap<NodeId, Vec<Option<CmpImpl>>>,
+    /// false なら、このコードの式には unresolved を出さない（Task 9 の、呼ばれない関数の検査）。
+    pub(super) report_unresolved: bool,
+}
+
+impl Slot {
+    pub(super) fn new(report_unresolved: bool) -> Slot {
+        Slot {
+            body: Body::default(),
+            order: Vec::new(),
+            stages: HashMap::new(),
+            report_unresolved,
+        }
+    }
+}
+
+/// 引数の型が決まってから当てはめる規則。
+#[derive(Clone, Debug)]
+pub(super) enum Rule {
+    Unary(UnaryOp),
+    Binary(BinOp),
+    /// 比較の連鎖の、i 番目の段。
+    Stage(CmpOp, usize),
+    /// 引数は、両辺を単一化した型1つ。`&&` と `||` を使えるかだけを決める。
+    AndOr,
+    /// 引数は対象と添字。
+    Index(IndexLit),
+    /// 引数の型で中身を選ぶ組み込み関数（1引数の int・float・abs・len・pow・divmod・min・max）。
+    /// min と max の引数は、すべての引数を単一化した型1つ。
+    Call(Builtin),
+}
+
+/// 添字の式が整数リテラル（負も可）かどうか。
+#[derive(Clone, Copy, Debug)]
+pub(super) enum IndexLit {
+    Int(i64),
+    /// 64 ビットに収まらない（診断はリテラルが出した）。
+    TooBig,
+    NotLiteral,
+}
+
+/// 保留した制約。解けたら、結果の型を `result` と単一化し、`body` の ops に書く。
+struct Deferred {
+    body: usize,
+    id: NodeId,
+    span: Span,
+    rule: Rule,
+    args: Vec<(Type, Span)>,
+    result: Type,
+}
+
+/// 規則を当てはめた結果。
+pub(super) enum Outcome {
+    Done(Type, Impl),
+    /// 引数の型がまだ決まっていない。
+    Wait,
+    Fail(Diagnostic),
+    /// 診断はほかで出した。結果は毒にする。
+    Silent,
+}
+
+pub(super) enum Impl {
+    Op(OpImpl),
+    /// 比較の i 番目の段。
+    Stage(usize, CmpImpl),
+}
+
+pub(super) struct Infer {
+    pub(super) res: Resolution,
+    pub(super) store: TypeStore,
+    pub(super) diags: Vec<Diagnostic>,
+    /// `VarKind::Global` の変数の型。どのコードからも同じ型。
+    globals: HashMap<VarId, Type>,
+    /// 0 はモジュール直下。Task 9 はインスタンスごとに足す。
+    pub(super) slots: Vec<Slot>,
+    /// 今たどっているコードの slots の番号。
+    pub(super) cur: usize,
+    pending: Vec<Deferred>,
+    /// 毒の型変数。代表が決まっていなければ、その代表も毒とみなす。
+    poison: Vec<TyVar>,
+    /// Task 8 だけ：関数の呼び出しを検査できないので、Checked を作らない（Task 9 で消す）。
+    pub(super) incomplete: bool,
+}
+
+impl Infer {
+    pub(super) fn new(res: Resolution) -> Infer {
+        Infer {
+            res,
+            store: TypeStore::new(),
+            diags: Vec::new(),
+            globals: HashMap::new(),
+            slots: vec![Slot::new(true)],
+            cur: 0,
+            pending: Vec::new(),
+            poison: Vec::new(),
+            incomplete: false,
+        }
+    }
+
+    pub(super) fn error(&mut self, message: String, span: Span) {
+        self.diags.push(Diagnostic::error(message, span));
+    }
+
+    /// まだ対応していない書き方。診断を出し、毒の型を返す。
+    pub(super) fn unsupported(&mut self, what: &str, span: Span) -> Type {
+        self.error(msg::unsupported(what), span);
+        self.poison()
+    }
+
+    pub(super) fn display(&self, t: &Type) -> String {
+        self.store.display(t)
+    }
+
+    /// 型が合わない。主ラベルは `at`（actual を使った場所）、副ラベルは `origin`（expected が決まった場所）。
+    pub(super) fn mismatch(
+        &mut self,
+        expected: &Type,
+        actual: &Type,
+        at: Span,
+        origin: Option<Span>,
+    ) {
+        let (e, a) = (self.display(expected), self.display(actual));
+        let mut d = Diagnostic::error(msg::type_mismatch(&e, &a), at)
+            .primary_label(msg::type_mismatch_primary(&a));
+        if let Some(o) = origin {
+            d = d.label(o, msg::type_mismatch_secondary(&e));
+        }
+        self.diags.push(d);
+    }
+
+    // ---- 毒 ----
+
+    pub(super) fn poison(&mut self) -> Type {
+        let t = self.store.fresh();
+        self.mark_poison(&t);
+        t
+    }
+
+    /// t の中のまだ決まっていない型変数を毒にする。
+    pub(super) fn mark_poison(&mut self, t: &Type) {
+        let mut vs = Vec::new();
+        self.unbound(t, &mut vs);
+        self.poison.extend(vs);
+    }
+
+    /// t の中に、まだ決まっていない毒の型変数があるか。
+    pub(super) fn is_poisoned(&self, t: &Type) -> bool {
+        if self.poison.is_empty() {
+            return false;
+        }
+        let mut vs = Vec::new();
+        self.unbound(t, &mut vs);
+        !vs.is_empty() && self.poison_roots().iter().any(|p| vs.contains(p))
+    }
+
+    fn poison_roots(&self) -> Vec<TyVar> {
+        self.poison
+            .iter()
+            .filter_map(|p| match self.store.resolve(&Type::Var(*p)) {
+                Type::Var(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// まだ決まっていない型変数（の代表）を集める。
+    fn unbound(&self, t: &Type, out: &mut Vec<TyVar>) {
+        match self.store.resolve(t) {
+            Type::Var(v) if !out.contains(&v) => out.push(v),
+            Type::Tuple(items) => {
+                for i in &items {
+                    self.unbound(i, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- 記録 ----
+
+    /// 今のコードに式の型を記録し、その型を返す。
+    pub(super) fn record(&mut self, id: NodeId, span: Span, t: Type) -> Type {
+        let slot = &mut self.slots[self.cur];
+        slot.body.expr_types.insert(id, t.clone());
+        slot.order.push((id, span));
+        t
+    }
+
+    pub(super) fn put_op(&mut self, id: NodeId, op: OpImpl) {
+        self.put_impl(self.cur, id, Impl::Op(op));
+    }
+
+    fn put_impl(&mut self, body: usize, id: NodeId, imp: Impl) {
+        let slot = &mut self.slots[body];
+        match imp {
+            Impl::Op(op) => {
+                slot.body.ops.insert(id, op);
+            }
+            Impl::Stage(i, c) => {
+                if let Some(stages) = slot.stages.get_mut(&id) {
+                    stages[i] = Some(c);
+                }
+            }
+        }
+    }
+
+    /// 段が n 個の比較を始める。
+    pub(super) fn begin_compare(&mut self, id: NodeId, n: usize) {
+        self.slots[self.cur].stages.insert(id, vec![None; n]);
+    }
+
+    /// 変数の型。初めて使うときに型変数を作る。モジュールの変数はどのコードからも同じ型、
+    /// 関数の変数は今のコード（インスタンス）ごとの型。
+    pub(super) fn var_type(&mut self, v: VarId) -> Type {
+        let info = &self.res.vars[v.0 as usize];
+        let slot = match (info.kind, info.owner) {
+            (VarKind::Global, _) => None,
+            (_, Owner::Module) => Some(0),
+            (_, Owner::Def(_)) => Some(self.cur),
+        };
+        let known = match slot {
+            None => self.globals.get(&v),
+            Some(s) => self.slots[s].body.var_types.get(&v),
+        };
+        if let Some(t) = known {
+            return t.clone();
+        }
+        let t = self.store.fresh();
+        match slot {
+            None => self.globals.insert(v, t.clone()),
+            Some(s) => self.slots[s].body.var_types.insert(v, t.clone()),
+        };
+        t
+    }
+
+    // ---- 制約 ----
+
+    /// 規則を当てはめる。引数の型がまだ決まっていなければ保留し、結果の型変数を返す。
+    /// 引数が毒なら、診断を出さずに毒を返す。
+    pub(super) fn rule(
+        &mut self,
+        id: NodeId,
+        span: Span,
+        rule: Rule,
+        args: Vec<(Type, Span)>,
+    ) -> Type {
+        if args.iter().any(|(t, _)| self.is_poisoned(t)) {
+            return self.poison();
+        }
+        match self.apply(&rule, &args, span) {
+            Outcome::Done(t, imp) => {
+                self.put_impl(self.cur, id, imp);
+                t
+            }
+            Outcome::Wait => {
+                let result = self.store.fresh();
+                self.pending.push(Deferred {
+                    body: self.cur,
+                    id,
+                    span,
+                    rule,
+                    args,
+                    result: result.clone(),
+                });
+                result
+            }
+            Outcome::Fail(d) => {
+                self.diags.push(d);
+                self.poison()
+            }
+            Outcome::Silent => self.poison(),
+        }
+    }
+
+    /// 保留した制約を解く。`only` があれば、そのコードの制約だけを解く。
+    /// 進まなくなったら、片方が決まっている演算はもう片方を同じ型にし、どれも決まっていない
+    /// 演算は int（`in` と `len` は str）にして、また解き直す。
+    pub(super) fn solve(&mut self, only: Option<usize>) {
+        loop {
+            while self.solve_round(only) {}
+            if !self.default_round(only) {
+                return;
+            }
+        }
+    }
+
+    fn solve_round(&mut self, only: Option<usize>) -> bool {
+        let mut progress = false;
+        for d in std::mem::take(&mut self.pending) {
+            if only.is_some_and(|b| b != d.body) {
+                self.pending.push(d);
+                continue;
+            }
+            if d.args.iter().any(|(t, _)| self.is_poisoned(t)) {
+                self.mark_poison(&d.result);
+                progress = true;
+                continue;
+            }
+            match self.apply(&d.rule, &d.args, d.span) {
+                Outcome::Wait => self.pending.push(d),
+                Outcome::Done(t, imp) => {
+                    if let Err(e) = self.store.unify(&d.result, &t, d.span) {
+                        // 結果を使う側が、先に別の型に決めていた。
+                        let origin = self.store.origin(&d.result);
+                        self.mismatch(&e.left, &e.right, d.span, origin);
+                    }
+                    self.put_impl(d.body, d.id, imp);
+                    progress = true;
+                }
+                Outcome::Fail(diag) => {
+                    self.diags.push(diag);
+                    self.mark_poison(&d.result);
+                    progress = true;
+                }
+                Outcome::Silent => {
+                    self.mark_poison(&d.result);
+                    progress = true;
+                }
+            }
+        }
+        progress
+    }
+
+    /// 決まっていない引数に既定の型を入れる。入れたら true。
+    fn default_round(&mut self, only: Option<usize>) -> bool {
+        let in_scope = |d: &Deferred| only.is_none_or(|b| b == d.body);
+        let mut changed = false;
+        for i in 0..self.pending.len() {
+            if !in_scope(&self.pending[i]) {
+                continue;
+            }
+            let known = self.pending[i]
+                .args
+                .iter()
+                .map(|(t, _)| self.store.zonk(t))
+                .find(|t| !matches!(t, Type::Var(_)));
+            if let Some(known) = known {
+                changed |= self.fill_defaults(i, Some(&known));
+            }
+        }
+        if changed {
+            return true;
+        }
+        for i in 0..self.pending.len() {
+            if in_scope(&self.pending[i]) && self.fill_defaults(i, None) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// i 番目の制約の、決まっていない引数に既定の型を入れる。
+    fn fill_defaults(&mut self, i: usize, known: Option<&Type>) -> bool {
+        let d = &self.pending[i];
+        let span = d.span;
+        let mut fills = Vec::new();
+        for (k, (t, _)) in d.args.iter().enumerate() {
+            if matches!(self.store.resolve(t), Type::Var(_))
+                && let Some(def) = default_arg(&d.rule, k, known)
+            {
+                fills.push((t.clone(), def));
+            }
+        }
+        let changed = !fills.is_empty();
+        for (t, def) in fills {
+            // 決まっていない変数との単一化なので、失敗するのは出現検査だけ。そのときは
+            // 何もせず、最後に unresolved になる。
+            let _ = self.store.unify(&t, &def, span);
+        }
+        changed
+    }
+
+    // ---- 終わり ----
+
+    /// 型が決まらない式に unresolved を出す。毒を含む式と、同じ型変数で出した式には出さない。
+    pub(super) fn report_unresolved(&mut self) {
+        let poison = self.poison_roots();
+        let mut reported: HashSet<TyVar> = HashSet::new();
+        let mut found = Vec::new();
+        for slot in self.slots.iter().filter(|s| s.report_unresolved) {
+            let mut order = slot.order.clone();
+            order.sort_by_key(|(_, sp)| (sp.start, sp.end));
+            for (id, span) in order {
+                let mut vs = Vec::new();
+                self.unbound(&slot.body.expr_types[&id], &mut vs);
+                if vs.is_empty()
+                    || vs.iter().any(|v| poison.contains(v))
+                    || vs.iter().all(|v| reported.contains(v))
+                {
+                    continue;
+                }
+                reported.extend(vs);
+                found.push(span);
+            }
+        }
+        for span in found {
+            self.error(msg::unresolved(), span);
+        }
+    }
+
+    /// すべての型を zonk して Checked にする。型変数が残っていれば、その場所を返す。
+    fn into_checked(self) -> Result<Checked, Span> {
+        let Infer {
+            res,
+            store,
+            globals,
+            slots,
+            ..
+        } = self;
+        let mut ids: Vec<VarId> = globals.keys().copied().collect();
+        ids.sort();
+        let mut gs = Vec::new();
+        for v in ids {
+            let decl = res.vars[v.0 as usize].decl;
+            gs.push((v, zonk_full(&store, &globals[&v], decl)?));
+        }
+        let main = slots
+            .into_iter()
+            .next()
+            .expect("モジュール直下のコードがない");
+        let main = finish_body(main, &store, &res)?;
+        Ok(Checked {
+            res,
+            globals: gs,
+            main,
+            instances: Vec::new(),
+        })
+    }
+}
+
+/// 決まっていない引数 k に入れる型。`known` は決まっている引数の型（なければ None）。
+fn default_arg(rule: &Rule, k: usize, known: Option<&Type>) -> Option<Type> {
+    Some(match rule {
+        Rule::AndOr => return None,
+        Rule::Index(_) if k == 0 => Type::Str,
+        Rule::Index(_) => Type::Int,
+        Rule::Stage(CmpOp::In | CmpOp::NotIn, _) | Rule::Call(Builtin::Len) => Type::Str,
+        Rule::Binary(BinOp::Mul) if known == Some(&Type::Str) => Type::Int,
+        _ => known.cloned().unwrap_or(Type::Int),
+    })
+}
+
+fn has_var(t: &Type) -> bool {
+    match t {
+        Type::Var(_) => true,
+        Type::Tuple(items) => items.iter().any(has_var),
+        _ => false,
+    }
+}
+
+fn zonk_full(store: &TypeStore, t: &Type, span: Span) -> Result<Type, Span> {
+    let z = store.zonk(t);
+    if has_var(&z) { Err(span) } else { Ok(z) }
+}
+
+/// コードの型をすべて zonk し、比較の段を ops にまとめる。
+fn finish_body(slot: Slot, store: &TypeStore, res: &Resolution) -> Result<Body, Span> {
+    let mut body = Body {
+        ops: slot.body.ops,
+        ..Body::default()
+    };
+    let mut spans = HashMap::new();
+    for &(id, span) in &slot.order {
+        spans.insert(id, span);
+        let t = zonk_full(store, &slot.body.expr_types[&id], span)?;
+        body.expr_types.insert(id, t);
+    }
+    let mut vars: Vec<(&VarId, &Type)> = slot.body.var_types.iter().collect();
+    vars.sort_by_key(|(v, _)| **v);
+    for (v, t) in vars {
+        let t = zonk_full(store, t, res.vars[v.0 as usize].decl)?;
+        body.var_types.insert(*v, t);
+    }
+    let mut stages: Vec<(NodeId, Vec<Option<CmpImpl>>)> = slot.stages.into_iter().collect();
+    stages.sort_by_key(|(id, _)| *id);
+    for (id, st) in stages {
+        let st: Option<Vec<CmpImpl>> = st.into_iter().collect();
+        match st {
+            Some(st) => {
+                body.ops.insert(id, OpImpl::Compare(st));
+            }
+            None => return Err(spans.get(&id).copied().unwrap_or_default()),
+        }
+    }
+    Ok(body)
+}

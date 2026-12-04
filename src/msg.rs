@@ -159,6 +159,10 @@ pub fn detail_no_decorated_def() -> String {
 pub fn detail_bad_input_line() -> String {
     "input: の各行は 名前, 名前: 型 の形で書きます".to_string()
 }
+/// 同じ名前つき引数を2回書いた（Python では文法エラー）。
+pub fn detail_repeated_kw(name: &str) -> String {
+    format!("`{name}=` を2回以上書いています")
+}
 
 #[cfg(test)]
 mod tests {

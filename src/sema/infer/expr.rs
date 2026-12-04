@@ -1,0 +1,758 @@
+//! 式の型。演算子と組み込み関数の規則もここに置く。
+
+use super::{Impl, IndexLit, Infer, Outcome, Rule};
+use crate::diag::Diagnostic;
+use crate::msg;
+use crate::sema::builtins::{Builtin, LibModule};
+use crate::sema::checked::{ArithOp, BitOp, BuiltinCall, CmpImpl, OpImpl};
+use crate::sema::resolve::Ref;
+use crate::sema::types::Type;
+use crate::source::Span;
+use crate::syntax::ast::*;
+
+/// 呼び出しの引数。位置引数（`=` 付きを含む）と名前つき引数。
+pub(super) struct CallArgs {
+    pub(super) pos: Vec<(Type, Span)>,
+    pub(super) kw: Vec<(String, Type, Span)>,
+}
+
+impl Infer {
+    /// 式の型を決め、今のコードに記録する。
+    pub(super) fn expr(&mut self, e: &Expr) -> Type {
+        let t = self.expr_kind(e);
+        self.record(e.id, e.span, t)
+    }
+
+    fn expr_kind(&mut self, e: &Expr) -> Type {
+        match &e.kind {
+            ExprKind::Int(v) => {
+                if *v > i64::MAX as u128 {
+                    self.error(msg::int_literal_too_big(), e.span);
+                }
+                Type::Int
+            }
+            ExprKind::Float(_) => Type::Float,
+            ExprKind::Str(_) => Type::Str,
+            ExprKind::Bool(_) => Type::Bool,
+            ExprKind::None => Type::None,
+            ExprKind::Name(_) => self.name(e),
+            ExprKind::Unary(UnaryOp::Not, x) => {
+                self.expr(x);
+                self.put_op(e.id, OpImpl::Not);
+                Type::Bool
+            }
+            ExprKind::Unary(op, x) => {
+                let t = self.expr(x);
+                self.rule(e.id, e.span, Rule::Unary(*op), vec![(t, x.span)])
+            }
+            ExprKind::Binary(op, a, b) => {
+                let l = self.expr(a);
+                let r = self.expr(b);
+                let args = vec![(l, a.span), (r, b.span)];
+                self.rule(e.id, e.span, Rule::Binary(*op), args)
+            }
+            ExprKind::And(a, b) => self.and_or(e, a, b, "and"),
+            ExprKind::Or(a, b) => self.and_or(e, a, b, "or"),
+            ExprKind::Compare(first, rest) => self.compare(e, first, rest),
+            ExprKind::IfExpr { branches, orelse } => self.if_expr(branches, orelse),
+            ExprKind::Call { func, args } => self.call(e, func, args),
+            ExprKind::Subscript(base, index) => self.subscript(e, base, index),
+            ExprKind::Tuple(xs) => self.tuple(xs),
+            ExprKind::Attribute(..) => {
+                if self.root_unresolved(e) {
+                    self.poison()
+                } else {
+                    self.unsupported("このメソッド", e.span)
+                }
+            }
+            ExprKind::FString(_) => self.unsupported("f 文字列", e.span),
+            ExprKind::Lambda { .. } => self.unsupported("無名関数", e.span),
+            ExprKind::Slice { .. } => self.unsupported("スライス", e.span),
+            ExprKind::List(_) => self.unsupported("リスト", e.span),
+            ExprKind::Set(_) => self.unsupported("集合", e.span),
+            ExprKind::Dict(_) => self.unsupported("辞書", e.span),
+            ExprKind::ListComp { .. }
+            | ExprKind::SetComp { .. }
+            | ExprKind::DictComp { .. }
+            | ExprKind::GenExp { .. } => self.unsupported("内包表記", e.span),
+            ExprKind::Starred(_) => self.unsupported("* による展開", e.span),
+            ExprKind::Error => self.poison(),
+        }
+    }
+
+    /// 名前の参照がない（名前解決がエラーを出した）ときは毒にする。
+    fn name(&mut self, e: &Expr) -> Type {
+        match self.res.refs.get(&e.id).copied() {
+            None => self.poison(),
+            Some(Ref::Var(v)) => self.var_type(v),
+            Some(Ref::Func(_) | Ref::Builtin(_)) => {
+                self.unsupported("関数を値として使うこと", e.span)
+            }
+            Some(Ref::Module(_)) => self.unsupported("このメソッド", e.span),
+        }
+    }
+
+    /// `a.b.c` の根元の名前が解決されていない（名前解決がエラーを出した）か。
+    pub(super) fn root_unresolved(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Attribute(base, _) => self.root_unresolved(base),
+            ExprKind::Name(_) => !self.res.refs.contains_key(&e.id),
+            ExprKind::Error => true,
+            _ => false,
+        }
+    }
+
+    /// 両辺を同じ型に単一化し、その型にする。
+    fn and_or(&mut self, e: &Expr, a: &Expr, b: &Expr, sym: &str) -> Type {
+        let l = self.expr(a);
+        let r = self.expr(b);
+        if self.is_poisoned(&l) || self.is_poisoned(&r) {
+            return self.poison();
+        }
+        if let Err(err) = self.store.unify(&l, &r, b.span) {
+            let (x, y) = (self.display(&err.left), self.display(&err.right));
+            self.error(msg::op_types(sym, &x, Some(&y)), e.span);
+            return self.poison();
+        }
+        // 型が決まっていなければ、&& と || にできるかの判断だけを保留する。
+        self.rule(e.id, e.span, Rule::AndOr, vec![(l.clone(), e.span)]);
+        l
+    }
+
+    /// 比較の連鎖。段ごとに規則を当てはめる。結果はいつも bool。
+    fn compare(&mut self, e: &Expr, first: &Expr, rest: &[(CmpOp, Expr)]) -> Type {
+        let mut prev = (self.expr(first), first.span);
+        let mut stages = Vec::new();
+        for (op, x) in rest {
+            let t = (self.expr(x), x.span);
+            stages.push((*op, prev, t.clone()));
+            prev = t;
+        }
+        if rest
+            .iter()
+            .any(|(op, _)| matches!(op, CmpOp::Is | CmpOp::IsNot))
+        {
+            self.error(msg::unsupported("is"), e.span);
+            return Type::Bool;
+        }
+        self.begin_compare(e.id, stages.len());
+        for (i, (op, l, r)) in stages.into_iter().enumerate() {
+            let span = l.1.to(r.1);
+            let before = self.diags.len();
+            self.rule(e.id, span, Rule::Stage(op, i), vec![l, r]);
+            if self.diags.len() > before {
+                // Python もここで止まる。`1 < "a" < 2` の "a" に診断を2つ出さない。
+                break;
+            }
+        }
+        Type::Bool
+    }
+
+    /// if 式。条件はどの型でもよく、枝の値を同じ型に単一化する。
+    fn if_expr(&mut self, branches: &[(Expr, Expr)], orelse: &Expr) -> Type {
+        let mut values = Vec::new();
+        for (c, v) in branches {
+            self.expr(c);
+            values.push((self.expr(v), v.span));
+        }
+        values.push((self.expr(orelse), orelse.span));
+        let mut first: Option<(Type, Span)> = None;
+        let mut bad = false;
+        for (t, span) in values {
+            if self.is_poisoned(&t) {
+                bad = true;
+                continue;
+            }
+            let Some((f, fspan)) = &first else {
+                first = Some((t, span));
+                continue;
+            };
+            if let Err(err) = self.store.unify(f, &t, span) {
+                let origin = Some(*fspan);
+                self.mismatch(&err.left, &err.right, span, origin);
+                bad = true;
+            }
+        }
+        match first {
+            Some((t, _)) if !bad => t,
+            _ => self.poison(),
+        }
+    }
+
+    fn tuple(&mut self, xs: &[Expr]) -> Type {
+        if let Some(s) = xs.iter().find(|x| matches!(x.kind, ExprKind::Starred(_))) {
+            return self.unsupported("* による展開", s.span);
+        }
+        Type::Tuple(xs.iter().map(|x| self.expr(x)).collect())
+    }
+
+    fn subscript(&mut self, e: &Expr, base: &Expr, index: &Expr) -> Type {
+        let bt = self.expr(base);
+        if let ExprKind::Slice { .. } = index.kind {
+            return self.unsupported("スライス", index.span);
+        }
+        let it = self.expr(index);
+        let args = vec![(bt, base.span), (it, index.span)];
+        self.rule(e.id, e.span, Rule::Index(int_literal(index)), args)
+    }
+
+    // ---- 呼び出し ----
+
+    fn call(&mut self, e: &Expr, func: &Expr, args: &[Arg]) -> Type {
+        match &func.kind {
+            ExprKind::Name(name) => match self.res.refs.get(&func.id).copied() {
+                // 名前解決がエラーを出した。引数もたどらない。
+                None => self.poison(),
+                Some(Ref::Builtin(b)) => self.builtin_call(e, b, name, args),
+                Some(Ref::Func(def)) => self.infer_user_call(e, def, args),
+                Some(Ref::Module(_)) => self.unsupported("このメソッド", func.span),
+                Some(Ref::Var(_)) => self.call_value(e, func),
+            },
+            ExprKind::Attribute(base, attr) => self.method_call(e, func, base, attr, args),
+            _ => self.call_value(e, func),
+        }
+    }
+
+    /// 関数の呼び出し。**Task 9 がここを書き換える**（インスタンスを作り、`OpImpl::Call` を書く）。
+    /// 今は引数の式だけをたどり、診断を出さずに毒を返す。
+    pub(super) fn infer_user_call(&mut self, _e: &Expr, _def: NodeId, args: &[Arg]) -> Type {
+        for a in args {
+            match a {
+                Arg::Positional(x) | Arg::Keyword(_, x) | Arg::Inclusive(x) | Arg::Star(x) => {
+                    self.expr(x);
+                }
+            }
+        }
+        self.incomplete = true;
+        self.poison()
+    }
+
+    /// 関数でない値の呼び出し（`x()` など）。
+    fn call_value(&mut self, e: &Expr, func: &Expr) -> Type {
+        let t = self.expr(func);
+        if !self.is_poisoned(&t) {
+            let shown = self.display(&t);
+            self.error(msg::op_types("()", &shown, None), e.span);
+        }
+        self.poison()
+    }
+
+    /// `sys.setrecursionlimit(n)` と `sys.exit(c)`。ほかのメソッドは対応していない。
+    fn method_call(
+        &mut self,
+        e: &Expr,
+        func: &Expr,
+        base: &Expr,
+        attr: &Ident,
+        args: &[Arg],
+    ) -> Type {
+        let is_sys = matches!(base.kind, ExprKind::Name(_))
+            && self.res.refs.get(&base.id) == Some(&Ref::Module(LibModule::Sys));
+        let (name, arity, op) = match attr.name.as_str() {
+            "setrecursionlimit" if is_sys => (
+                "sys.setrecursionlimit",
+                (1, Some(1)),
+                OpImpl::SysSetRecursionLimit,
+            ),
+            "exit" if is_sys => ("sys.exit", (0, Some(1)), OpImpl::SysExit),
+            _ if self.root_unresolved(base) => return self.poison(),
+            _ => return self.unsupported("このメソッド", func.span),
+        };
+        let Some(CallArgs { pos, .. }) = self.call_args(name, args, &[], false) else {
+            return self.poison();
+        };
+        if !self.arity_ok(name, arity, pos.len(), e.span) {
+            return self.poison();
+        }
+        for (t, span) in &pos {
+            self.expect_arg(name, t, *span, &Type::Int);
+        }
+        self.put_op(e.id, op);
+        Type::None
+    }
+
+    /// 呼び出しの引数をたどる。`kws` は受け付ける名前つき引数。`range` なら最初の2つの
+    /// 位置引数（始まりと終わり）に `=` を付けられる。`*` があれば診断を出して None。
+    pub(super) fn call_args(
+        &mut self,
+        fname: &str,
+        args: &[Arg],
+        kws: &[&str],
+        range: bool,
+    ) -> Option<CallArgs> {
+        if let Some(Arg::Star(x)) = args.iter().find(|a| matches!(a, Arg::Star(_))) {
+            self.error(msg::unsupported("* による展開"), x.span);
+            return None;
+        }
+        let mut out = CallArgs {
+            pos: Vec::new(),
+            kw: Vec::new(),
+        };
+        for a in args {
+            match a {
+                Arg::Positional(x) => out.pos.push((self.expr(x), x.span)),
+                Arg::Inclusive(x) => {
+                    if !(range && out.pos.len() < 2) {
+                        self.error(msg::inclusive_misplaced(), x.span);
+                    }
+                    out.pos.push((self.expr(x), x.span));
+                }
+                Arg::Keyword(k, x) => {
+                    if !kws.contains(&k.name.as_str()) {
+                        self.error(msg::unknown_kw(fname, &k.name), k.span);
+                    } else if out.kw.iter().any(|(n, _, _)| *n == k.name) {
+                        self.error(msg::syntax(&msg::detail_repeated_kw(&k.name)), k.span);
+                    } else {
+                        let t = self.expr(x);
+                        out.kw.push((k.name.clone(), t, x.span));
+                    }
+                }
+                Arg::Star(_) => {}
+            }
+        }
+        Some(out)
+    }
+
+    /// 位置引数の数が範囲に入っているか。入っていなければ arg_count を出す。
+    pub(super) fn arity_ok(
+        &mut self,
+        fname: &str,
+        (lo, hi): (usize, Option<usize>),
+        n: usize,
+        span: Span,
+    ) -> bool {
+        let expected = match hi {
+            _ if n < lo => lo,
+            Some(h) if n > h => h,
+            _ => return true,
+        };
+        self.error(msg::arg_count(fname, expected, n), span);
+        false
+    }
+
+    /// 引数が `want`（int なら bool も可）であること。決まっていなければ `want` にする。
+    /// 違えば `{fname} は {型} に使えません` を出して false。
+    pub(super) fn expect_arg(&mut self, fname: &str, t: &Type, span: Span, want: &Type) -> bool {
+        if self.is_poisoned(t) {
+            return true;
+        }
+        let head = self.store.resolve(t);
+        let ok = match &head {
+            Type::Var(_) => self.store.unify(t, want, span).is_ok(),
+            Type::Bool if *want == Type::Int => true,
+            h => h == want,
+        };
+        if !ok {
+            let shown = self.display(&head);
+            self.error(msg::op_types(fname, &shown, None), span);
+        }
+        ok
+    }
+
+    fn builtin_call(&mut self, e: &Expr, b: Builtin, name: &str, args: &[Arg]) -> Type {
+        if b == Builtin::Range {
+            // for の反復対象の range は stmt.rs が扱う。ほかの場所ではリストになる。
+            return self.unsupported("リスト", e.span);
+        }
+        let kws: &[&str] = if b == Builtin::Print {
+            &["sep", "end"]
+        } else {
+            &[]
+        };
+        let Some(CallArgs { pos, kw }) = self.call_args(name, args, kws, false) else {
+            return self.poison();
+        };
+        if !self.arity_ok(name, b.arity(), pos.len(), e.span) {
+            return self.poison();
+        }
+        let (call, t) = match b {
+            Builtin::Print => {
+                for (_, t, span) in &kw {
+                    self.expect_str_kw(t, *span);
+                }
+                (BuiltinCall::Print, Type::None)
+            }
+            Builtin::Input => (BuiltinCall::Input, Type::Str),
+            Builtin::Str => (BuiltinCall::StrOf, Type::Str),
+            Builtin::Bool => (BuiltinCall::BoolOf, Type::Bool),
+            Builtin::Ord => {
+                self.expect_arg(name, &pos[0].0, pos[0].1, &Type::Str);
+                (BuiltinCall::Ord, Type::Int)
+            }
+            Builtin::Chr => {
+                self.expect_arg(name, &pos[0].0, pos[0].1, &Type::Int);
+                (BuiltinCall::Chr, Type::Str)
+            }
+            Builtin::Exit => {
+                if let Some((t, span)) = pos.first() {
+                    self.expect_arg(name, t, *span, &Type::Int);
+                }
+                (BuiltinCall::Exit, Type::None)
+            }
+            Builtin::Int if pos.len() == 2 => {
+                self.int_with_base(e, &pos);
+                (BuiltinCall::IntFromStrBase, Type::Int)
+            }
+            Builtin::Min | Builtin::Max => return self.min_max(e, b, pos),
+            Builtin::Int
+            | Builtin::Float
+            | Builtin::Abs
+            | Builtin::Len
+            | Builtin::Pow
+            | Builtin::Divmod => return self.rule(e.id, e.span, Rule::Call(b), pos),
+            Builtin::Range => return self.poison(),
+        };
+        self.put_op(e.id, OpImpl::Builtin(call));
+        t
+    }
+
+    /// print の `sep=`・`end=` は str。
+    fn expect_str_kw(&mut self, t: &Type, span: Span) {
+        if self.is_poisoned(t) {
+            return;
+        }
+        if let Err(err) = self.store.unify(&Type::Str, t, span) {
+            self.mismatch(&err.left, &err.right, span, None);
+        }
+    }
+
+    /// `int(s, base)`。s は str、base は int。
+    fn int_with_base(&mut self, e: &Expr, pos: &[(Type, Span)]) {
+        let (s, base) = (&pos[0], &pos[1]);
+        if self.is_poisoned(&s.0) || self.is_poisoned(&base.0) {
+            return;
+        }
+        let mut ok = true;
+        for ((t, span), want) in [(s, Type::Str), (base, Type::Int)] {
+            ok &= match self.store.resolve(t) {
+                Type::Var(_) => self.store.unify(t, &want, *span).is_ok(),
+                Type::Bool => want == Type::Int,
+                h => h == want,
+            };
+        }
+        if !ok {
+            let (a, b) = (self.display(&s.0), self.display(&base.0));
+            self.error(msg::op_types("int", &a, Some(&b)), e.span);
+        }
+    }
+
+    /// min と max。引数はすべて同じ型（int と float の混在は mixed_minmax）。
+    fn min_max(&mut self, e: &Expr, b: Builtin, pos: Vec<(Type, Span)>) -> Type {
+        if pos.iter().any(|(t, _)| self.is_poisoned(t)) {
+            return self.poison();
+        }
+        let first = pos[0].clone();
+        for (t, span) in &pos[1..] {
+            let (x, y) = (self.store.resolve(&first.0), self.store.resolve(t));
+            if matches!(
+                (&x, &y),
+                (Type::Int, Type::Float) | (Type::Float, Type::Int)
+            ) {
+                self.error(msg::mixed_minmax(), *span);
+                return self.poison();
+            }
+            if let Err(err) = self.store.unify(&first.0, t, *span) {
+                let (l, r) = (self.display(&err.left), self.display(&err.right));
+                self.error(msg::op_types(b.name(), &l, Some(&r)), e.span);
+                return self.poison();
+            }
+        }
+        self.rule(e.id, e.span, Rule::Call(b), vec![first])
+    }
+
+    // ---- 規則 ----
+
+    /// 規則を当てはめる。引数の型の先頭がまだ変数なら Wait。
+    pub(super) fn apply(&mut self, rule: &Rule, args: &[(Type, Span)], span: Span) -> Outcome {
+        let heads: Vec<Type> = args.iter().map(|(t, _)| self.store.resolve(t)).collect();
+        if heads.iter().any(|t| matches!(t, Type::Var(_))) {
+            return Outcome::Wait;
+        }
+        match rule {
+            Rule::Unary(op) => match unary_rule(*op, &heads[0]) {
+                Some((t, o)) => Outcome::Done(t, Impl::Op(o)),
+                None => self.fail_op(unary_symbol(*op), &heads[0], None, span),
+            },
+            Rule::Binary(op) => match binary_rule(*op, &heads[0], &heads[1]) {
+                Some((t, o)) => Outcome::Done(t, Impl::Op(o)),
+                None => self.fail_op(op.symbol(), &heads[0], Some(&heads[1]), span),
+            },
+            Rule::Stage(op, i) => match self.stage_rule(*op, &heads[0], &heads[1], span) {
+                Some(c) => Outcome::Done(Type::Bool, Impl::Stage(*i, c)),
+                None => self.fail_op(cmp_symbol(*op), &heads[0], Some(&heads[1]), span),
+            },
+            Rule::AndOr => {
+                let bool_only = heads[0] == Type::Bool;
+                Outcome::Done(heads[0].clone(), Impl::Op(OpImpl::AndOr { bool_only }))
+            }
+            Rule::Index(lit) => self.index_rule(*lit, args, &heads, span),
+            Rule::Call(b) => self.builtin_rule(*b, &heads, span),
+        }
+    }
+
+    fn fail_op(&self, op: &str, l: &Type, r: Option<&Type>, span: Span) -> Outcome {
+        let l = self.display(l);
+        let r = r.map(|r| self.display(r));
+        Outcome::Fail(Diagnostic::error(msg::op_types(op, &l, r.as_deref()), span))
+    }
+
+    /// 比較の1段。tuple 同士は要素の型を単一化する。
+    fn stage_rule(&mut self, op: CmpOp, l: &Type, r: &Type, span: Span) -> Option<CmpImpl> {
+        if matches!(op, CmpOp::In | CmpOp::NotIn) {
+            let negate = op == CmpOp::NotIn;
+            return (*l == Type::Str && *r == Type::Str).then_some(CmpImpl::StrIn { negate });
+        }
+        if let (Some(a), Some(b)) = (num(l), num(r)) {
+            return Some(if a == Num::Float || b == Num::Float {
+                CmpImpl::Float
+            } else if a == Num::Bool && b == Num::Bool {
+                CmpImpl::Bool
+            } else {
+                CmpImpl::Int
+            });
+        }
+        let eq = matches!(op, CmpOp::Eq | CmpOp::Ne);
+        match (l, r) {
+            (Type::Str, Type::Str) => Some(CmpImpl::Str),
+            (Type::None, Type::None) if eq => Some(CmpImpl::None),
+            (Type::Tuple(_), Type::Tuple(_)) => {
+                self.store.unify(l, r, span).ok()?;
+                (eq || orderable(&self.store.zonk(l))).then_some(CmpImpl::Tuple)
+            }
+            _ => None,
+        }
+    }
+
+    fn index_rule(
+        &mut self,
+        lit: IndexLit,
+        args: &[(Type, Span)],
+        heads: &[Type],
+        span: Span,
+    ) -> Outcome {
+        let (base, index) = (&heads[0], &heads[1]);
+        match base {
+            Type::Str if int_like(index) => Outcome::Done(Type::Str, Impl::Op(OpImpl::StrIndex)),
+            Type::Str => self.fail_op("[]", base, Some(index), span),
+            Type::Tuple(items) => match lit {
+                IndexLit::Int(k) => {
+                    let n = items.len() as i64;
+                    let i = if k < 0 { k + n } else { k };
+                    if (0..n).contains(&i) {
+                        let op = OpImpl::TupleIndex(i as usize);
+                        Outcome::Done(items[i as usize].clone(), Impl::Op(op))
+                    } else {
+                        let d = Diagnostic::error(msg::tuple_index(k, items.len()), args[1].1);
+                        Outcome::Fail(d)
+                    }
+                }
+                IndexLit::TooBig => Outcome::Silent,
+                IndexLit::NotLiteral => {
+                    Outcome::Fail(Diagnostic::error(msg::unsupported("この添字"), span))
+                }
+            },
+            _ => self.fail_op("[]", base, None, span),
+        }
+    }
+
+    /// 引数の型で中身を選ぶ組み込み関数。
+    fn builtin_rule(&mut self, b: Builtin, heads: &[Type], span: Span) -> Outcome {
+        use BuiltinCall as C;
+        let done = |t: Type, c: C| Outcome::Done(t, Impl::Op(OpImpl::Builtin(c)));
+        let a = &heads[0];
+        match b {
+            Builtin::Int => match a {
+                Type::Str => done(Type::Int, C::IntFromStr),
+                Type::Float => done(Type::Int, C::IntFromFloat),
+                Type::Int | Type::Bool => done(Type::Int, C::IntFromInt),
+                _ => self.fail_op(b.name(), a, None, span),
+            },
+            Builtin::Float => match a {
+                Type::Str => done(Type::Float, C::FloatFromStr),
+                t if num(t).is_some() => done(Type::Float, C::FloatFromNum),
+                _ => self.fail_op(b.name(), a, None, span),
+            },
+            Builtin::Abs => match a {
+                Type::Float => done(Type::Float, C::AbsFloat),
+                t if int_like(t) => done(Type::Int, C::AbsInt),
+                _ => self.fail_op(b.name(), a, None, span),
+            },
+            Builtin::Len => match a {
+                Type::Str => done(Type::Int, C::LenStr),
+                Type::Tuple(_) => done(Type::Int, C::LenTuple),
+                _ => self.fail_op(b.name(), a, None, span),
+            },
+            Builtin::Pow if heads.len() == 3 => match heads.iter().find(|t| !int_like(t)) {
+                None => done(Type::Int, C::PowMod),
+                Some(bad) => self.fail_op(b.name(), bad, None, span),
+            },
+            Builtin::Pow => match binary_rule(BinOp::Pow, a, &heads[1]) {
+                Some((t, OpImpl::IntPow)) => done(t, C::PowInt),
+                Some((t, _)) => done(t, C::PowFloat),
+                None => self.fail_op(b.name(), a, Some(&heads[1]), span),
+            },
+            Builtin::Divmod => match (num(a), num(&heads[1])) {
+                (Some(x), Some(y)) if x == Num::Float || y == Num::Float => {
+                    done(Type::Tuple(vec![Type::Float; 2]), C::DivmodFloat)
+                }
+                (Some(_), Some(_)) => done(Type::Tuple(vec![Type::Int; 2]), C::DivmodInt),
+                _ => self.fail_op(b.name(), a, Some(&heads[1]), span),
+            },
+            Builtin::Min | Builtin::Max => {
+                if orderable(&self.store.zonk(a)) {
+                    let c = if b == Builtin::Min { C::Min } else { C::Max };
+                    done(a.clone(), c)
+                } else {
+                    self.fail_op(b.name(), a, None, span)
+                }
+            }
+            _ => Outcome::Silent,
+        }
+    }
+}
+
+/// 数としての型。bool は int として計算する。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Num {
+    Int,
+    Bool,
+    Float,
+}
+
+fn num(t: &Type) -> Option<Num> {
+    match t {
+        Type::Int => Some(Num::Int),
+        Type::Bool => Some(Num::Bool),
+        Type::Float => Some(Num::Float),
+        _ => None,
+    }
+}
+
+fn int_like(t: &Type) -> bool {
+    matches!(t, Type::Int | Type::Bool)
+}
+
+/// 大小を比べられる型（int・float・bool・str と、それらのタプル）。決まっていない部分は通す。
+fn orderable(t: &Type) -> bool {
+    match t {
+        Type::None => false,
+        Type::Tuple(items) => items.iter().all(orderable),
+        _ => true,
+    }
+}
+
+/// 添字に書いた整数リテラル（負も可）。
+fn int_literal(e: &Expr) -> IndexLit {
+    let (neg, x) = match &e.kind {
+        ExprKind::Unary(UnaryOp::Neg, x) => (true, &**x),
+        _ => (false, e),
+    };
+    match x.kind {
+        ExprKind::Int(v) if v > i64::MAX as u128 => IndexLit::TooBig,
+        ExprKind::Int(v) if neg => IndexLit::Int(-(v as i64)),
+        ExprKind::Int(v) => IndexLit::Int(v as i64),
+        _ => IndexLit::NotLiteral,
+    }
+}
+
+fn unary_symbol(op: UnaryOp) -> &'static str {
+    match op {
+        UnaryOp::Neg => "-",
+        UnaryOp::Pos => "+",
+        UnaryOp::Invert => "~",
+        UnaryOp::Not => "not",
+    }
+}
+
+/// 診断に使う比較演算子（`CmpOp::symbol` は構文木の表示用で `not-in` になる）。
+fn cmp_symbol(op: CmpOp) -> &'static str {
+    match op {
+        CmpOp::NotIn => "not in",
+        CmpOp::IsNot => "is not",
+        _ => op.symbol(),
+    }
+}
+
+/// 単項演算子の規則。t は先頭が決まった型。
+fn unary_rule(op: UnaryOp, t: &Type) -> Option<(Type, OpImpl)> {
+    let float = num(t)? == Num::Float;
+    Some(match op {
+        UnaryOp::Neg if float => (Type::Float, OpImpl::FloatNeg),
+        UnaryOp::Neg => (Type::Int, OpImpl::IntNeg),
+        UnaryOp::Pos if float => (Type::Float, OpImpl::FloatPos),
+        UnaryOp::Pos => (Type::Int, OpImpl::IntPos),
+        UnaryOp::Invert if float => return None,
+        UnaryOp::Invert => (Type::Int, OpImpl::IntInvert),
+        UnaryOp::Not => (Type::Bool, OpImpl::Not),
+    })
+}
+
+fn arith(op: BinOp) -> Option<ArithOp> {
+    Some(match op {
+        BinOp::Add => ArithOp::Add,
+        BinOp::Sub => ArithOp::Sub,
+        BinOp::Mul => ArithOp::Mul,
+        BinOp::Div => ArithOp::Div,
+        BinOp::FloorDiv => ArithOp::FloorDiv,
+        BinOp::Mod => ArithOp::Mod,
+        _ => return None,
+    })
+}
+
+fn bit(op: BinOp) -> Option<BitOp> {
+    Some(match op {
+        BinOp::BitAnd => BitOp::And,
+        BinOp::BitOr => BitOp::Or,
+        BinOp::BitXor => BitOp::Xor,
+        BinOp::LShift => BitOp::LShift,
+        BinOp::RShift => BitOp::RShift,
+        _ => return None,
+    })
+}
+
+/// 二項演算子の規則。l と r は先頭が決まった型。
+fn binary_rule(op: BinOp, l: &Type, r: &Type) -> Option<(Type, OpImpl)> {
+    if let (Some(x), Some(y)) = (num(l), num(r)) {
+        let float = x == Num::Float || y == Num::Float;
+        if op == BinOp::Div {
+            return Some((Type::Float, OpImpl::FloatArith(ArithOp::Div)));
+        }
+        if op == BinOp::Pow {
+            return Some(if float {
+                (Type::Float, OpImpl::FloatPow)
+            } else {
+                (Type::Int, OpImpl::IntPow)
+            });
+        }
+        if let Some(a) = arith(op) {
+            return Some(if float {
+                (Type::Float, OpImpl::FloatArith(a))
+            } else {
+                (Type::Int, OpImpl::IntArith(a))
+            });
+        }
+        let b = bit(op)?;
+        if float {
+            return None;
+        }
+        let logical = matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor);
+        if logical && x == Num::Bool && y == Num::Bool {
+            return Some((Type::Bool, OpImpl::BoolBit(b)));
+        }
+        return Some((Type::Int, OpImpl::IntBit(b)));
+    }
+    match (op, l, r) {
+        (BinOp::Add, Type::Str, Type::Str) => Some((Type::Str, OpImpl::StrConcat)),
+        (BinOp::Add, Type::Tuple(xs), Type::Tuple(ys)) => {
+            let items = xs.iter().chain(ys).cloned().collect();
+            Some((Type::Tuple(items), OpImpl::TupleConcat))
+        }
+        (BinOp::Mul, Type::Str, t) if int_like(t) => {
+            Some((Type::Str, OpImpl::StrRepeat { str_on_left: true }))
+        }
+        (BinOp::Mul, t, Type::Str) if int_like(t) => {
+            Some((Type::Str, OpImpl::StrRepeat { str_on_left: false }))
+        }
+        _ => None,
+    }
+}

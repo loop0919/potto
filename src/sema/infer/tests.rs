@@ -1,0 +1,960 @@
+//! 型推論のテスト。`types` と `errs` は Task 9 のテストでも使う。
+
+use super::check;
+use crate::diag::{Diagnostic, has_errors};
+use crate::sema::checked::Checked;
+use crate::sema::resolve::VarId;
+use crate::sema::types::{Type, TypeStore};
+use crate::source::{SourceFile, Span};
+use crate::syntax::ast::*;
+use crate::syntax::parser::parse;
+
+/// 構文解析と型検査をして、すべての診断を返す。
+pub(super) fn run(src: &str) -> (SourceFile, Module, Option<Checked>, Vec<Diagnostic>) {
+    let file = SourceFile::new("t.pto", src);
+    let (m, mut ds) = parse(&file);
+    let (c, more) = check(&m, &file);
+    // check が見るのは名前解決と型推論の診断だけ（構文の診断は呼ぶ側がまとめる）。
+    assert_eq!(
+        c.is_none(),
+        has_errors(&more),
+        "Checked の有無と診断が合わない"
+    );
+    ds.extend(more);
+    (file, m, c, ds)
+}
+
+/// zonk 済みの型の表示。
+pub(super) fn show(t: &Type) -> String {
+    TypeStore::new().display(t)
+}
+
+fn checked(src: &str) -> (SourceFile, Module, Checked) {
+    let (file, m, c, ds) = run(src);
+    let msgs: Vec<&str> = ds.iter().map(|d| d.message.as_str()).collect();
+    assert!(ds.is_empty(), "診断が出た: {msgs:?}");
+    (file, m, c.expect("診断がないのに Checked がない"))
+}
+
+/// モジュール直下の変数とモジュールのブロックの変数を、VarId の順に `名前: 型` で並べる。
+pub(super) fn types(src: &str) -> String {
+    let (_, _, c) = checked(src);
+    let mut vs: Vec<(VarId, &Type)> = c
+        .globals
+        .iter()
+        .map(|(v, t)| (*v, t))
+        .chain(c.main.var_types.iter().map(|(v, t)| (*v, t)))
+        .collect();
+    vs.sort_by_key(|(v, _)| *v);
+    vs.iter()
+        .map(|(v, t)| format!("{}: {}", c.res.vars[v.0 as usize].name, show(t)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 診断の文言を、表示する順に並べる。
+pub(super) fn errs(src: &str) -> Vec<String> {
+    run(src).3.into_iter().map(|d| d.message).collect()
+}
+
+// ---- 式の位置を集める（ops と expr_types を確かめるため） ----
+
+fn walk_stmts(ss: &[Stmt], out: &mut Vec<(NodeId, Span)>) {
+    for s in ss {
+        out.push((s.id, s.span));
+        match &s.kind {
+            StmtKind::Expr(e) => walk_expr(e, out),
+            StmtKind::Assign { targets, value } => {
+                targets.iter().for_each(|t| walk_expr(t, out));
+                walk_expr(value, out);
+            }
+            StmtKind::AnnAssign { target, value, .. } => {
+                walk_expr(target, out);
+                value.iter().for_each(|v| walk_expr(v, out));
+            }
+            StmtKind::AugAssign { target, value, .. } => {
+                walk_expr(target, out);
+                walk_expr(value, out);
+            }
+            StmtKind::If { branches, orelse } => {
+                for (c, b) in branches {
+                    walk_expr(c, out);
+                    walk_stmts(&b.stmts, out);
+                }
+                if let Some(b) = orelse {
+                    walk_stmts(&b.stmts, out);
+                }
+            }
+            StmtKind::While { cond, body } => {
+                walk_expr(cond, out);
+                walk_stmts(&body.stmts, out);
+            }
+            StmtKind::For { target, iter, body } => {
+                walk_expr(target, out);
+                walk_expr(iter, out);
+                walk_stmts(&body.stmts, out);
+            }
+            StmtKind::Assert { test, msg } => {
+                walk_expr(test, out);
+                msg.iter().for_each(|m| walk_expr(m, out));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn walk_expr(e: &Expr, out: &mut Vec<(NodeId, Span)>) {
+    out.push((e.id, e.span));
+    match &e.kind {
+        ExprKind::Unary(_, x) => walk_expr(x, out),
+        ExprKind::Binary(_, a, b)
+        | ExprKind::And(a, b)
+        | ExprKind::Or(a, b)
+        | ExprKind::Subscript(a, b) => {
+            walk_expr(a, out);
+            walk_expr(b, out);
+        }
+        ExprKind::Compare(a, rest) => {
+            walk_expr(a, out);
+            rest.iter().for_each(|(_, x)| walk_expr(x, out));
+        }
+        ExprKind::IfExpr { branches, orelse } => {
+            for (c, v) in branches {
+                walk_expr(c, out);
+                walk_expr(v, out);
+            }
+            walk_expr(orelse, out);
+        }
+        ExprKind::Call { func, args } => {
+            walk_expr(func, out);
+            for a in args {
+                match a {
+                    Arg::Positional(x) | Arg::Keyword(_, x) | Arg::Inclusive(x) | Arg::Star(x) => {
+                        walk_expr(x, out)
+                    }
+                }
+            }
+        }
+        ExprKind::Attribute(a, _) => walk_expr(a, out),
+        ExprKind::Tuple(xs) => xs.iter().for_each(|x| walk_expr(x, out)),
+        _ => {}
+    }
+}
+
+/// ソースの文字列が `text` に一致する式（か文）の OpImpl を Debug で表示する。
+fn op_of(src: &str, text: &str) -> String {
+    let (file, m, c) = checked(src);
+    let mut nodes = Vec::new();
+    walk_stmts(&m.body, &mut nodes);
+    let found: Vec<NodeId> = nodes
+        .iter()
+        .filter(|(_, sp)| text_of(&file, *sp) == text)
+        .map(|(id, _)| *id)
+        .collect();
+    assert!(!found.is_empty(), "{text} がない");
+    // 式文は文と式が同じ位置なので、ops にあるほうを選ぶ。
+    match found.iter().find_map(|id| c.main.ops.get(id)) {
+        Some(op) => format!("{op:?}"),
+        None => "なし".to_string(),
+    }
+}
+
+/// ソースの文字列が `text` に一致する式の型。
+fn type_of(src: &str, text: &str) -> String {
+    let (file, m, c) = checked(src);
+    let mut nodes = Vec::new();
+    walk_stmts(&m.body, &mut nodes);
+    let t = nodes
+        .iter()
+        .filter(|(_, sp)| text_of(&file, *sp) == text)
+        .find_map(|(id, _)| c.main.expr_types.get(id))
+        .unwrap_or_else(|| panic!("{text} の型がない"));
+    show(t)
+}
+
+/// expr_types に型がない式のソースの文字列。
+fn untyped(src: &str) -> Vec<String> {
+    let (file, m, c) = checked(src);
+    let mut nodes = Vec::new();
+    walk_stmts(&m.body, &mut nodes);
+    nodes
+        .iter()
+        .filter(|(id, _)| !is_stmt(&m.body, *id) && !c.main.expr_types.contains_key(id))
+        .map(|(_, sp)| text_of(&file, *sp).to_string())
+        .collect()
+}
+
+fn is_stmt(ss: &[Stmt], id: NodeId) -> bool {
+    ss.iter().any(|s| {
+        s.id == id
+            || match &s.kind {
+                StmtKind::If { branches, orelse } => {
+                    branches.iter().any(|(_, b)| is_stmt(&b.stmts, id))
+                        || orelse.as_ref().is_some_and(|b| is_stmt(&b.stmts, id))
+                }
+                StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
+                    is_stmt(&body.stmts, id)
+                }
+                _ => false,
+            }
+    })
+}
+
+// ---- 計画の Step 1 のテスト ----
+
+#[test]
+fn arithmetic_types() {
+    assert_eq!(
+        types(
+            "a = 1\nb = a / 2\nc = a // 2\nd = 7 % -3\ne = \"ab\" * 2\nf = 1 < 2.5\ng = True + 1\n"
+        ),
+        "a: int\nb: float\nc: int\nd: int\ne: str\nf: bool\ng: int"
+    );
+}
+
+#[test]
+fn type_changes() {
+    assert_eq!(
+        errs("x = 1\nx = 2.5\n"),
+        vec!["x は int の変数なので、float は入れられません"]
+    );
+    assert_eq!(
+        errs("x = 1\nx += 0.5\n"),
+        vec!["x は int の変数なので、float は入れられません"]
+    );
+    assert_eq!(
+        errs("y = 1 + \"a\"\n"),
+        vec!["+ は int と str の組み合わせに使えません"]
+    );
+}
+
+#[test]
+fn tuples_and_builtins() {
+    assert_eq!(
+        types("t = (1, \"a\")\na, b = t\n"),
+        "t: tuple[int, str]\na: int\nb: str"
+    );
+    assert_eq!(types("n = int(input())\ns = input()\n"), "n: int\ns: str");
+    assert_eq!(
+        errs("print(min(1, 2.5))\n"),
+        vec!["min と max には int と float を混ぜて渡せません"]
+    );
+    assert_eq!(
+        errs("w = 9223372036854775808\n"),
+        vec!["整数が大きすぎます（64 ビットに収まりません）"]
+    );
+    assert_eq!(types("q, r = divmod(7, 2)\n"), "q: int\nr: int");
+    assert_eq!(types("s = \"abc\"\nc = s[-1]\n"), "s: str\nc: str");
+    assert_eq!(
+        errs("t = (1, 2)\nprint(t[2])\n"),
+        vec!["添字 2 は長さ 2 のタプルの範囲外です"]
+    );
+}
+
+#[test]
+fn for_and_range() {
+    assert_eq!(types("for ch in \"abc\":\n  print(ch)\n"), "ch: str");
+    assert_eq!(
+        types("n = 3\nfor i in range(1, =n):\n  print(i)\n"),
+        "n: int\ni: int"
+    );
+    assert_eq!(
+        errs("print(=1)\n"),
+        vec!["= を付けられるのは range の始まりと終わりだけです"]
+    );
+    assert_eq!(
+        errs("for i in range(1, 9, =2):\n  pass\n"),
+        vec!["= を付けられるのは range の始まりと終わりだけです"]
+    );
+}
+
+#[test]
+fn unsupported_list() {
+    // 計画の文言は「リストには…」だが、msg::unsupported は `{what} にはまだ対応していません`
+    // （what のあとに空白）で、msg.rs のテストもその形を確かめている。msg.rs に合わせる。
+    assert_eq!(
+        errs("a = [1, 2]\n"),
+        vec!["リスト にはまだ対応していません"]
+    );
+}
+
+#[test]
+fn input_block_and_annotations() {
+    assert_eq!(
+        types("input:\n  n, m: int\n  k: int1\n  s: str\n  x: float\n"),
+        "n: int\nm: int\nk: int\ns: str\nx: float"
+    );
+    assert_eq!(errs("x: int = \"a\"\n"), vec!["型が合いません：int と str"]);
+    assert_eq!(types("x: float\nx = 1.5\n"), "x: float");
+}
+
+#[test]
+fn and_or_and_if_expr() {
+    assert_eq!(
+        types("a = 3\nb = a or 5\nc = a > 0 and a < 5\n"),
+        "a: int\nb: int\nc: bool"
+    );
+    assert_eq!(types("x = if 1 > 0: \"y\" else: \"n\"\n"), "x: str");
+}
+
+#[test]
+fn mismatch_labels() {
+    let (file, _, _, ds) = run("x = 1\nx = 2.5\n");
+    assert_eq!(ds.len(), 1);
+    let text = |sp: Span| text_of(&file, sp);
+    let primary = ds[0].labels.iter().find(|l| l.primary).unwrap();
+    assert_eq!(text(primary.span), "2.5");
+    assert_eq!(file.line_col(primary.span.start as usize), (2, 5));
+    let secondary = ds[0].labels.iter().find(|l| !l.primary).unwrap();
+    assert_eq!(text(secondary.span), "x");
+    assert_eq!(file.line_col(secondary.span.start as usize), (1, 1));
+    assert_eq!(secondary.message, "ここで int になっています");
+    assert_eq!(
+        ds[0].help.as_deref(),
+        Some("別の名前の変数を使ってください")
+    );
+
+    let (file, _, _, ds) = run("x: int = \"a\"\n");
+    let primary = ds[0].labels.iter().find(|l| l.primary).unwrap();
+    assert_eq!(text_of(&file, primary.span), "\"a\"");
+    assert_eq!(primary.message, "ここで str として使っています");
+    let secondary = ds[0].labels.iter().find(|l| !l.primary).unwrap();
+    assert_eq!(text_of(&file, secondary.span), "int");
+    assert_eq!(secondary.message, "ここで int になっています");
+}
+
+fn text_of(file: &SourceFile, sp: Span) -> &str {
+    &file.text[sp.start as usize..sp.end as usize]
+}
+
+// ---- 計画の外のテスト ----
+
+#[test]
+fn input_then_arith() {
+    assert_eq!(types("x = int(input())\ny = x * 2\n"), "x: int\ny: int");
+}
+
+#[test]
+fn comparison_chain() {
+    let src = "x = 2\nb = 1 < x <= 3\n";
+    assert_eq!(op_of(src, "1 < x <= 3"), "Compare([Int, Int])");
+    assert_eq!(types(src), "x: int\nb: bool");
+    assert_eq!(
+        op_of("b = 1 < 2.5 == 2.5\n", "1 < 2.5 == 2.5"),
+        "Compare([Float, Float])"
+    );
+    assert_eq!(
+        errs("b = 1 < 2 < \"a\"\n"),
+        vec!["< は int と str の組み合わせに使えません"]
+    );
+}
+
+#[test]
+fn builtin_calls() {
+    let src = "print(1, \"a\", sep=\",\")\n";
+    assert_eq!(op_of(src, src.trim_end()), "Builtin(Print)");
+    assert_eq!(
+        errs("print(1, sep=2)\n"),
+        vec!["型が合いません：str と int"]
+    );
+    assert_eq!(
+        errs("print(1, flush=True)\n"),
+        vec!["print に flush という引数はありません"]
+    );
+    let src = "n = int(\"10\", 2)\n";
+    assert_eq!(op_of(src, "int(\"10\", 2)"), "Builtin(IntFromStrBase)");
+    assert_eq!(types(src), "n: int");
+    let src = "a = abs(-1.5)\n";
+    assert_eq!(op_of(src, "abs(-1.5)"), "Builtin(AbsFloat)");
+    assert_eq!(op_of(src, "-1.5"), "FloatNeg");
+    assert_eq!(types(src), "a: float");
+    let src = "p = pow(2, 10, 1000)\nq = pow(2, 0.5)\n";
+    assert_eq!(op_of(src, "pow(2, 10, 1000)"), "Builtin(PowMod)");
+    assert_eq!(op_of(src, "pow(2, 0.5)"), "Builtin(PowFloat)");
+    assert_eq!(types(src), "p: int\nq: float");
+    let src = "n = len(\"ab\")\nm = len((1, 2))\n";
+    assert_eq!(op_of(src, "len(\"ab\")"), "Builtin(LenStr)");
+    assert_eq!(op_of(src, "len((1, 2))"), "Builtin(LenTuple)");
+    assert_eq!(types(src), "n: int\nm: int");
+    let src = "o = ord(\"a\")\nc = chr(97)\n";
+    assert_eq!(op_of(src, "ord(\"a\")"), "Builtin(Ord)");
+    assert_eq!(op_of(src, "chr(97)"), "Builtin(Chr)");
+    assert_eq!(types(src), "o: int\nc: str");
+    assert_eq!(
+        types(
+            "f = float(\"1.5\")\ns = str(3)\nb = bool(\"\")\nm = max(3, 4, 5)\nd = divmod(7.0, 2)\n"
+        ),
+        "f: float\ns: str\nb: bool\nm: int\nd: tuple[float, float]"
+    );
+    assert_eq!(errs("print(len(5))\n"), vec!["len は int に使えません"]);
+    assert_eq!(
+        errs("print(min(1))\n"),
+        vec!["min の引数の数が合いません（2 個のところに 1 個）"]
+    );
+    assert_eq!(
+        errs("s = input(\"> \")\n"),
+        vec!["input の引数の数が合いません（0 個のところに 1 個）"]
+    );
+    assert_eq!(
+        errs("print(1, sep=\",\", sep=\";\")\n"),
+        vec!["書き方が正しくありません：`sep=` を2回以上書いています"]
+    );
+}
+
+#[test]
+fn sys_calls_and_exit() {
+    let src = "import sys\nsys.setrecursionlimit(10 ** 7)\nsys.exit(0)\nexit()\nquit(1)\n";
+    assert_eq!(
+        op_of(src, "sys.setrecursionlimit(10 ** 7)"),
+        "SysSetRecursionLimit"
+    );
+    assert_eq!(op_of(src, "sys.exit(0)"), "SysExit");
+    assert_eq!(op_of(src, "exit()"), "Builtin(Exit)");
+    assert_eq!(op_of(src, "quit(1)"), "Builtin(Exit)");
+    assert_eq!(
+        errs("import sys\nsys.stdin.readline()\n"),
+        vec!["このメソッド にはまだ対応していません"]
+    );
+    assert_eq!(
+        errs("s = \"a\"\nt = s.upper()\nprint(t)\n"),
+        vec!["このメソッド にはまだ対応していません"]
+    );
+}
+
+#[test]
+fn range_arguments() {
+    assert_eq!(types("for i in range(=0, 3):\n  pass\n"), "i: int");
+    assert_eq!(types("for i in range(=3):\n  pass\n"), "i: int");
+    assert_eq!(
+        errs("print(1, =2)\n"),
+        vec!["= を付けられるのは range の始まりと終わりだけです"]
+    );
+    assert_eq!(
+        errs("for i in range(1.5):\n  pass\n"),
+        vec!["range は float に使えません"]
+    );
+    assert_eq!(
+        errs("for i in range(1, 2, 3, 4):\n  pass\n"),
+        vec!["range の引数の数が合いません（3 個のところに 4 個）"]
+    );
+    assert_eq!(
+        errs("r = range(3)\n"),
+        vec!["リスト にはまだ対応していません"]
+    );
+    assert_eq!(
+        errs("for a, b in \"ab\":\n  pass\n"),
+        vec!["この for にはまだ対応していません"]
+    );
+    assert_eq!(
+        errs("for x in (1, 2):\n  pass\n"),
+        vec!["この for にはまだ対応していません"]
+    );
+}
+
+#[test]
+fn tuple_and_str_compare() {
+    let src = "b = (1, \"a\") < (2, \"b\")\n";
+    assert_eq!(op_of(src, "(1, \"a\") < (2, \"b\")"), "Compare([Tuple])");
+    assert_eq!(
+        errs("b = (1, 2) == (1, 2.5)\n"),
+        vec!["== は tuple[int, int] と tuple[int, float] の組み合わせに使えません"]
+    );
+    let src = "b = \"a\" in \"abc\"\nc = \"z\" not in \"abc\"\n";
+    assert_eq!(
+        op_of(src, "\"a\" in \"abc\""),
+        "Compare([StrIn { negate: false }])"
+    );
+    assert_eq!(
+        op_of(src, "\"z\" not in \"abc\""),
+        "Compare([StrIn { negate: true }])"
+    );
+    assert_eq!(types(src), "b: bool\nc: bool");
+    assert_eq!(
+        errs("b = 1 in \"abc\"\n"),
+        vec!["in は int と str の組み合わせに使えません"]
+    );
+    assert_eq!(
+        errs("x = 1\nb = x is None\n"),
+        vec!["is にはまだ対応していません"]
+    );
+    assert_eq!(
+        op_of("b = None == None\n", "None == None"),
+        "Compare([None])"
+    );
+    assert_eq!(op_of("b = True == 1\n", "True == 1"), "Compare([Int])");
+    assert_eq!(
+        op_of("b = True < False\n", "True < False"),
+        "Compare([Bool])"
+    );
+}
+
+#[test]
+fn unary_and_bit_ops() {
+    let src = "x = 0\nb = not x\n";
+    assert_eq!(op_of(src, "not x"), "Not");
+    assert_eq!(types(src), "x: int\nb: bool");
+    let src = "b = True & False\nc = True | 2\n";
+    assert_eq!(op_of(src, "True & False"), "BoolBit(And)");
+    assert_eq!(op_of(src, "True | 2"), "IntBit(Or)");
+    assert_eq!(types(src), "b: bool\nc: int");
+    let src = "n = ~5\nm = -True\n";
+    assert_eq!(op_of(src, "~5"), "IntInvert");
+    assert_eq!(op_of(src, "-True"), "IntNeg");
+    assert_eq!(types(src), "n: int\nm: int");
+    assert_eq!(errs("n = -\"a\"\n"), vec!["- は str に使えません"]);
+    assert_eq!(
+        errs("n = 1.5 << 2\n"),
+        vec!["<< は float と int の組み合わせに使えません"]
+    );
+    let src = "s = \"ab\" + \"c\"\nt = (1,) + (\"a\",)\nr = 3 * \"ab\"\n";
+    assert_eq!(op_of(src, "\"ab\" + \"c\""), "StrConcat");
+    assert_eq!(op_of(src, "(1,) + (\"a\",)"), "TupleConcat");
+    assert_eq!(op_of(src, "3 * \"ab\""), "StrRepeat { str_on_left: false }");
+    assert_eq!(types(src), "s: str\nt: tuple[int, str]\nr: str");
+    assert_eq!(op_of("x = 2 ** 10\n", "2 ** 10"), "IntPow");
+    assert_eq!(op_of("x = 7 / 2\n", "7 / 2"), "FloatArith(Div)");
+    assert_eq!(op_of("x = 7 % 2.0\n", "7 % 2.0"), "FloatArith(Mod)");
+}
+
+#[test]
+fn and_or_ops() {
+    let src = "a = 3\nb = a or 5\nc = a > 0 and a < 5\n";
+    assert_eq!(op_of(src, "a or 5"), "AndOr { bool_only: false }");
+    assert_eq!(op_of(src, "a > 0 and a < 5"), "AndOr { bool_only: true }");
+    assert_eq!(
+        errs("b = 1 and \"a\"\n"),
+        vec!["and は int と str の組み合わせに使えません"]
+    );
+}
+
+#[test]
+fn for_reassigns_outer_variable() {
+    assert_eq!(
+        types("c = \"z\"\nfor c in \"ab\":\n  print(c)\nprint(c)\n"),
+        "c: str"
+    );
+    assert_eq!(
+        errs("c = 1\nfor c in \"ab\":\n  pass\n"),
+        vec!["c は int の変数なので、str は入れられません"]
+    );
+}
+
+#[test]
+fn checking_goes_on_after_unsupported() {
+    assert_eq!(
+        errs("a = [1, 2]\nb = 1 + \"x\"\n"),
+        vec![
+            "リスト にはまだ対応していません",
+            "+ は int と str の組み合わせに使えません"
+        ]
+    );
+    // 対応していない式から作った変数を使っても、ほかの診断は出ない。
+    assert_eq!(
+        errs("a = [1, 2]\nprint(a)\nb = a + 1\nx = 1\nx = 2.5\n"),
+        vec![
+            "リスト にはまだ対応していません",
+            "x は int の変数なので、float は入れられません"
+        ]
+    );
+    assert_eq!(
+        errs("y = 1 + \"a\"\ny = 2.5\nz = y * 2\n"),
+        vec!["+ は int と str の組み合わせに使えません"]
+    );
+}
+
+#[test]
+fn unsupported_constructs() {
+    let one = |src: &str, what: &str| {
+        assert_eq!(
+            errs(src),
+            vec![format!("{what} にはまだ対応していません")],
+            "{src}"
+        );
+    };
+    one("d = {1: 2}\n", "辞書");
+    one("s = {1, 2}\n", "集合");
+    one("a = [c for c in \"ab\"]\n", "内包表記");
+    one("g = (c for c in \"ab\")\n", "内包表記");
+    one("f = x => x + 1\n", "無名関数");
+    one("s = \"abc\"\nt = s[1:]\n", "スライス");
+    one("x = 1\nprint(f\"{x}\")\n", "f 文字列");
+    one("t = (1, 2)\nprint(*t)\n", "* による展開");
+    one("t = (1, 2)\nu = (*t, 3)\n", "* による展開");
+    one("t = (1, 2)\nk = 0\nprint(t[k])\n", "この添字");
+    one("x: list[int] = 1\n", "この型注釈");
+    one("input:\n  a: [int; 3]\n", "リスト");
+    one("input:\n  p: (int, int)\n", "この型注釈");
+    one("f = print\n", "関数を値として使うこと");
+}
+
+#[test]
+fn undefined_names_do_not_cascade() {
+    assert_eq!(
+        errs("y = z + 1\nprint(y)\n"),
+        vec!["z は定義されていません"]
+    );
+    assert_eq!(errs("print(foo(1))\n"), vec!["foo は定義されていません"]);
+    assert_eq!(
+        errs("import math\nprint(math.sqrt(2))\n"),
+        vec!["math は定義されていません"]
+    );
+}
+
+#[test]
+fn if_branches_and_hoisting() {
+    assert_eq!(
+        types(
+            "c = 1\nif c > 0:\n  a = \"p\"\nelif c < 0:\n  a = \"n\"\nelse:\n  a = \"z\"\nprint(a)\n"
+        ),
+        "c: int\na: str"
+    );
+    assert_eq!(
+        errs("c = 1\nif c:\n  a = 1\nelse:\n  a = \"x\"\n"),
+        vec!["a は int の変数なので、str は入れられません"]
+    );
+    assert_eq!(
+        errs("x = if True: 1 else: \"a\"\n"),
+        vec!["型が合いません：int と str"]
+    );
+}
+
+#[test]
+fn destructuring() {
+    assert_eq!(
+        types("a, b = 1, \"x\"\nb, a = \"y\", 2\n"),
+        "a: int\nb: str"
+    );
+    assert_eq!(
+        errs("a, b = (1, 2, 3)\n"),
+        vec!["型が合いません：tuple[?, ?] と tuple[int, int, int]"]
+    );
+    assert_eq!(
+        errs("a, b = 1, 2\na, b = 3, \"x\"\n"),
+        vec!["b は int の変数なので、str は入れられません"]
+    );
+    assert_eq!(types("x = y = 2.5\n"), "x: float\ny: float");
+}
+
+#[test]
+fn aug_assign_ops() {
+    let src = "s = \"a\"\ns += \"b\"\nn = 1\nn *= 3\n";
+    assert_eq!(op_of(src, "s += \"b\""), "StrConcat");
+    assert_eq!(op_of(src, "n *= 3"), "IntArith(Mul)");
+    assert_eq!(types(src), "s: str\nn: int");
+    assert_eq!(
+        errs("n = 1\nn /= 2\n"),
+        vec!["n は int の変数なので、float は入れられません"]
+    );
+}
+
+#[test]
+fn every_value_expression_has_a_type() {
+    let src = "n = int(input())\nt = (n, \"a\")\nfor i in range(1, =n):\n  if i % 2 == 0 and t[0] > 1:\n    print(i, t, sep=\" \")\nwhile n > 0:\n  n -= 1\nassert n == 0, \"x\"\n";
+    assert_eq!(
+        untyped(src),
+        vec!["int", "input", "range(1, =n)", "range", "print"]
+    );
+    let (_, _, c) = checked(src);
+    let all = c
+        .main
+        .expr_types
+        .values()
+        .chain(c.main.var_types.values())
+        .chain(c.globals.iter().map(|(_, t)| t));
+    for t in all {
+        assert!(!show(t).contains('?'), "決まっていない型: {}", show(t));
+    }
+}
+
+#[test]
+fn expression_types() {
+    assert_eq!(type_of("t = (1, 2.5)\nx = t[-1]\n", "t[-1]"), "float");
+    assert_eq!(
+        type_of("x = divmod(7, 2)\n", "divmod(7, 2)"),
+        "tuple[int, int]"
+    );
+    assert_eq!(type_of("print(1)\n", "print(1)"), "None");
+    assert_eq!(type_of("x = 3 // 2.0\n", "3 // 2.0"), "float");
+}
+
+// ---- 保留した制約（推論器を直接使う） ----
+//
+// Task 8 のモジュール直下のコードでは、演算の時点で型が決まっていない引数は出てこない
+// （関数の呼び出しと再帰は Task 9）。そこで推論器を直接使って、保留と解き直しを確かめる。
+
+mod deferred {
+    use super::super::{Infer, Rule, Slot};
+    use crate::sema::builtins::Builtin;
+    use crate::sema::checked::{ArithOp, BuiltinCall, CmpImpl, OpImpl};
+    use crate::sema::resolve::Resolution;
+    use crate::sema::types::Type;
+    use crate::source::Span;
+    use crate::syntax::ast::{BinOp, CmpOp, NodeId, UnaryOp};
+
+    const SP: Span = Span { start: 0, end: 0 };
+
+    fn new() -> Infer {
+        Infer::new(Resolution::default())
+    }
+
+    fn binary(inf: &mut Infer, id: u32, op: BinOp, l: &Type, r: &Type) -> Type {
+        let args = vec![(l.clone(), SP), (r.clone(), SP)];
+        inf.rule(NodeId(id), SP, Rule::Binary(op), args)
+    }
+
+    fn op(inf: &Infer, id: u32) -> Option<OpImpl> {
+        inf.slots[0].body.ops.get(&NodeId(id)).cloned()
+    }
+
+    fn messages(inf: &Infer) -> Vec<String> {
+        inf.diags.iter().map(|d| d.message.clone()).collect()
+    }
+
+    #[test]
+    fn operand_decided_later() {
+        let mut inf = new();
+        let a = inf.store.fresh();
+        let r = binary(&mut inf, 1, BinOp::Add, &a, &Type::Int);
+        assert!(
+            matches!(inf.store.resolve(&r), Type::Var(_)),
+            "保留されていない"
+        );
+        assert_eq!(op(&inf, 1), None);
+        // 後のコードで a が float に決まる。
+        inf.store.unify(&a, &Type::Float, SP).unwrap();
+        inf.solve(None);
+        assert_eq!(inf.store.zonk(&r), Type::Float);
+        assert_eq!(op(&inf, 1), Some(OpImpl::FloatArith(ArithOp::Add)));
+        assert!(inf.diags.is_empty());
+    }
+
+    #[test]
+    fn chained_constraints() {
+        let mut inf = new();
+        let a = inf.store.fresh();
+        let r1 = binary(&mut inf, 1, BinOp::Mul, &a, &Type::Int);
+        let r2 = binary(&mut inf, 2, BinOp::Add, &r1, &Type::Float);
+        let r3 = binary(&mut inf, 3, BinOp::FloorDiv, &r1, &Type::Int);
+        inf.store.unify(&a, &Type::Int, SP).unwrap();
+        inf.solve(None);
+        assert_eq!(inf.store.zonk(&r1), Type::Int);
+        assert_eq!(inf.store.zonk(&r2), Type::Float);
+        assert_eq!(inf.store.zonk(&r3), Type::Int);
+        assert_eq!(op(&inf, 2), Some(OpImpl::FloatArith(ArithOp::Add)));
+        assert_eq!(op(&inf, 3), Some(OpImpl::IntArith(ArithOp::FloorDiv)));
+    }
+
+    #[test]
+    fn one_side_known_gives_the_same_type() {
+        let mut inf = new();
+        let a = inf.store.fresh();
+        let r = binary(&mut inf, 1, BinOp::Add, &a, &Type::Float);
+        let b = inf.store.fresh();
+        let s = binary(&mut inf, 2, BinOp::Mul, &b, &Type::Str);
+        let c = inf.store.fresh();
+        inf.begin_compare(NodeId(3), 1);
+        let args = vec![(c.clone(), SP), (Type::Str, SP)];
+        inf.rule(NodeId(3), SP, Rule::Stage(CmpOp::In, 0), args);
+        inf.solve(None);
+        assert_eq!(inf.store.zonk(&a), Type::Float);
+        assert_eq!(inf.store.zonk(&r), Type::Float);
+        // str * x の x は int にする（str にすると * が使えない）。
+        assert_eq!(inf.store.zonk(&b), Type::Int);
+        assert_eq!(inf.store.zonk(&s), Type::Str);
+        assert_eq!(op(&inf, 2), Some(OpImpl::StrRepeat { str_on_left: false }));
+        assert_eq!(inf.store.zonk(&c), Type::Str);
+        assert_eq!(
+            inf.slots[0].stages[&NodeId(3)],
+            vec![Some(CmpImpl::StrIn { negate: false })]
+        );
+        assert!(inf.diags.is_empty());
+    }
+
+    #[test]
+    fn nothing_known_defaults_to_int() {
+        let mut inf = new();
+        let (a, b) = (inf.store.fresh(), inf.store.fresh());
+        let r = binary(&mut inf, 1, BinOp::Sub, &a, &b);
+        let n = inf.rule(
+            NodeId(2),
+            SP,
+            Rule::Unary(UnaryOp::Neg),
+            vec![(r.clone(), SP)],
+        );
+        let s = inf.store.fresh();
+        let len = inf.rule(
+            NodeId(3),
+            SP,
+            Rule::Call(Builtin::Len),
+            vec![(s.clone(), SP)],
+        );
+        inf.solve(None);
+        for t in [&a, &b, &r, &n, &len] {
+            assert_eq!(inf.store.zonk(t), Type::Int);
+        }
+        assert_eq!(op(&inf, 1), Some(OpImpl::IntArith(ArithOp::Sub)));
+        assert_eq!(op(&inf, 2), Some(OpImpl::IntNeg));
+        // len の引数は str にする。
+        assert_eq!(inf.store.zonk(&s), Type::Str);
+        assert_eq!(op(&inf, 3), Some(OpImpl::Builtin(BuiltinCall::LenStr)));
+    }
+
+    #[test]
+    fn known_side_wins_over_int_default() {
+        // a + b と b + 0.5。片方が決まっている制約を先に解くので、a も b も float になる。
+        let mut inf = new();
+        let (a, b) = (inf.store.fresh(), inf.store.fresh());
+        let r = binary(&mut inf, 1, BinOp::Add, &a, &b);
+        binary(&mut inf, 2, BinOp::Add, &b, &Type::Float);
+        inf.solve(None);
+        assert_eq!(inf.store.zonk(&b), Type::Float);
+        assert_eq!(inf.store.zonk(&a), Type::Float);
+        assert_eq!(inf.store.zonk(&r), Type::Float);
+    }
+
+    #[test]
+    fn poison_is_quiet() {
+        let mut inf = new();
+        let p = inf.poison();
+        let r = binary(&mut inf, 1, BinOp::Add, &p, &Type::Int);
+        assert!(inf.is_poisoned(&r));
+        // 保留した後で、引数が毒とつながった。
+        let a = inf.store.fresh();
+        let s = binary(&mut inf, 2, BinOp::Add, &a, &Type::Int);
+        let q = inf.poison();
+        inf.store.unify(&a, &q, SP).unwrap();
+        inf.solve(None);
+        assert!(inf.is_poisoned(&s));
+        assert_eq!(op(&inf, 2), None);
+        inf.report_unresolved();
+        assert!(inf.diags.is_empty());
+    }
+
+    #[test]
+    fn failure_found_while_solving() {
+        let mut inf = new();
+        let a = inf.store.fresh();
+        let r = binary(&mut inf, 1, BinOp::Sub, &a, &Type::Int);
+        inf.store.unify(&a, &Type::Str, SP).unwrap();
+        inf.solve(None);
+        assert_eq!(
+            messages(&inf),
+            vec!["- は str と int の組み合わせに使えません"]
+        );
+        assert!(inf.is_poisoned(&r));
+    }
+
+    #[test]
+    fn solve_one_body_only() {
+        let mut inf = new();
+        let a = inf.store.fresh();
+        let r0 = binary(&mut inf, 1, BinOp::Add, &a, &Type::Int);
+        inf.slots.push(Slot::new(false));
+        inf.cur = 1;
+        let b = inf.store.fresh();
+        let r1 = binary(&mut inf, 2, BinOp::Add, &b, &Type::Float);
+        inf.solve(Some(1));
+        assert_eq!(inf.store.zonk(&r1), Type::Float);
+        assert_eq!(
+            inf.slots[1].body.ops[&NodeId(2)],
+            OpImpl::FloatArith(ArithOp::Add)
+        );
+        assert!(matches!(inf.store.resolve(&r0), Type::Var(_)));
+        inf.cur = 0;
+        inf.solve(None);
+        assert_eq!(inf.store.zonk(&r0), Type::Int);
+        assert_eq!(op(&inf, 1), Some(OpImpl::IntArith(ArithOp::Add)));
+    }
+
+    #[test]
+    fn unresolved_once_per_type_variable() {
+        let mut inf = new();
+        let a = inf.store.fresh();
+        inf.record(NodeId(1), Span { start: 4, end: 5 }, a.clone());
+        inf.record(NodeId(2), Span { start: 9, end: 10 }, a.clone());
+        inf.record(
+            NodeId(3),
+            Span { start: 12, end: 20 },
+            Type::Tuple(vec![a, Type::Int]),
+        );
+        // 診断だけのコードの式には出さない。
+        inf.slots.push(Slot::new(false));
+        inf.cur = 1;
+        let b = inf.store.fresh();
+        inf.record(NodeId(4), SP, b);
+        inf.report_unresolved();
+        assert_eq!(messages(&inf), vec!["型が決まりません"]);
+        assert_eq!(inf.diags[0].primary_span(), Span { start: 4, end: 5 });
+    }
+}
+
+#[test]
+fn more_errors() {
+    // 連鎖は最初に失敗した段で止まる（Python もそこで例外になる）。
+    assert_eq!(
+        errs("x = 1 < \"a\" < 2\n"),
+        vec!["< は int と str の組み合わせに使えません"]
+    );
+    assert_eq!(
+        errs("s = \"ab\"\nc = s[\"a\"]\n"),
+        vec!["[] は str と str の組み合わせに使えません"]
+    );
+    assert_eq!(errs("n = 5\nc = n[0]\n"), vec!["[] は int に使えません"]);
+    assert_eq!(errs("x = 1\nx()\n"), vec!["() は int に使えません"]);
+    assert_eq!(
+        errs("x = int(5, 2)\n"),
+        vec!["int は int と int の組み合わせに使えません"]
+    );
+    assert_eq!(
+        errs("print(1, end=None)\n"),
+        vec!["型が合いません：str と None"]
+    );
+    assert_eq!(
+        errs("x = 1\nfor ch in x:\n  pass\n"),
+        vec!["この for にはまだ対応していません"]
+    );
+    assert_eq!(
+        errs("c = \"x\"\nfor c in range(3):\n  pass\n"),
+        vec!["c は str の変数なので、int は入れられません"]
+    );
+    assert_eq!(
+        errs("x = (1, 2) * 2\n"),
+        vec!["* は tuple[int, int] と int の組み合わせに使えません"]
+    );
+    assert_eq!(
+        errs("print(None < None)\n"),
+        vec!["< は None と None の組み合わせに使えません"]
+    );
+    assert_eq!(
+        errs("x = pow(2.0, 3, 5)\n"),
+        vec!["pow は float に使えません"]
+    );
+    assert_eq!(
+        errs("t = (1, 2)\nc = t[99999999999999999999]\n"),
+        vec!["整数が大きすぎます（64 ビットに収まりません）"]
+    );
+}
+
+#[test]
+fn nested_destructuring_and_annotated_tuple() {
+    assert_eq!(
+        types("t = (1, (2.5, \"a\"))\na, (b, c) = t\n"),
+        "t: tuple[int, tuple[float, str]]\na: int\nb: float\nc: str"
+    );
+    assert_eq!(
+        types("x: tuple[int, str] = (1, \"a\")\ny: None = None\n"),
+        "x: tuple[int, str]\ny: None"
+    );
+}
+
+#[test]
+fn defs_are_left_for_task_9() {
+    // 関数の本体はまだ検査しない。呼び出しのないプログラムは通る。
+    assert_eq!(types("def f(x):\n  return x + \"a\"\nn = 1\n"), "n: int");
+    // 関数の呼び出しはまだ型を決められないので、Checked を作らない（診断も出さない）。
+    let file = SourceFile::new("t.pto", "def f():\n  return 1\nprint(f() + 1)\n");
+    let (m, _) = parse(&file);
+    let (c, ds) = check(&m, &file);
+    assert!(c.is_none());
+    assert!(ds.is_empty());
+}

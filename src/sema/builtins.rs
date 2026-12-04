@@ -20,6 +20,51 @@ pub enum Builtin {
     Range,
 }
 
+impl Builtin {
+    /// 位置引数の数の範囲（最小、最大）。最大が None なら上限なし。
+    pub fn arity(self) -> (usize, Option<usize>) {
+        match self {
+            Builtin::Print => (0, None),
+            Builtin::Input => (0, Some(0)),
+            Builtin::Exit => (0, Some(1)),
+            Builtin::Int => (1, Some(2)),
+            Builtin::Float
+            | Builtin::Str
+            | Builtin::Bool
+            | Builtin::Abs
+            | Builtin::Len
+            | Builtin::Ord
+            | Builtin::Chr => (1, Some(1)),
+            Builtin::Min | Builtin::Max => (2, None),
+            Builtin::Pow => (2, Some(3)),
+            Builtin::Divmod => (2, Some(2)),
+            Builtin::Range => (1, Some(3)),
+        }
+    }
+
+    /// 診断に使う名前。`Exit` は `exit`（`quit` と書いた呼び出しは、書いた名前を使う）。
+    pub fn name(self) -> &'static str {
+        match self {
+            Builtin::Print => "print",
+            Builtin::Input => "input",
+            Builtin::Int => "int",
+            Builtin::Float => "float",
+            Builtin::Str => "str",
+            Builtin::Bool => "bool",
+            Builtin::Abs => "abs",
+            Builtin::Min => "min",
+            Builtin::Max => "max",
+            Builtin::Pow => "pow",
+            Builtin::Divmod => "divmod",
+            Builtin::Len => "len",
+            Builtin::Ord => "ord",
+            Builtin::Chr => "chr",
+            Builtin::Exit => "exit",
+            Builtin::Range => "range",
+        }
+    }
+}
+
 /// `exit` と `quit` はどちらも `Exit`。
 pub fn builtin_by_name(name: &str) -> Option<Builtin> {
     Some(match name {
