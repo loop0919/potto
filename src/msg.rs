@@ -1,0 +1,144 @@
+//! 利用者に見せるコンパイル時の文言。文言はすべてここに置く。
+
+pub fn undefined(name: &str) -> String {
+    format!("{name} は定義されていません")
+}
+pub fn out_of_block(name: &str, kind: &str) -> String {
+    format!("{name} は {kind} の中でしか使えません")
+}
+pub fn out_of_block_label() -> String {
+    "ここで作られています".to_string()
+}
+pub fn partial_branch(name: &str) -> String {
+    format!("{name} は if の一部の枝でしか作られていません")
+}
+pub fn partial_branch_help() -> String {
+    "すべての枝で代入するか、if の前で作ってください".to_string()
+}
+pub fn local_before_assign(name: &str, line: usize) -> String {
+    format!("{name} はこの関数の変数です（{line}行目で代入しています）")
+}
+pub fn local_before_assign_help(name: &str) -> String {
+    format!("外の {name} を書き換えるなら、関数の先頭に global {name} と書いてください")
+}
+pub fn type_mismatch(expected: &str, actual: &str) -> String {
+    format!("型が合いません：{expected} と {actual}")
+}
+pub fn type_mismatch_primary(actual: &str) -> String {
+    format!("ここで {actual} として使っています")
+}
+pub fn type_mismatch_secondary(expected: &str) -> String {
+    format!("ここで {expected} になっています")
+}
+pub fn type_change(name: &str, old: &str, new: &str) -> String {
+    format!("{name} は {old} の変数なので、{new} は入れられません")
+}
+pub fn type_change_help() -> String {
+    "別の名前の変数を使ってください".to_string()
+}
+/// 単項演算子のときは r が None。
+pub fn op_types(op: &str, l: &str, r: Option<&str>) -> String {
+    match r {
+        Some(r) => format!("{op} は {l} と {r} の組み合わせに使えません"),
+        None => format!("{op} は {l} に使えません"),
+    }
+}
+pub fn int_literal_too_big() -> String {
+    "整数が大きすぎます（64 ビットに収まりません）".to_string()
+}
+pub fn lambda_habit() -> String {
+    "lambda は使えません".to_string()
+}
+pub fn lambda_habit_help() -> String {
+    "x => x * 2 のように書きます".to_string()
+}
+pub fn ternary_habit() -> String {
+    "a if c else b の形は使えません".to_string()
+}
+pub fn ternary_habit_help() -> String {
+    "if c: a else: b のように書きます".to_string()
+}
+pub fn unsupported(what: &str) -> String {
+    format!("{what} にはまだ対応していません")
+}
+pub fn not_allowed(what: &str) -> String {
+    format!("{what} は使えません")
+}
+pub fn unknown_module(name: &str) -> String {
+    format!("{name} は使えません")
+}
+pub fn no_return_path(ret: &str) -> String {
+    format!("型が合いません：{ret} と None")
+}
+pub fn no_return_path_label() -> String {
+    "ここで関数が終わると None を返します".to_string()
+}
+pub fn unresolved() -> String {
+    "型が決まりません".to_string()
+}
+pub fn tab_indent() -> String {
+    "インデントにタブは使えません".to_string()
+}
+pub fn bad_dedent() -> String {
+    "インデントの深さが合いません".to_string()
+}
+pub fn expected_block() -> String {
+    "インデントされたブロックがありません".to_string()
+}
+pub fn syntax(detail: &str) -> String {
+    format!("書き方が正しくありません：{detail}")
+}
+pub fn unterminated_string() -> String {
+    "文字列が閉じていません".to_string()
+}
+pub fn bad_char(ch: char) -> String {
+    format!("使えない文字です：{ch}")
+}
+pub fn arg_count(func: &str, expected: usize, actual: usize) -> String {
+    format!("{func} の引数の数が合いません（{expected} 個のところに {actual} 個）")
+}
+pub fn unknown_kw(func: &str, kw: &str) -> String {
+    format!("{func} に {kw} という引数はありません")
+}
+pub fn redefined_func(name: &str) -> String {
+    format!("{name} はすでに関数として定義されています")
+}
+pub fn mixed_minmax() -> String {
+    "min と max には int と float を混ぜて渡せません".to_string()
+}
+pub fn default_not_const() -> String {
+    "既定値には定数しか書けません".to_string()
+}
+pub fn tuple_index(i: i64, n: usize) -> String {
+    format!("添字 {i} は長さ {n} のタプルの範囲外です")
+}
+pub fn bad_input_type(name: &str) -> String {
+    format!("input: に書ける型ではありません：{name}")
+}
+pub fn return_outside() -> String {
+    "関数の外では return は使えません".to_string()
+}
+pub fn inclusive_misplaced() -> String {
+    "= を付けられるのは range の始まりと終わりだけです".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texts() {
+        assert_eq!(undefined("x"), "x は定義されていません");
+        assert_eq!(out_of_block("i", "for"), "i は for の中でしか使えません");
+        assert_eq!(local_before_assign("n", 3), "n はこの関数の変数です（3行目で代入しています）");
+        assert_eq!(type_mismatch("int", "str"), "型が合いません：int と str");
+        assert_eq!(op_types("+", "int", Some("str")), "+ は int と str の組み合わせに使えません");
+        assert_eq!(op_types("-", "str", None), "- は str に使えません");
+        assert_eq!(arg_count("f", 2, 3), "f の引数の数が合いません（2 個のところに 3 個）");
+        assert_eq!(tuple_index(5, 2), "添字 5 は長さ 2 のタプルの範囲外です");
+        assert_eq!(unsupported("リスト"), "リスト にはまだ対応していません");
+        assert_eq!(no_return_path("int"), "型が合いません：int と None");
+        assert_eq!(bad_char('$'), "使えない文字です：$");
+        assert_eq!(inclusive_misplaced(), "= を付けられるのは range の始まりと終わりだけです");
+    }
+}
