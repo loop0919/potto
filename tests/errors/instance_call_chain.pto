@@ -1,0 +1,14 @@
+def g(y, k=0):
+    return h(y)
+
+
+def h(z):
+    return -z
+
+
+def main():
+    print(g(2.5))
+    print(g("b"))
+
+
+main()

@@ -9,6 +9,8 @@
 //!   型変数でインスタンスが増えることはない。最後まで決まらなければ unresolved になる。
 //! - 呼ぶたびに型が大きくなる再帰（`f((x,))`）は、関数ごとのインスタンスの数、鍵の大きさ、
 //!   検査中のインスタンスの入れ子の深さに上限を置いて止め、unresolved を出す。
+//! - インスタンスの本体の診断には、そのインスタンスを作った呼び出しを副ラベルで添える。入れ子の
+//!   インスタンスなら、呼び出しをさかのぼってすべて添える（`instantiate`、`call_labels`）。
 //! - インスタンスが1つもできなかった関数は、引数を新しい型変数（型注釈があればその型）にして
 //!   1回だけ検査し、診断だけを出す。このとき既定の型は入れず、unresolved も出さない。
 
@@ -62,6 +64,10 @@ pub(super) struct Inst {
     pub(super) real: bool,
     /// 戻り値の型が決まらないときに示す場所（def の名前）。
     pub(super) name_span: Span,
+    /// このインスタンスを作った呼び出しの位置。本体の診断に副ラベルとして添える。
+    pub(super) call: Span,
+    /// その呼び出しのあるコードの slots の番号。
+    pub(super) caller: usize,
 }
 
 impl<'a> Infer<'a> {
@@ -202,16 +208,17 @@ impl<'a> Infer<'a> {
         if !ok {
             return self.poison();
         }
-        let real = self.slots[self.cur].report_unresolved;
-        self.rule(e.id, e.span, Rule::UserCall { def, real }, full)
+        let caller = self.cur;
+        self.rule(e.id, e.span, Rule::UserCall { def, caller }, full)
     }
 
     /// `Rule::UserCall` を当てはめる。引数の型がすべて決まっていれば、インスタンスを選ぶか作る。
     /// 実のコードは実のインスタンスだけを使う。呼ばれない関数の検査は、どちらでも使う。
+    /// `caller` は呼び出しのあるコード、`span` は呼び出しの位置。
     pub(super) fn user_call_rule(
         &mut self,
         def: NodeId,
-        real: bool,
+        caller: usize,
         args: &[(Type, Span)],
         span: Span,
     ) -> Outcome {
@@ -219,6 +226,7 @@ impl<'a> Infer<'a> {
         if key.iter().any(has_var) {
             return Outcome::Wait;
         }
+        let real = self.slots[caller].report_unresolved;
         let found = self
             .insts
             .iter()
@@ -231,15 +239,27 @@ impl<'a> Infer<'a> {
                 if count >= MAX_INSTANCES || size > MAX_KEY_SIZE || self.depth >= MAX_DEPTH {
                     return Outcome::Fail(Diagnostic::error(msg::unresolved(), span));
                 }
-                self.instantiate(def, key, real)
+                self.instantiate(def, key, real, span, caller)
             }
         };
         let ret = self.insts[instance].ret.clone();
         Outcome::Done(ret, Impl::Op(OpImpl::Call { instance }))
     }
 
-    /// インスタンスを作り、本体を検査する。インスタンスの番号を返す。
-    fn instantiate(&mut self, def: NodeId, params: Vec<Type>, real: bool) -> usize {
+    /// インスタンスを作り、本体を検査する。インスタンスの番号を返す。`call` は作った呼び出しの
+    /// 位置で、`caller` はその呼び出しのあるコード。
+    ///
+    /// 本体の検査で出た診断には、この呼び出しの副ラベルを添える。入れ子のインスタンスの診断も
+    /// ここを通るので、呼び出しが内から順に並ぶ。呼び出しのあるコードがインスタンスなら、その
+    /// 呼び出しは、外の instantiate か、制約を解いた solve_round が添える。
+    fn instantiate(
+        &mut self,
+        def: NodeId,
+        params: Vec<Type>,
+        real: bool,
+        call: Span,
+        caller: usize,
+    ) -> usize {
         let slot = self.slots.len();
         self.slots.push(Slot::new(real));
         let ret = self.store.fresh();
@@ -251,9 +271,46 @@ impl<'a> Infer<'a> {
             slot,
             real,
             name_span: self.defs[&def].f.name.span,
+            call,
+            caller,
         });
+        let from = self.diags.len();
         self.check_body(def, slot, &params, &ret);
+        let label = (call, self.call_label(i));
+        self.add_call_labels(from, &[label]);
         i
+    }
+
+    /// i 番目のインスタンスを作った呼び出しの副ラベルの文言。
+    fn call_label(&self, i: usize) -> String {
+        let args: Vec<String> = self.insts[i]
+            .params
+            .iter()
+            .map(|t| self.display(t))
+            .collect();
+        msg::call_site(&args)
+    }
+
+    /// slots の slot 番目のコードがインスタンスなら、それを作った呼び出しと、その呼び出しの
+    /// あるコードを作った呼び出し…を、内から順に。呼び出しのあるコードは、そのインスタンスより
+    /// 前に作ったコードなので、たどると終わる。
+    pub(super) fn call_labels(&self, mut slot: usize) -> Vec<(Span, String)> {
+        let mut out = Vec::new();
+        while let Some(i) = self.insts.iter().position(|i| i.slot == slot) {
+            out.push((self.insts[i].call, self.call_label(i)));
+            slot = self.insts[i].caller;
+        }
+        out
+    }
+
+    /// from 番目からの診断に、呼び出しの副ラベルを足す。同じ位置のラベルがあれば足さない
+    /// （再帰で型が大きくなるインスタンスは、同じ呼び出しから作られる）。
+    pub(super) fn add_call_labels(&mut self, from: usize, labels: &[(Span, String)]) {
+        for d in &mut self.diags[from..] {
+            for (span, text) in labels {
+                d.push_label(*span, text.clone());
+            }
+        }
     }
 
     /// 関数の本体を、slots の slot 番目のコードとして検査する。
@@ -597,6 +654,69 @@ mod tests {
     }
 
     // ---- 計画の外のテスト ----
+
+    /// 1つだけ出た診断の副ラベルを、位置の順に `(ソースの文字列, 文言)` で。
+    fn side_labels(src: &str) -> Vec<(String, String)> {
+        let (file, d) = one_diag(src);
+        let mut ls: Vec<_> = d.labels.iter().filter(|l| !l.primary).collect();
+        ls.sort_by_key(|l| l.span.start);
+        ls.iter()
+            .map(|l| (text_of(&file, l.span).to_string(), l.message.clone()))
+            .collect()
+    }
+
+    fn label(text: &str, message: &str) -> (String, String) {
+        (text.to_string(), message.to_string())
+    }
+
+    #[test]
+    fn instance_diagnostics_show_the_call() {
+        // 本体の診断に、インスタンスを作った呼び出しを添える（同じ型の2回目の呼び出しではない）。
+        assert_eq!(
+            side_labels("def f(x):\n  return x + 1\nf(1)\nf(\"a\")\nf(\"b\")\n"),
+            vec![label("f(\"a\")", "ここで呼んでいます（引数：str）")]
+        );
+        // 引数のない関数。既定値で埋めた引数も、インスタンスの引数として示す。
+        assert_eq!(
+            side_labels("def f():\n  return 1 + \"a\"\nf()\n"),
+            vec![label("f()", "ここで呼んでいます")]
+        );
+        assert_eq!(
+            side_labels("def f(a, b=\"s\"):\n  return a + b\nf(1)\n"),
+            vec![label("f(1)", "ここで呼んでいます（引数：int, str）")]
+        );
+        // 後で解いた制約の診断にも添える（f(n - 1) の型は、return 0 の後で決まる）。
+        assert_eq!(
+            side_labels(
+                "def f(n):\n  if n > 0:\n    return f(n - 1) + \"a\"\n  return 0\nprint(f(3))\n"
+            ),
+            vec![label("f(3)", "ここで呼んでいます（引数：int）")]
+        );
+        // 後で解いた呼び出しで作ったインスタンスと、その呼び出しのあるインスタンス。
+        assert_eq!(
+            side_labels(
+                "def g(x):\n  return -x\ndef f(n):\n  if n > 0:\n    return g(f(n - 1))\n  return \"s\"\nf(2)\n"
+            ),
+            vec![
+                label("g(f(n - 1))", "ここで呼んでいます（引数：str）"),
+                label("f(2)", "ここで呼んでいます（引数：int）")
+            ]
+        );
+        // 関数の最後まで到達するときの診断にも。
+        assert_eq!(
+            side_labels("def q(x):\n  if x > 0:\n    return 1\nq(1)\n"),
+            vec![label("q(1)", "ここで呼んでいます（引数：int）")]
+        );
+        // 呼ぶたびに型が大きくなる再帰は、同じ呼び出しのラベルを重ねない。
+        assert_eq!(
+            side_labels(
+                "def f(x, n):\n  if n == 0:\n    return 0\n  return f((x,), n - 1)\nprint(f(1, 3))\n"
+            ),
+            vec![label("f(1, 3)", "ここで呼んでいます（引数：int, int）")]
+        );
+        // 呼ばれない関数の検査の診断には、呼び出しがない。
+        assert_eq!(side_labels("def u():\n  return 1 + \"a\"\n"), vec![]);
+    }
 
     #[test]
     fn diagnostics_only_check_does_not_guess() {

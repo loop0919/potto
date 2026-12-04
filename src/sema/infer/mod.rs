@@ -104,10 +104,10 @@ pub(super) enum Rule {
     /// min と max の引数は、すべての引数を単一化した型1つ。
     Call(Builtin),
     /// 関数の呼び出し。引数は、既定値で埋めた後のすべての引数。型がすべて決まったら
-    /// インスタンスを選ぶ（なければ作る）。`real` は、呼んだコードが実のコードか。
+    /// インスタンスを選ぶ（なければ作る）。`caller` は、呼び出しのあるコードの slots の番号。
     UserCall {
         def: NodeId,
-        real: bool,
+        caller: usize,
     },
 }
 
@@ -385,6 +385,9 @@ impl<'a> Infer<'a> {
                 self.pending.push(d);
                 continue;
             }
+            // 制約がインスタンスの本体のものなら、ここで出た診断に、そのインスタンスを作った
+            // 呼び出しを（呼び出しをさかのぼって）添える。
+            let (from, body) = (self.diags.len(), d.body);
             if d.args.iter().any(|(t, _)| self.is_poisoned(t)) {
                 self.mark_poison(&d.result);
                 progress = true;
@@ -410,6 +413,10 @@ impl<'a> Infer<'a> {
                     self.mark_poison(&d.result);
                     progress = true;
                 }
+            }
+            if self.diags.len() > from {
+                let labels = self.call_labels(body);
+                self.add_call_labels(from, &labels);
             }
         }
         progress
@@ -476,7 +483,10 @@ impl<'a> Infer<'a> {
         let poison = self.poison_roots();
         let mut reported: HashSet<TyVar> = HashSet::new();
         let mut found = Vec::new();
-        for slot in self.slots.iter().filter(|s| s.report_unresolved) {
+        for (n, slot) in self.slots.iter().enumerate() {
+            if !slot.report_unresolved {
+                continue;
+            }
             let mut order = slot.order.clone();
             order.sort_by_key(|(_, sp)| (sp.start, sp.end));
             for (id, span) in order {
@@ -489,11 +499,14 @@ impl<'a> Infer<'a> {
                     continue;
                 }
                 reported.extend(vs);
-                found.push(span);
+                found.push((span, n));
             }
         }
-        for span in found {
+        for (span, n) in found {
+            let from = self.diags.len();
             self.error(msg::unresolved(), span);
+            let labels = self.call_labels(n);
+            self.add_call_labels(from, &labels);
         }
     }
 

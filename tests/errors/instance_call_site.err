@@ -1,0 +1,6 @@
+instance_call_site.pto:2:12: エラー: + は str と int の組み合わせに使えません
+  |
+2 |     return x + 1
+  |            ^^^^^
+6 | print(f("a"))
+  |       ------ ここで呼んでいます（引数：str）

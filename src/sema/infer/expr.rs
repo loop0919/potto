@@ -492,7 +492,7 @@ impl Infer<'_> {
             }
             Rule::Index(lit) => self.index_rule(*lit, args, &heads, span),
             Rule::Call(b) => self.builtin_rule(*b, &heads, span),
-            Rule::UserCall { def, real } => self.user_call_rule(*def, *real, args, span),
+            Rule::UserCall { def, caller } => self.user_call_rule(*def, *caller, args, span),
         }
     }
 

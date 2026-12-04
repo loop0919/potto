@@ -62,6 +62,18 @@ impl Diagnostic {
         self
     }
 
+    /// 副ラベルを足す。同じ位置のラベルがすでにあれば足さない。
+    pub fn push_label(&mut self, span: Span, message: impl Into<String>) {
+        if self.labels.iter().any(|l| l.span == span) {
+            return;
+        }
+        self.labels.push(Label {
+            span,
+            message: message.into(),
+            primary: false,
+        });
+    }
+
     pub fn help(mut self, message: impl Into<String>) -> Diagnostic {
         self.help = Some(message.into());
         self
