@@ -1,0 +1,4 @@
+# テストの入出力は書いたバイトのまま（input_crlf.in の CRLF を checkout で変えない）。
+*.in -text
+*.out -text
+*.err -text

@@ -1,0 +1,15 @@
+# expect: python
+# a * b + c を FMA（丸めが1回）にまとめないこと。Python は掛け算と足し算を別々に丸める。
+a = float(input())
+b = float(input())
+c = float(input())
+print(a * b + c, a * b - c, c + a * b, c - a * b)
+print(a * b + a * c, (a * b) * c + a, -(a * b) + c)
+x = a * b
+print(x + c, a * b + c == 0.0)
+s = 0.0
+for i in range(10):
+    s += a * b
+    s = s * a + c
+print(s)
+print(divmod(a * b + c, 0.25), (a * b + c) // 1e-20, a * b + c > 0)

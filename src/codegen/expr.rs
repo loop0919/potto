@@ -59,6 +59,24 @@ fn cmp_symbol(op: CmpOp) -> &'static str {
     }
 }
 
+/// 整数か bool の比較 `l op r`。両辺が同じ式なら、g++ の -Wtautological-compare（`x == x` は
+/// いつも真）の警告にしないため、標準の関数オブジェクト（`std::less<>` など）で比べる。
+fn int_cmp(op: CmpOp, l: String, r: String) -> String {
+    if l != r {
+        return format!("({l} {} {r})", cmp_symbol(op));
+    }
+    let f = match op {
+        CmpOp::Lt => "less",
+        CmpOp::Gt => "greater",
+        CmpOp::Le => "less_equal",
+        CmpOp::Ge => "greater_equal",
+        CmpOp::Eq => "equal_to",
+        CmpOp::Ne => "not_equal_to",
+        _ => unreachable!("in・is は記号で比べない"),
+    };
+    format!("std::{f}<>{{}}({l}, {r})")
+}
+
 /// int と float を正確に比べるランタイムの関数の名前の頭。
 fn cmp_name(op: CmpOp) -> &'static str {
     match op {
@@ -355,14 +373,11 @@ impl<'a> Gen<'a> {
     fn stage(&self, op: CmpOp, imp: CmpImpl, l: &str, le: &Expr, r: &str, re: &Expr) -> String {
         let (lt, rt) = (self.ty(le), self.ty(re));
         match imp {
-            CmpImpl::Int => format!(
-                "({} {} {})",
-                as_int(l.to_string(), lt),
-                cmp_symbol(op),
-                as_int(r.to_string(), rt)
-            ),
+            CmpImpl::Int => int_cmp(op, as_int(l.to_string(), lt), as_int(r.to_string(), rt)),
+            CmpImpl::Bool => int_cmp(op, l.to_string(), r.to_string()),
             // int と float は丸めずに正確に比べる（2**53 + 1 == 2.0**53 は False）。
             CmpImpl::Float => match (*lt == Type::Float, *rt == Type::Float) {
+                // float どうしは NaN があるので、同じ式どうしでも g++ は警告しない。
                 (true, true) => format!("({l} {} {r})", cmp_symbol(op)),
                 (false, _) => format!(
                     "pt::{}_if({}, {r})",
@@ -377,7 +392,8 @@ impl<'a> Gen<'a> {
                     )
                 }
             },
-            CmpImpl::Bool | CmpImpl::Str | CmpImpl::Tuple | CmpImpl::None => {
+            // 演算子が関数の呼び出しになる型は、同じ式どうしでも g++ が警告しない。
+            CmpImpl::Str | CmpImpl::Tuple | CmpImpl::None => {
                 format!("({l} {} {r})", cmp_symbol(op))
             }
             CmpImpl::StrIn { negate } => {

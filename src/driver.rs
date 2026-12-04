@@ -4,11 +4,13 @@
 //!   あれば、そこで止める（Python の SyntaxError と同じく、型の誤りは見ない）。
 //! - `submission`：提出用の1ファイル（`#define POTTO_CHECKED 0`、ランタイム、プログラム）。
 //! - `run_capture`：テスト用。キャッシュを使わずに一時ディレクトリで g++ を呼び、実行する。
+//! - `run_process`：プログラムに標準入力を渡して動かし、出力を集める（時間の上限つき）。
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, bail};
 
@@ -93,6 +95,9 @@ pub struct RunOutput {
     pub code: i32,
 }
 
+/// テストで動かすプログラムの時間の上限。
+pub const RUN_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// 一時ディレクトリ。消し忘れないように、drop で消す。
 struct TempDir(PathBuf);
 
@@ -106,7 +111,7 @@ impl TempDir {
         let path =
             std::env::temp_dir().join(format!("potto-run-{}-{nanos}-{n}", std::process::id()));
         std::fs::create_dir_all(&path)
-            .with_context(|| format!("{} を作れません", path.display()))?;
+            .with_context(|| msg::cannot_create_dir(&path.display().to_string()))?;
         Ok(TempDir(path))
     }
 }
@@ -118,8 +123,8 @@ impl Drop for TempDir {
 }
 
 /// `potto run` と同じ C++ を、キャッシュなしでコンパイルして実行する（テスト用）。
-/// 標準入力に `stdin` を渡し、標準出力・標準エラー・終了コードを返す。
-/// g++ は `$POTTO_CXX`、なければ `g++`。
+/// 標準入力に `stdin` を渡し、標準出力・標準エラー・終了コードを返す。`RUN_TIMEOUT` を過ぎたら
+/// 止めてエラーにする。g++ は `$POTTO_CXX`、なければ `g++`。
 pub fn run_capture(src: &SourceFile, stdin: &[u8]) -> anyhow::Result<RunOutput> {
     let (program, _) =
         compile_program(src, Mode::Run).map_err(|ds| anyhow!("{}", render_all(&ds, src)))?;
@@ -138,31 +143,66 @@ pub fn run_capture(src: &SourceFile, stdin: &[u8]) -> anyhow::Result<RunOutput> 
         .arg("-o")
         .arg(&exe)
         .output()
-        .with_context(|| format!("{cxx} を起動できません"))?;
+        .with_context(|| msg::cannot_start(&cxx))?;
     if !out.status.success() {
-        bail!(
-            "g++ が失敗しました:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        bail!(msg::cxx_failed(&String::from_utf8_lossy(&out.stderr)));
     }
-    let mut child = Command::new(&exe)
+    run_process(&mut Command::new(&exe), stdin, RUN_TIMEOUT)
+}
+
+/// cmd を動かし、標準入力に `stdin` を渡して、出力と終了コードを集める。`timeout` を過ぎたら
+/// 止めてエラーにする。
+pub fn run_process(
+    cmd: &mut Command,
+    stdin: &[u8],
+    timeout: Duration,
+) -> anyhow::Result<RunOutput> {
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .with_context(|| format!("{} を起動できません", exe.display()))?;
-    let mut pipe = child.stdin.take().context("標準入力のパイプがありません")?;
+        .with_context(|| msg::cannot_start(&program))?;
+    let (Some(mut input), Some(out), Some(err)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        let _ = child.kill();
+        bail!(msg::no_pipe());
+    };
     let data = stdin.to_vec();
     // プログラムが入力を読み切らずに終わることもあるので、書き込みの失敗は無視する。
     let writer = std::thread::spawn(move || {
-        let _ = pipe.write_all(&data);
+        let _ = input.write_all(&data);
     });
-    let out = child.wait_with_output()?;
+    let stdout = read_all(out);
+    let stderr = read_all(err);
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!(msg::run_timeout(timeout.as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
     let _ = writer.join();
     Ok(RunOutput {
-        stdout: out.stdout,
-        stderr: out.stderr,
-        code: exit_code(&out.status),
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+        code: exit_code(&status),
+    })
+}
+
+/// パイプを別のスレッドで最後まで読む（両方のパイプが詰まらないように）。
+fn read_all(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = r.read_to_end(&mut buf);
+        buf
     })
 }
 
@@ -176,4 +216,57 @@ fn exit_code(status: &std::process::ExitStatus) -> i32 {
         }
     }
     status.code().unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RUNTIME_FILES は potto.hpp と、potto.hpp が読み込む順の部品。
+    #[test]
+    fn runtime_files_follow_potto_hpp() {
+        let (first, rest) = RUNTIME_FILES
+            .split_first()
+            .expect("ランタイムのファイルがない");
+        assert_eq!(first.0, "potto.hpp");
+        let includes: Vec<&str> = first
+            .1
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("#include \""))
+            .map(|l| l.trim_end_matches('"'))
+            .collect();
+        let names: Vec<&str> = rest.iter().map(|(n, _)| *n).collect();
+        assert_eq!(includes, names);
+        // 部品が読み込む部品は、それより前にある（つなぐときに #include "..." の行を除くので）。
+        for (i, (name, text)) in rest.iter().enumerate() {
+            for l in text.lines() {
+                if let Some(dep) = l.trim().strip_prefix("#include \"") {
+                    let dep = dep.trim_end_matches('"');
+                    assert!(
+                        names[..i].contains(&dep),
+                        "{name} が後ろの {dep} を読み込んでいる"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn timeout_stops_the_program() {
+        let t = Instant::now();
+        let e = run_process(
+            Command::new("sleep").arg("5"),
+            b"",
+            Duration::from_millis(200),
+        )
+        .err()
+        .expect("止まるはず");
+        assert_eq!(e.to_string(), msg::run_timeout(0));
+        assert!(t.elapsed() < Duration::from_secs(4));
+        let out = run_process(&mut Command::new("cat"), b"abc", RUN_TIMEOUT).expect("cat");
+        assert_eq!(
+            (out.stdout, out.stderr, out.code),
+            (b"abc".to_vec(), vec![], 0)
+        );
+    }
 }

@@ -63,6 +63,7 @@ pub fn resolve(module: &Module, src: &SourceFile) -> (Resolution, Vec<Diagnostic
     let mut r = Resolver::new(src);
     r.collect_defs(&module.body);
     r.stmts(&module.body);
+    r.module_block = r.block_locals();
     r.module_top = std::mem::take(&mut r.cx.scopes[0].names);
     r.module_gone = std::mem::take(&mut r.cx.gone);
     r.module_poison = std::mem::take(&mut r.cx.poison);
@@ -171,6 +172,11 @@ struct Resolver<'a> {
     module_top: HashMap<String, Temp>,
     module_gone: HashMap<String, Gone>,
     module_poison: HashSet<String>,
+    /// モジュールの for・while・if の中で作った変数（作った名前、仮の番号、ブロックの種類、場所）。
+    module_block_made: Vec<(String, Temp, &'static str, Span)>,
+    /// そのうちモジュール直下の変数にならなかったものの、名前 → ブロックの種類と最初に作った場所。
+    /// def からは見えない（同じ名前のモジュール直下の変数があっても、それを指すことにしない）。
+    module_block: HashMap<String, (&'static str, Span)>,
     pending_defs: Vec<(NodeId, &'a FuncDef)>,
     module_globals: Vec<&'a Ident>,
     cx: Cx,
@@ -189,6 +195,8 @@ impl<'a> Resolver<'a> {
             module_top: HashMap::new(),
             module_gone: HashMap::new(),
             module_poison: HashSet::new(),
+            module_block_made: Vec::new(),
+            module_block: HashMap::new(),
             pending_defs: Vec::new(),
             module_globals: Vec::new(),
             cx: Cx::new(Owner::Module),
@@ -262,10 +270,32 @@ impl<'a> Resolver<'a> {
             ScopeKind::Branch => "if",
             ScopeKind::Top | ScopeKind::Expr => return scope.created,
         };
-        for (name, _, span) in &scope.created {
+        for (name, t, span) in &scope.created {
             self.cx.gone.insert(name.clone(), Gone::Block(kind, *span));
+            if self.cx.owner == Owner::Module {
+                self.module_block_made.push((name.clone(), *t, kind, *span));
+            }
         }
         scope.created
+    }
+
+    /// モジュールのブロックの中で作り、if の外へ出してもモジュール直下に届かなかった変数の、
+    /// 名前 → ブロックの種類と、いちばん前で作った場所。if の外へ出した変数は、同じ場所で
+    /// 外のブロックにも記録されるので、後に記録した外のブロックを使う（内のブロックが先に閉じる）。
+    fn block_locals(&mut self) -> HashMap<String, (&'static str, Span)> {
+        let mut out: HashMap<String, (&'static str, Span)> = HashMap::new();
+        for (name, t, kind, span) in std::mem::take(&mut self.module_block_made) {
+            if self.vars[self.find(t) as usize].info.kind != VarKind::Local {
+                continue;
+            }
+            match out.get(&name) {
+                Some(&(_, first)) if first.start < span.start => {}
+                _ => {
+                    out.insert(name, (kind, span));
+                }
+            }
+        }
+        out
     }
 
     /// 今のブロックに変数を作り、node の参照にする。
@@ -357,6 +387,12 @@ impl<'a> Resolver<'a> {
         }
         if self.cx.owner != Owner::Module {
             if let Some(&t) = self.module_top.get(name) {
+                // モジュールのブロックの中にも同じ名前の変数があれば、どちらを指すか紛らわしいので
+                // エラーにする（ブロックの変数は def から見えない）。
+                if let Some(&(kind, made)) = self.module_block.get(name) {
+                    self.report_gone(name, Gone::Block(kind, made), span);
+                    return None;
+                }
                 return Some(Ref::Var(VarId(t)));
             }
             if let Some(&g) = self.module_gone.get(name) {
@@ -442,8 +478,18 @@ impl<'a> Resolver<'a> {
         self.declare(name, node, span);
     }
 
+    /// `global x` の x。def の中では、モジュールのブロックの中で作った同じ名前の変数があれば、
+    /// 読むときと同じく out_of_block にする。
     fn global_ident(&mut self, n: &Ident) {
-        if let Some(&t) = self.module_top.get(&n.name) {
+        let block = match self.cx.owner {
+            Owner::Module => None,
+            Owner::Def(_) => self.module_block.get(&n.name).copied(),
+        };
+        if let Some((kind, made)) = block
+            && !self.def_names.contains_key(&n.name)
+        {
+            self.report_gone(&n.name, Gone::Block(kind, made), n.span);
+        } else if let Some(&t) = self.module_top.get(&n.name) {
             self.res.refs.insert(n.id, Ref::Var(VarId(t)));
         } else if let Some(&d) = self.def_names.get(&n.name) {
             self.res.refs.insert(n.id, Ref::Func(d));
@@ -1412,6 +1458,68 @@ mod tests {
                 ("a", VarKind::Param, f),
                 ("b", VarKind::Local, f),
             ]
+        );
+    }
+
+    #[test]
+    fn defs_do_not_see_module_blocks() {
+        // ループの変数と同じ名前のモジュール直下の変数があっても、def はどちらも指さない。
+        assert_eq!(
+            errs(
+                "def bump():\n  global i\n  i += 10\nfor i in range(3):\n  bump()\n  print(i)\ni = 0\n"
+            ),
+            vec!["i は for の中でしか使えません"]
+        );
+        assert_eq!(
+            errs("def f():\n  return i * 2\nfor i in range(3):\n  print(f())\ni = 50\n"),
+            vec!["i は for の中でしか使えません"]
+        );
+        let (file, _, _, ds) =
+            run("def f():\n  return i * 2\nfor i in range(3):\n  print(f())\ni = 50\n");
+        let d = &ds[0];
+        assert_eq!(file.line_col(d.primary_span().start as usize), (2, 10));
+        let labels: Vec<((usize, usize), &str)> = d
+            .labels
+            .iter()
+            .filter(|l| !l.primary)
+            .map(|l| (file.line_col(l.span.start as usize), l.message.as_str()))
+            .collect();
+        assert_eq!(labels, vec![((3, 5), "ここで作られています")]);
+        // モジュール直下に i がなければ、undefined ではなく out_of_block。
+        assert_eq!(
+            errs("def f():\n  return i * 2\nfor i in range(3):\n  print(f())\n"),
+            vec!["i は for の中でしか使えません"]
+        );
+        assert_eq!(
+            errs("def f():\n  global i\n  i = 1\nfor i in range(3):\n  pass\n"),
+            vec!["i は for の中でしか使えません"]
+        );
+        // while と if の中の変数も同じ。すべての枝で作ってモジュール直下に出た変数は見える。
+        assert_eq!(
+            errs("def f():\n  return w\nk = 0\nwhile k < 1:\n  w = k\n  k += 1\nw = 3\n"),
+            vec!["w は while の中でしか使えません"]
+        );
+        assert_eq!(
+            errs("def f():\n  return x\nc = 1\nif c:\n  x = 1\nelse:\n  x = 2\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errs(
+                "def f():\n  return x\nfor j in range(2):\n  if j:\n    x = 1\n  else:\n    x = 2\nx = 5\n"
+            ),
+            vec!["x は for の中でしか使えません"]
+        );
+        // 同じ名前のブロックの変数がなければ、これまでどおりモジュール直下の変数を指す。
+        assert_eq!(
+            show("def f():\n  return n\nn = 1\nfor i in range(2):\n  pass\n"),
+            "f@1:5=func n@2:10=g0 n@3:1=g0* i@4:5=l1* range@4:10=builtin"
+        );
+        // 関数の中の for の変数は、モジュールのブロックの変数ではない。
+        assert_eq!(
+            errs(
+                "def f():\n  for i in range(2):\n    pass\n  return n\nn = 1\nfor q in range(2):\n  pass\n"
+            ),
+            Vec::<String>::new()
         );
     }
 

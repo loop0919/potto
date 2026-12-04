@@ -134,6 +134,23 @@ pub fn internal_no_diagnostic() -> String {
     "potto の内部エラーです（型検査が理由を示さずに失敗しました）".to_string()
 }
 
+// プログラムをコンパイルして動かすとき（driver.rs）の文言。
+pub fn cannot_create_dir(path: &str) -> String {
+    format!("{path} を作れません")
+}
+pub fn cannot_start(program: &str) -> String {
+    format!("{program} を起動できません")
+}
+pub fn cxx_failed(stderr: &str) -> String {
+    format!("g++ が失敗しました:\n{stderr}")
+}
+pub fn no_pipe() -> String {
+    "プログラムとのパイプを作れませんでした".to_string()
+}
+pub fn run_timeout(secs: u64) -> String {
+    format!("{secs} 秒たっても終わらないので止めました")
+}
+
 // `syntax(detail)` に渡す detail の文言。
 pub fn detail_no_attr_name() -> String {
     "`.` のあとに名前がありません".to_string()
@@ -182,6 +199,14 @@ pub fn detail_duplicate_param(name: &str) -> String {
 /// 同じ引数に、位置引数と名前つき引数の両方で値を渡した（Python では TypeError）。
 pub fn detail_arg_twice(name: &str) -> String {
     format!("`{name}` に値を2回渡しています")
+}
+/// `\x`・`\u`・`\U` のあとの16進の数字が足りない（Python では文法エラー）。
+pub fn detail_short_escape(esc: &str, digits: usize) -> String {
+    format!("`{esc}` のあとには16進の数字が {digits} 桁要ります")
+}
+/// `\U` で書いた値が Unicode の文字の範囲を超えている（Python では文法エラー）。
+pub fn detail_escape_range(esc: &str) -> String {
+    format!("`{esc}` は Unicode の文字の範囲を超えています")
 }
 
 #[cfg(test)]

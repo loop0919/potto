@@ -21,6 +21,9 @@ pub(super) fn mangle(name: &str) -> String {
     out
 }
 
+/// 利用者の変数と引数の宣言の頭に付ける属性。値として読まない変数を警告にしない。
+pub(super) const UNUSED: &str = "[[maybe_unused]] ";
+
 pub(super) fn var_name(info: &VarInfo) -> String {
     let prefix = match info.kind {
         VarKind::Global => "g_",
@@ -64,6 +67,7 @@ pub(super) fn float_lit(v: f64) -> String {
 }
 
 /// C++ の文字列リテラル。印字できる ASCII 以外のバイトは3桁の8進のエスケープにする。
+/// `?` は `\?` にする（`??=` などが3文字表記に読まれ、-Wtrigraphs の警告になるのを避ける）。
 pub(super) fn c_string(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() + 2);
     out.push('"');
@@ -71,6 +75,7 @@ pub(super) fn c_string(bytes: &[u8]) -> String {
         match b {
             b'"' => out.push_str("\\\""),
             b'\\' => out.push_str("\\\\"),
+            b'?' => out.push_str("\\?"),
             0x20..=0x7e => out.push(b as char),
             _ => out.push_str(&format!("\\{b:03o}")),
         }
@@ -118,7 +123,8 @@ mod tests {
             float_lit(f64::INFINITY),
             "std::numeric_limits<double>::infinity()"
         );
-        assert_eq!(c_string(b"a\"b\\c\n\x00?"), "\"a\\\"b\\\\c\\012\\000?\"");
+        assert_eq!(c_string(b"a\"b\\c\n\x00?"), "\"a\\\"b\\\\c\\012\\000\\?\"");
+        assert_eq!(c_string(b"??="), "\"\\?\\?=\"");
         assert_eq!(str_lit("あ"), "pt::Str(\"\\343\\201\\202\", 3)");
         assert_eq!(str_lit(""), "pt::Str(\"\", 0)");
     }

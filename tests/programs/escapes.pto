@@ -1,0 +1,11 @@
+# expect: python
+# 文字列のエスケープ（ASCII の文字になるもの）。str はバイト列なので len は ASCII だけで比べる。
+print("\101\102C", len("\101"), len("\012"), ord("\012"), ord("\0"), ord("\7"))
+print(len("\t\v"), ord("\t"), ord("\v"), ord("\f"), ord("\a"), ord("\b"))
+print("\1012", len("\1012"), "\60\061", len("\0062"), ord("\0062"[0]))
+print("a\x41B\U00000043", len("\x41B\U00000043"))
+print(("\v\f\a\b\0\x7f", "\x1b[0m"))
+print("\d\w\8 \ z", len("\d\8"))
+print("ab\
+cd")
+print(ord("あ"), "あ" == "あ", ord("\U0001F600"), "\U0001F600" == "😀", ord("\777"))

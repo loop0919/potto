@@ -1,0 +1,32 @@
+# expect: python
+# 値として読まない変数があっても、警告をエラーにするコンパイルが通ること。
+def f():
+    x = 5
+    x
+    return 1
+
+
+def g():
+    t = (1, 2)
+    return len(t)
+
+
+def h(a, b=2):
+    c, d = 3, 4
+    for _ in range(2):
+        pass
+    if a > 0:
+        e = 1
+    else:
+        e = 2
+    return 0
+
+
+fl = True
+print("x", flush=fl)
+for i in range(2):
+    z = i
+    z
+w: int
+u, v = 1, (2, 3)
+print(f(), g(), h(1))

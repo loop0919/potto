@@ -9,21 +9,21 @@
 //!   GNU の文の式 `({ ... })` の中で、最後のもの以外を一時変数に入れてから使う（expr.rs の `seq`）。
 //! - Run のときだけ、各文の前と while の条件の前に `POTTO_LINE(行)` を出し、関数の本体の先頭に
 //!   `pt::LineGuard` を置く（呼び出しから戻ったら呼び出し元の行に戻す）。
-//! - 一度も値として読まれない変数と引数には `[[maybe_unused]]` を付ける（`-Wall -Wextra -Werror`
-//!   で警告にしないため。Python では使わない変数を書いてよい）。
+//! - 利用者の変数と引数の宣言には、いつも `[[maybe_unused]]` を付ける（Python では使わない変数を
+//!   書いてよい。`-Wall -Wextra -Werror` で、値として読まない変数を警告にしないため）。
 
 mod expr;
 mod names;
 mod stmt;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::sema::resolve::{Ref, VarId, VarKind};
 use crate::sema::types::Type;
 use crate::sema::{Body, Checked, Instance};
 use crate::source::{SourceFile, Span};
 use crate::syntax::ast::*;
-use names::{c_string, cpp_type, func_name, var_name};
+use names::{UNUSED, c_string, cpp_type, func_name, var_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -44,8 +44,6 @@ pub(super) struct Gen<'a> {
     /// def 文の id → その def。
     defs: HashMap<NodeId, &'a FuncDef>,
     globals: HashMap<VarId, &'a Type>,
-    /// 値として読まれる変数。
-    read: HashSet<VarId>,
     /// 今生成しているコード（モジュール直下か、インスタンスの本体）の型と ops。
     body: &'a Body,
     /// 今生成している関数の本体。
@@ -64,8 +62,6 @@ impl<'a> Gen<'a> {
                 defs.insert(s.id, f);
             }
         }
-        let mut read = HashSet::new();
-        reads_in(&module.body, &checked.res.refs, &mut read);
         Gen {
             module,
             checked,
@@ -73,7 +69,6 @@ impl<'a> Gen<'a> {
             mode,
             defs,
             globals: checked.globals.iter().map(|(v, t)| (*v, t)).collect(),
-            read,
             body: &checked.main,
             out: String::new(),
             depth: 1,
@@ -89,7 +84,8 @@ impl<'a> Gen<'a> {
         }
         for (v, t) in &checked.globals {
             let info = &checked.res.vars[v.0 as usize];
-            out.push_str(&format!("static {} {}{{}};\n", cpp_type(t), var_name(info)));
+            let decl = format!("{UNUSED}static {} {}{{}};\n", cpp_type(t), var_name(info));
+            out.push_str(&decl);
         }
         for (i, inst) in checked.instances.iter().enumerate() {
             out.push_str(&format!("{};\n", self.signature(i, inst, false)));
@@ -125,12 +121,7 @@ impl<'a> Gen<'a> {
                     return cpp_type(t);
                 }
                 let v = self.var_of(p.name.id);
-                format!(
-                    "{}{} {}",
-                    self.unused_attr(v),
-                    cpp_type(t),
-                    self.var_code(v)
-                )
+                format!("{UNUSED}{} {}", cpp_type(t), self.var_code(v))
             })
             .collect();
         format!(
@@ -213,15 +204,6 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// 値として読まれない変数の宣言に付ける属性。
-    pub(super) fn unused_attr(&self, v: VarId) -> &'static str {
-        if self.read.contains(&v) {
-            ""
-        } else {
-            "[[maybe_unused]] "
-        }
-    }
-
     /// e の中に、def した関数の呼び出しがあるか（モジュールの変数を書き換えうる）。
     pub(super) fn calls_user(&self, e: &Expr) -> bool {
         let mut found = false;
@@ -278,54 +260,5 @@ pub(super) fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         }
         // ほかの式（リスト・内包表記など）は型検査を通らないので、ここには来ない。
         _ => {}
-    }
-}
-
-/// 値として読まれる変数を集める。代入先（`x += v` の x を含む）は読んだことにしない。
-fn reads_in(ss: &[Stmt], refs: &HashMap<NodeId, Ref>, out: &mut HashSet<VarId>) {
-    let mut blocks: Vec<&[Stmt]> = Vec::new();
-    for s in ss {
-        let mut value = |e: &Expr| {
-            walk(e, &mut |x| {
-                if let ExprKind::Name(_) = x.kind
-                    && let Some(Ref::Var(v)) = refs.get(&x.id)
-                {
-                    out.insert(*v);
-                }
-            })
-        };
-        match &s.kind {
-            StmtKind::Expr(e) | StmtKind::Return(Some(e)) => value(e),
-            StmtKind::Assign { value: v, .. } | StmtKind::AugAssign { value: v, .. } => value(v),
-            StmtKind::AnnAssign { value: Some(v), .. } => value(v),
-            StmtKind::If { branches, orelse } => {
-                for (c, b) in branches {
-                    value(c);
-                    blocks.push(&b.stmts);
-                }
-                if let Some(b) = orelse {
-                    blocks.push(&b.stmts);
-                }
-            }
-            StmtKind::While { cond, body } => {
-                value(cond);
-                blocks.push(&body.stmts);
-            }
-            StmtKind::For { iter, body, .. } => {
-                value(iter);
-                blocks.push(&body.stmts);
-            }
-            StmtKind::Assert { test, msg } => {
-                value(test);
-                if let Some(m) = msg {
-                    value(m);
-                }
-            }
-            StmtKind::Def(f) => blocks.push(&f.body.stmts),
-            _ => {}
-        }
-    }
-    for b in blocks {
-        reads_in(b, refs, out);
     }
 }

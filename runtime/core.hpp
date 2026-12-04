@@ -2,6 +2,10 @@
 // potto.hpp から読み込む部品で、単独では完結しない（flush は io.hpp で定義する）。
 // potto のランタイムの土台：型、実行時エラー、利用者に見せる文言。
 #pragma once
+// a * b + c を FMA（丸めが1回）にまとめない。Python は掛け算と足し算を別々に丸めるので、
+// -march=native（AtCoder）で FMA を使うと結果が変わる。標準ライブラリにも同じ設定を効かせるため、
+// どの #include よりも前に置く。
+#pragma GCC optimize("fp-contract=off")
 #include <bits/stdc++.h>
 #include <poll.h>
 #include <pthread.h>

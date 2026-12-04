@@ -1,0 +1,11 @@
+# input: で読んだが使わない変数（警告をエラーにするコンパイルが通ること）。
+def read_pair():
+    input:
+        a, b: int
+    return 0
+
+
+input:
+    n: int
+    s: str
+print(read_pair())

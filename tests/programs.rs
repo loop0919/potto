@@ -11,18 +11,20 @@
 //!   `render_all` したものが `<名前>.err` と一致することを確かめる。
 //!
 //! `SourceFile` の名前はファイル名だけにする（実行時エラーの `{file}` がこれになる）。
+//! python3 と、コンパイルしたプログラムは、`RUN_TIMEOUT`（10 秒）を過ぎたら止めて失敗にする。
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use potto::codegen::Mode;
 use potto::diag::render_all;
-use potto::driver::{compile_program, run_capture, submission};
+use potto::driver::{RUN_TIMEOUT, RunOutput, compile_program, run_capture, submission};
 use potto::source::SourceFile;
 
+/// AtCoder の C++23 (GCC 15.2.0) に近いフラグ。警告はエラーにする。`-march=native` は
+/// `a * b + c` を FMA にまとめうるので、浮動小数点数の結果が Python と同じかも確かめられる。
 const BUILD_FLAGS: &[&str] = &[
     "-std=gnu++23",
     "-O2",
@@ -30,6 +32,10 @@ const BUILD_FLAGS: &[&str] = &[
     "-Wextra",
     "-Werror",
     "-pthread",
+    "-march=native",
+    "-mtune=native",
+    "-DONLINE_JUDGE",
+    "-DATCODER",
 ];
 
 fn main() {
@@ -111,9 +117,9 @@ fn expected_stdout(dir: &Path, name: &str) -> Result<Vec<u8>, Failed> {
             Command::new("python3").arg("-I").arg(&pto),
             &input(dir, name)?,
         )?;
-        if out.code != Some(0) {
+        if out.code != 0 {
             return Err(format!(
-                "python3 が失敗しました（終了コード {:?}）:\n{}",
+                "python3 が失敗しました（終了コード {}）:\n{}",
                 out.code,
                 String::from_utf8_lossy(&out.stderr)
             )
@@ -125,32 +131,9 @@ fn expected_stdout(dir: &Path, name: &str) -> Result<Vec<u8>, Failed> {
     read_opt(&path)?.ok_or_else(|| format!("{} がありません", path.display()).into())
 }
 
-struct Output {
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-    code: Option<i32>,
-}
-
-fn run_process(cmd: &mut Command, stdin: &[u8]) -> Result<Output, Failed> {
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{cmd:?} を起動できません：{e}"))?;
-    let mut pipe = child.stdin.take().expect("標準入力のパイプがない");
-    let data = stdin.to_vec();
-    // プログラムが入力を読み切らずに終わることもあるので、書き込みの失敗は無視する。
-    let writer = std::thread::spawn(move || {
-        let _ = pipe.write_all(&data);
-    });
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    let _ = writer.join();
-    Ok(Output {
-        stdout: out.stdout,
-        stderr: out.stderr,
-        code: out.status.code(),
-    })
+/// プログラムを動かす（時間の上限は `RUN_TIMEOUT`）。
+fn run_process(cmd: &mut Command, stdin: &[u8]) -> Result<RunOutput, Failed> {
+    potto::driver::run_process(cmd, stdin, RUN_TIMEOUT).map_err(|e| format!("{e:#}").into())
 }
 
 /// 一時ディレクトリ。テストの終わりに消す。
@@ -190,11 +173,11 @@ fn check_eq(what: &str, expected: &[u8], actual: &[u8]) -> Result<(), Failed> {
 }
 
 /// 終了コード・標準出力・標準エラーを確かめる。`err` があれば終了コード 1 でその標準エラー。
-fn check_output(out: &Output, stdout: &[u8], err: Option<&[u8]>) -> Result<(), Failed> {
+fn check_output(out: &RunOutput, stdout: &[u8], err: Option<&[u8]>) -> Result<(), Failed> {
     let want_code = if err.is_some() { 1 } else { 0 };
-    if out.code != Some(want_code) {
+    if out.code != want_code {
         return Err(format!(
-            "終了コードが {:?} です（期待は {want_code}）\n標準出力: {}\n標準エラー: {}",
+            "終了コードが {} です（期待は {want_code}）\n標準出力: {}\n標準エラー: {}",
             out.code,
             show(&out.stdout),
             show(&out.stderr)
@@ -214,11 +197,6 @@ fn run_test(dir: &Path, name: &str) -> Result<(), Failed> {
     let expected = expected_stdout(dir, name)?;
     let err = read_opt(&dir.join(format!("{name}.err")))?;
     let out = run_capture(&src, &input(dir, name)?).map_err(|e| format!("{e:#}"))?;
-    let out = Output {
-        stdout: out.stdout,
-        stderr: out.stderr,
-        code: Some(out.code),
-    };
     check_output(&out, &expected, err.as_deref())
 }
 

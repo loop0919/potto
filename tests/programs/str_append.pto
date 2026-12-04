@@ -1,0 +1,27 @@
+# expect: python
+# 関数の変数への t = t + c を、t += c と同じくその場で足す（CPython と同じく、1文字ずつ足しても
+# 線形時間になる。2乗の時間だと、テストの時間制限を超える）。
+def build(k):
+    t = ""
+    for j in range(k):
+        t = t + "ab"[j % 2]
+    u = ""
+    for j in range(k):
+        u = u + str(j % 10)
+    return t, u
+
+
+n = int(input())
+t, u = build(n)
+print(len(t), t[0], t[-1], len(u), u[0], u[-1])
+s = ""
+for i in range(1000):
+    s = s + "xyz"[i % 3]
+print(len(s), s[0], s[-1])
+d = "xy"
+d = d + d
+d = d + d + "!"
+print(d)
+e = "q"
+e = e + (e + "r")
+print(e)

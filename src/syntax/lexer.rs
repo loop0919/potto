@@ -410,8 +410,11 @@ impl<'a> Lexer<'a> {
         self.push(TokenKind::Error, start, self.i);
     }
 
-    /// バックスラッシュの位置から1つ読む。
+    /// バックスラッシュの位置から1つ読む。Python と同じく、知らないエスケープ（`\d` など）は
+    /// バックスラッシュごと残す。str はバイト列なので、`\u` などで作る ASCII 以外の文字は
+    /// UTF-8 のバイトになる（リテラルに直接書いた文字と同じ）。
     fn escape(&mut self, raw: bool, out: &mut String) {
+        let start = self.i;
         self.i += 1; // '\\'
         let Some(c) = self.peek() else {
             out.push('\\');
@@ -424,29 +427,75 @@ impl<'a> Lexer<'a> {
             return;
         }
         self.i += c.len_utf8();
-        let hex = |lx: &mut Lexer, n: usize| -> Option<char> {
-            let s = lx.text.get(lx.i..lx.i + n)?;
-            if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return None;
-            }
-            let ch = char::from_u32(u32::from_str_radix(s, 16).ok()?)?;
-            lx.i += n;
-            Some(ch)
-        };
         match c {
             '\\' | '\'' | '"' => out.push(c),
             'n' => out.push('\n'),
             't' => out.push('\t'),
             'r' => out.push('\r'),
-            '0' => out.push('\0'),
+            'a' => out.push('\x07'),
+            'b' => out.push('\x08'),
+            'f' => out.push('\x0c'),
+            'v' => out.push('\x0b'),
             '\n' => {}
-            'x' | 'u' => match hex(self, if c == 'x' { 2 } else { 4 }) {
-                Some(ch) => out.push(ch),
-                None => {
-                    out.push('\\');
-                    out.push(c);
+            // 8進は3桁まで。\777（511）までなので、いつも文字になる。
+            '0'..='7' => {
+                let mut v = c as u32 - '0' as u32;
+                for _ in 0..2 {
+                    match self.peek().and_then(|d| d.to_digit(8)) {
+                        Some(d) => {
+                            v = v * 8 + d;
+                            self.i += 1;
+                        }
+                        None => break,
+                    }
                 }
-            },
+                out.push(char::from_u32(v).expect("8進の3桁は文字の範囲内"));
+            }
+            'x' | 'u' | 'U' => {
+                let n = match c {
+                    'x' => 2,
+                    'u' => 4,
+                    _ => 8,
+                };
+                let digits = self.text[self.i..]
+                    .bytes()
+                    .take(n)
+                    .take_while(u8::is_ascii_hexdigit)
+                    .count();
+                if digits < n {
+                    self.i += digits;
+                    let detail = msg::detail_short_escape(&format!("\\{c}"), n);
+                    return self.error(msg::syntax(&detail), start, self.i);
+                }
+                let v = u32::from_str_radix(&self.text[self.i..self.i + n], 16)
+                    .expect("16進の数字だけ");
+                self.i += n;
+                match char::from_u32(v) {
+                    Some(ch) => out.push(ch),
+                    None if (0xd800..=0xdfff).contains(&v) => {
+                        self.error(msg::unsupported("代用対の文字"), start, self.i)
+                    }
+                    None => {
+                        let detail = msg::detail_escape_range(&self.text[start..self.i]);
+                        self.error(msg::syntax(&detail), start, self.i)
+                    }
+                }
+            }
+            // \N{名前} は Unicode の文字の名前の表が要るので、まだ扱わない。`}` まで読み飛ばす。
+            'N' => {
+                if self.peek() == Some('{') {
+                    while let Some(d) = self.peek() {
+                        if matches!(d, '\n' | '\'' | '"') {
+                            break;
+                        }
+                        self.i += d.len_utf8();
+                        if d == '}' {
+                            break;
+                        }
+                    }
+                }
+                self.error(msg::unsupported("\\N{…} のエスケープ"), start, self.i);
+            }
             _ => {
                 out.push('\\');
                 out.push(c);
@@ -569,6 +618,63 @@ mod tests {
             format!("{} NL EOF", u128::MAX)
         );
         assert_eq!(show("'\\x41\\u3042\\0'"), "\"A\u{3042}\\0\" NL EOF");
+    }
+
+    /// 文字列リテラル1つを字句解析した値と診断。
+    fn str_lit(src: &str) -> (String, Vec<String>) {
+        let f = SourceFile::new("t.potto", src);
+        let (toks, ds) = lex(&f);
+        let TokenKind::Str(s) = &toks[0].kind else {
+            panic!("文字列でない: {:?}", toks[0].kind)
+        };
+        (s.clone(), ds.into_iter().map(|d| d.message).collect())
+    }
+
+    #[test]
+    fn escapes() {
+        let ok = |src: &str, want: &str| assert_eq!(str_lit(src), (want.to_string(), vec![]));
+        // 8進は1〜3桁。
+        ok(r#""\101\102C""#, "ABC");
+        ok(r#""\012""#, "\n");
+        ok(r#""\0""#, "\0");
+        ok(r#""\7\08""#, "\x07\x008");
+        ok(r#""\1012""#, "A2");
+        ok(r#""\60\061\0062""#, "01\x062");
+        ok(r#""\777""#, "\u{1ff}");
+        ok(r#""\a\b\f\v\t\r\n""#, "\x07\x08\x0c\x0b\t\r\n");
+        ok(r#""\x41\u0042\U00000043""#, "ABC");
+        ok(r#""\u3042\U0001F600""#, "\u{3042}\u{1f600}");
+        // 知らないエスケープは、バックスラッシュごと残す。
+        ok(r#""\d\w\8\9\ ""#, "\\d\\w\\8\\9\\ ");
+        ok("\"a\\\nb\"", "ab");
+        ok(r#"r"\101\n""#, "\\101\\n");
+        ok(r#""\\\'\"""#, "\\'\"");
+
+        let short = |esc: &str, n| msg::syntax(&msg::detail_short_escape(esc, n));
+        assert_eq!(str_lit(r#""\x4""#).1, vec![short("\\x", 2)]);
+        assert_eq!(str_lit(r#""\xg0""#).1, vec![short("\\x", 2)]);
+        assert_eq!(str_lit(r#""\u12""#).1, vec![short("\\u", 4)]);
+        assert_eq!(str_lit(r#""\U0001F60""#).1, vec![short("\\U", 8)]);
+        assert_eq!(
+            str_lit(r#""\U00110000""#).1,
+            vec![msg::syntax(&msg::detail_escape_range("\\U00110000"))]
+        );
+        assert_eq!(
+            str_lit(r#""\ud800""#).1,
+            vec![msg::unsupported("代用対の文字")]
+        );
+        // \N{...} は1つの診断だけにし、{...} を式として読まない。
+        let n = msg::unsupported("\\N{…} のエスケープ");
+        assert_eq!(n, "\\N{…} のエスケープにはまだ対応していません");
+        assert_eq!(
+            str_lit(r#""a\N{BULLET}b""#),
+            ("ab".to_string(), vec![n.clone()])
+        );
+        assert_eq!(str_lit(r#""\N""#).1, vec![n.clone()]);
+        let f = SourceFile::new("t.potto", r#"f"\N{BULLET} {x}""#);
+        let (toks, ds) = lex(&f);
+        assert_eq!(ds.len(), 1);
+        assert_eq!(toks[0].kind.to_string(), "fstr(\" \",{x})");
     }
 
     #[test]

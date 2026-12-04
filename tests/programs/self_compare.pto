@@ -1,0 +1,22 @@
+# expect: python
+# 同じ変数どうしの比較（g++ の -Wtautological-compare などの警告にしない）。
+x = 3
+b = True
+f = 2.5
+nan = float("nan")
+t = (1, 2)
+s = "ab"
+print(x == x, x != x, x < x, x <= x, x > x, x >= x)
+print(b == b, b != b, b < b, b <= b, b > b, b >= b)
+print(f == f, f != f, f < f, f <= f, f > f, f >= f)
+print(nan == nan, nan != nan, nan <= nan, nan >= nan)
+print(x < x < x, x <= x <= x, +x == x, -x == -x, t[0] == t[0], s == s, t == t, s < s)
+print(b < False, b >= False, b > True, b <= True, False > b, True < b, False <= b, True >= b)
+print(b < 0, b >= 0, b > 1, b <= 1, x < True, b == 2, b != 2, 0 <= b, 2 > b)
+
+
+def h(n, c):
+    return n == n, c != c, n >= n, c < c
+
+
+print(h(1, False))

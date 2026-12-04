@@ -2,7 +2,7 @@
 //! 決めた場所（`Resolution::declares`、`hoisted`）で宣言する。
 
 use super::expr::{as_int, range_args};
-use super::names::{cpp_type, int_lit};
+use super::names::{UNUSED, cpp_type, int_lit};
 use super::{Gen, Mode};
 use crate::sema::checked::OpImpl;
 use crate::syntax::ast::*;
@@ -51,6 +51,11 @@ impl Gen<'_> {
         match &s.kind {
             StmtKind::Expr(e) => self.expr_stmt(e),
             StmtKind::Assign { targets, value } => {
+                if let [target] = targets.as_slice()
+                    && self.self_append(target, value)
+                {
+                    return;
+                }
                 let code = self.expr(value);
                 if let [target] = targets.as_slice() {
                     self.assign_to(target, code);
@@ -80,7 +85,7 @@ impl Gen<'_> {
                 let v = self.var_of(target.id);
                 if self.checked.res.declares.contains(&target.id) && !self.is_global(v) {
                     let ty = cpp_type(self.var_type(v));
-                    let decl = format!("{}{ty} {}{{}};", self.unused_attr(v), self.var_code(v));
+                    let decl = format!("{UNUSED}{ty} {}{{}};", self.var_code(v));
                     self.line(&decl);
                 }
             }
@@ -162,7 +167,7 @@ impl Gen<'_> {
         let name = self.var_code(v);
         if self.checked.res.declares.contains(&target) && !self.is_global(v) {
             let ty = cpp_type(self.var_type(v));
-            let decl = format!("{}{ty} {name} = {value};", self.unused_attr(v));
+            let decl = format!("{UNUSED}{ty} {name} = {value};");
             self.line(&decl);
         } else {
             self.line(&format!("{name} = {value};"));
@@ -188,17 +193,44 @@ impl Gen<'_> {
     /// `x += v`。演算子の解決は文の id にある。
     fn aug_assign(&mut self, id: NodeId, target: &Expr, value: &Expr) {
         let imp = self.op(id);
-        let v = self.var_of(target.id);
-        let name = self.var_code(v);
-        // 文字列の連結は、その場で足す。ただし、モジュールの変数に、それを書き換えうる関数の
-        // 呼び出しの結果を足すときは、Python と同じく先に元の値を読む。
-        if *imp == OpImpl::StrConcat && !(self.is_global(v) && self.calls_user(value)) {
-            let code = self.expr(value);
-            self.line(&format!("{name} += {code};"));
-        } else {
-            let code = self.binary(imp, target, value);
-            self.line(&format!("{name} = {code};"));
+        if *imp == OpImpl::StrConcat && self.append(target, value) {
+            return;
         }
+        let name = self.var_code(self.var_of(target.id));
+        let code = self.binary(imp, target, value);
+        self.line(&format!("{name} = {code};"));
+    }
+
+    /// `x = x + v`（x は str の変数）を、`x += v` と同じくその場で足す。CPython も関数の変数では
+    /// その場で足すので、1文字ずつ足すループが2乗の時間にならない。できなければ false。
+    fn self_append(&mut self, target: &Expr, value: &Expr) -> bool {
+        let ExprKind::Binary(BinOp::Add, left, right) = &value.kind else {
+            return false;
+        };
+        if !matches!(target.kind, ExprKind::Name(_))
+            || !matches!(left.kind, ExprKind::Name(_))
+            || self.body.ops.get(&value.id) != Some(&OpImpl::StrConcat)
+            || self.checked.res.declares.contains(&target.id)
+            || self.var_of(left.id) != self.var_of(target.id)
+        {
+            return false;
+        }
+        self.append(target, right)
+    }
+
+    /// str の変数 target の後ろに value を足す（`name += value;`）。value を評価してから足すので、
+    /// value が target を読んでも元の値を読む（`s = s + s` は2倍になる）。ただし、モジュールの
+    /// 変数に、それを書き換えうる関数の呼び出しの結果を足すときは、Python と同じく先に元の値を
+    /// 読む必要があるので、false を返す（呼び出し元が `x = x + v` として書く）。
+    fn append(&mut self, target: &Expr, value: &Expr) -> bool {
+        let v = self.var_of(target.id);
+        if self.is_global(v) && self.calls_user(value) {
+            return false;
+        }
+        let code = self.expr(value);
+        let name = self.var_code(v);
+        self.line(&format!("{name} += {code};"));
+        true
     }
 
     // ---- if ----
@@ -209,7 +241,7 @@ impl Gen<'_> {
         for &v in checked.res.hoisted.get(&id).into_iter().flatten() {
             if !self.is_global(v) {
                 let ty = cpp_type(self.var_type(v));
-                let decl = format!("{}{ty} {}{{}};", self.unused_attr(v), self.var_code(v));
+                let decl = format!("{UNUSED}{ty} {}{{}};", self.var_code(v));
                 self.line(&decl);
             }
         }

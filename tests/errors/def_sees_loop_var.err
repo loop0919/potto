@@ -1,0 +1,6 @@
+def_sees_loop_var.pto:2:12: エラー: i は for の中でしか使えません
+  |
+2 |     return i * 2
+  |            ^
+5 | for i in range(3):
+  |     - ここで作られています
