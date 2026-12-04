@@ -1,0 +1,14 @@
+[package]
+name = "potto"
+version = "0.1.0"
+edition = "2024"
+license = "CC0-1.0"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+sha2 = "0.10"
+unicode-width = "0.2"
+
+[dev-dependencies]
+libtest-mimic = "0.8"
