@@ -77,11 +77,32 @@ enum Cmd {
     },
 }
 
+/// コマンドの仕事（字句解析から C++ の生成と、構文木を捨てるところまで）をするスレッドの
+/// スタックの大きさ。構文解析・型検査・生成と構文木を捨てる処理は式の深さだけ再帰するので、
+/// とても長い式（`1+1+…+1` が何万個）でもあふれないように大きくする。使わない分のメモリは
+/// 確保されない。
+const STACK_SIZE: usize = 256 << 20;
+
 /// potto コマンドの入り口。`args` はプログラム名から始まる引数。終了コードを返す。
+/// 仕事はスタックの大きいスレッドでする（`run` はそのスレッドから exec する）。
 pub fn main(args: Vec<OsString>) -> u8 {
-    let parsed = match Args::try_parse_from(&args) {
+    let work = || command(&args);
+    std::thread::scope(|s| {
+        match std::thread::Builder::new()
+            .stack_size(STACK_SIZE)
+            .spawn_scoped(s, work)
+        {
+            Ok(worker) => worker.join().unwrap_or(2),
+            // スレッドを作れなければ、このスレッドでする。
+            Err(_) => work(),
+        }
+    })
+}
+
+fn command(args: &[OsString]) -> u8 {
+    let parsed = match Args::try_parse_from(args) {
         Ok(parsed) => parsed,
-        Err(e) => return arg_error(&e, &args),
+        Err(e) => return arg_error(&e, args),
     };
     finish(match parsed.command {
         Cmd::Run { file } => run(&file),

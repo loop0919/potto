@@ -748,6 +748,26 @@ fn build_broken_pipe_is_quiet() {
     assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
 }
 
+/// とても長い式（`1+1+…+1` を 20 000 個）でも、スタックがあふれずに check と build が通る
+/// （g++ ではコンパイルしない）。
+#[test]
+fn long_expression_does_not_overflow() {
+    let dir = TempDir::new("long-expr");
+    let source = format!("x = {}\nprint(x)\n", vec!["1"; 20000].join("+"));
+    dir.write("main.pto", &source);
+    let out = output(&mut potto(&dir, &["check", "main.pto"]), b"");
+    assert_code(&out, 0);
+    assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
+    let out = output(
+        &mut potto(&dir, &["build", "main.pto", "-o", "main.cpp"]),
+        b"",
+    );
+    assert_code(&out, 0);
+    assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
+    let cpp = std::fs::read_to_string(dir.path().join("main.cpp")).expect("main.cpp");
+    assert!(cpp.contains("potto_main"));
+}
+
 /// `-o` が元のファイルを指すなら、書かずに 1 で終わる。
 #[test]
 fn build_refuses_to_overwrite_source() {
