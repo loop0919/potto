@@ -7,7 +7,7 @@
 //! - `potto.hpp.gch`：事前コンパイルしたヘッダー。プログラムと同じフラグで作る。作ったときの g++ の版と
 //!   フラグの SHA-256 を `potto.hpp.gch.key` に書いておき、違えば作り直す（g++ を更新したときや
 //!   `POTTO_RUN_OPT` を変えたとき。g++ は使えないヘッダーを黙って無視するので、そのままだと遅くなる）。
-//! - `bin/{プログラムの C++ とフラグの SHA-256}`：実行ファイル。
+//! - `bin/{プログラムの C++・g++ のコマンド・フラグの SHA-256}`：実行ファイル。
 //! - `tmp/`：書きかけのファイル。どれも `tmp/` に書いてから rename するので、同時に動いても壊れない。
 //!
 //! g++ の出力は利用者に見せない（集めるだけ）。g++ が失敗したら、`{root}/failed/{UNIX 時刻}/` に
@@ -121,7 +121,9 @@ impl Cache {
         include.push(&self.dir);
         flags.push(include);
 
-        let mut parts = vec![program.as_bytes()];
+        // g++ のコマンドも鍵に入れる（POTTO_CXX を変えたら、前の実行ファイルを使わない）。
+        // g++ の版は入れない（調べるには g++ を起動するので、キャッシュにあるときも遅くなる）。
+        let mut parts = vec![program.as_bytes(), cxx.as_bytes()];
         parts.extend(flags.iter().map(|f| f.as_encoded_bytes()));
         let exe = self.dir.join("bin").join(sha256_hex(&parts));
         if use_bin_cache && exe.is_file() {

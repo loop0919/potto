@@ -156,10 +156,10 @@ fn source_comment(src: &SourceFile) -> String {
     out
 }
 
-/// C++ のコメントで、次の行を巻き込む行。行末が `\`（g++ はあとの空白を無視して、次の行と
+/// C++ のコメントで、次の行を巻き込む行。行末が `\`（g++ はあとの空白と NUL を無視して、次の行と
 /// つなぐ）か `??/`（`\` の3文字表記。g++ は -Wtrigraphs で警告する）のもの。
 fn continues_line(line: &str) -> bool {
-    let t = line.trim_end_matches([' ', '\t', '\x0b', '\x0c']);
+    let t = line.trim_end_matches([' ', '\t', '\x0b', '\x0c', '\0']);
     t.ends_with('\\') || t.ends_with("??/")
 }
 
@@ -335,7 +335,7 @@ mod tests {
     fn source_comment_lines() {
         let src = SourceFile::new(
             "a.pto",
-            "a \\\n\nb ??/ \t\nc \\x\nd ??/x\ne \u{2066}f\u{2069}\n",
+            "a \\\n\nb ??/ \t\nc \\x\nd ??/x\ne \u{2066}f\u{2069}\nf \\\0\n",
         );
         let banner = format!("// {}", msg::build_banner(env!("CARGO_PKG_VERSION")));
         let expected = [
@@ -346,6 +346,7 @@ mod tests {
             "// c \\x",
             "// d ??/x",
             "// e <U+2066>f<U+2069>",
+            "// f \\\0⏎",
             "",
         ];
         assert_eq!(source_comment(&src), expected.join("\n") + "\n");

@@ -179,26 +179,44 @@ pub fn no_cache_dir() -> String {
 pub fn not_utf8() -> String {
     "UTF-8 ではありません".to_string()
 }
-/// 入出力のエラーの理由。よくあるものは日本語にし、ほかは OS の文言のまま。
+/// 入出力のエラーの理由。よくあるものは日本語にし、まれなものは OS の文言のまま。
 pub fn io_error(e: &std::io::Error) -> String {
     use std::io::ErrorKind as K;
-    match e.kind() {
-        K::NotFound => "ファイルがありません".to_string(),
-        K::PermissionDenied => "権限がありません".to_string(),
-        K::IsADirectory => "ディレクトリです".to_string(),
-        K::NotADirectory => "途中にディレクトリでないものがあります".to_string(),
-        K::StorageFull => "ディスクがいっぱいです".to_string(),
-        K::ReadOnlyFilesystem => "読み取り専用のファイルシステムです".to_string(),
-        K::BrokenPipe => "読む側が先に終わりました".to_string(),
-        _ => e.to_string(),
-    }
+    let text = match e.kind() {
+        K::NotFound => "ファイルがありません",
+        K::PermissionDenied => "権限がありません",
+        K::AlreadyExists => "すでにあります",
+        K::IsADirectory => "ディレクトリです",
+        K::NotADirectory => "途中にディレクトリでないものがあります",
+        K::DirectoryNotEmpty => "ディレクトリが空ではありません",
+        K::InvalidData => "中身が正しくありません（UTF-8 でないなど）",
+        K::InvalidFilename => "ファイル名が正しくありません",
+        K::StorageFull => "ディスクがいっぱいです",
+        K::QuotaExceeded => "使える容量の上限を超えました",
+        K::FileTooLarge => "ファイルが大きすぎます",
+        K::ReadOnlyFilesystem => "読み取り専用のファイルシステムです",
+        K::ResourceBusy | K::ExecutableFileBusy => "ほかのプログラムが使っています",
+        K::BrokenPipe => "読む側が先に終わりました",
+        K::Interrupted => "中断されました",
+        K::TimedOut => "時間切れになりました",
+        K::OutOfMemory => "メモリが足りません",
+        K::UnexpectedEof => "途中で終わっています",
+        K::WriteZero => "途中から書き込めなくなりました",
+        K::Unsupported => "この環境では使えない操作です",
+        _ => return e.to_string(),
+    };
+    text.to_string()
+}
+/// `potto build -o` の出力先が、元のファイルと同じ。
+pub fn out_is_source(path: &str) -> String {
+    format!("{path} は元のファイルです。別の出力先を指定してください")
 }
 /// `potto build` の出力の1行目（`// ` は呼ぶ側が付ける）。
 pub fn build_banner(version: &str) -> String {
     format!("potto v{version} で変換したコードです: https://github.com/loop0919/potto")
 }
 
-// `potto --help` の説明。
+// `potto --help` の説明と、引数の誤り。clap の文言は使わない。
 pub fn help_about() -> String {
     "Python に似た書き方のプログラムを、AtCoder に提出できる C++ に変換します".to_string()
 }
@@ -216,6 +234,61 @@ pub fn help_file() -> String {
 }
 pub fn help_out() -> String {
     "出力先のファイル（なければ標準出力）".to_string()
+}
+pub fn help_help() -> String {
+    "この説明を表示します".to_string()
+}
+pub fn help_version() -> String {
+    "版を表示します".to_string()
+}
+/// 引数の名前（`<ファイル>` のように表示する）。clap が `&'static str` を求めるので文字列のまま返す。
+pub fn value_file() -> &'static str {
+    "ファイル"
+}
+pub fn value_out() -> &'static str {
+    "出力先"
+}
+pub fn usage_top() -> String {
+    "potto <コマンド> <ファイル>".to_string()
+}
+pub fn usage_run() -> String {
+    "potto run <ファイル>".to_string()
+}
+pub fn usage_build() -> String {
+    "potto build <ファイル> [-o <出力先>]".to_string()
+}
+pub fn usage_check() -> String {
+    "potto check <ファイル>".to_string()
+}
+/// 引数の誤りのあとに出す1行。
+pub fn usage_line(usage: &str) -> String {
+    format!("使い方：{usage}")
+}
+/// `potto --help` の形（clap の help_template）。
+pub fn help_template_top() -> String {
+    "{about}\n\n使い方：{usage}\n\nコマンド：\n{subcommands}\n\nオプション：\n{options}".to_string()
+}
+/// `potto run --help` などの形（clap の help_template）。
+pub fn help_template_sub() -> String {
+    "{about}\n\n使い方：{usage}\n\n引数：\n{positionals}\n\nオプション：\n{options}".to_string()
+}
+pub fn arg_missing_command() -> String {
+    "コマンドを書いてください（run・build・check）".to_string()
+}
+pub fn arg_unknown_command(name: &str) -> String {
+    format!("{name} というコマンドはありません（run・build・check）")
+}
+pub fn arg_missing(what: &str) -> String {
+    format!("{what} を書いてください")
+}
+pub fn arg_unknown(arg: &str) -> String {
+    format!("使えない引数です：{arg}")
+}
+pub fn arg_no_value(arg: &str) -> String {
+    format!("{arg} の値がありません")
+}
+pub fn arg_invalid() -> String {
+    "引数の書き方が正しくありません".to_string()
 }
 
 // `syntax(detail)` に渡す detail の文言。

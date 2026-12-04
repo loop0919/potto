@@ -5,7 +5,7 @@
 //! 一時ディレクトリは `CARGO_TARGET_TMPDIR` の下に作り、テストの終わりに消す。
 //! g++ は `$POTTO_CXX`、なければ `g++`（g++ を包むスクリプトも、これを呼ぶ）。
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use potto::codegen::Mode;
 use potto::diag::render_all;
-use potto::driver::{RunOutput, compile_program, run_process};
+use potto::driver::{RunOutput, compile_program, cxx, run_process};
 use potto::source::SourceFile;
 
 const POTTO: &str = env!("CARGO_BIN_EXE_potto");
@@ -78,14 +78,6 @@ impl Drop for TempDir {
     }
 }
 
-/// 本物の g++。
-fn real_cxx() -> String {
-    std::env::var("POTTO_CXX")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "g++".to_string())
-}
-
 /// potto のコマンド。作業ディレクトリは `dir`、キャッシュは `dir/cache`。テストの結果を変える
 /// 環境変数は消しておく（`POTTO_CXX` は残す）。
 fn potto(dir: &TempDir, args: &[&str]) -> Command {
@@ -136,7 +128,7 @@ fn logging_cxx(dir: &TempDir, log: &Path) -> PathBuf {
         &format!(
             "echo \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
             log.display(),
-            real_cxx()
+            cxx()
         ),
     )
 }
@@ -232,7 +224,7 @@ fn build_header() {
 }
 
 /// ソースをコメントにしても、AtCoder と同じフラグ（警告はエラー）で通り、正しく動く。行末の `\\` と
-/// `??/`（あとに空白があっても）、`*/` と `/*`、ASCII 以外の文字、文字の向きを変える制御文字。
+/// `??/`（あとに空白や NUL があっても）、`*/` と `/*`、ASCII 以外の文字、文字の向きを変える制御文字。
 #[test]
 fn build_comment_compiles() {
     let dir = TempDir::new("build-comment");
@@ -241,6 +233,7 @@ print(\"あいう */ えお /* か\")
 # 行末が \\ のコメント \\
 # 行末が ??/ のコメント ??/
 # 空白のあとの \\ \t
+# NUL のあとの \\\0
 
 x = 1 + \\
     2
@@ -255,7 +248,7 @@ print(\"\u{202E}a\")  # \u{202E} の向き
     );
     assert_code(&out, 0);
     let cpp = std::fs::read_to_string(dir.path().join("main.cpp")).expect("main.cpp");
-    let head: Vec<&str> = cpp.lines().take(12).collect();
+    let head: Vec<&str> = cpp.lines().take(13).collect();
     assert_eq!(
         head,
         [
@@ -264,6 +257,7 @@ print(\"\u{202E}a\")  # \u{202E} の向き
             "// # 行末が \\ のコメント \\⏎",
             "// # 行末が ??/ のコメント ??/⏎",
             "// # 空白のあとの \\ \t⏎",
+            "// # NUL のあとの \\\0⏎",
             "//",
             "// x = 1 + \\⏎",
             "//     2",
@@ -274,7 +268,7 @@ print(\"\u{202E}a\")  # \u{202E} の向き
         ]
     );
     let exe = dir.path().join("main");
-    let gxx = Command::new(real_cxx())
+    let gxx = Command::new(cxx())
         .args(BUILD_FLAGS)
         .arg(dir.path().join("main.cpp"))
         .arg("-o")
@@ -558,7 +552,7 @@ fn run_keeps_fp_contract_off() {
         "native-g++",
         &format!(
             "exec '{}' -march=native -H \"$@\" 2>> '{}'\n",
-            real_cxx(),
+            cxx(),
             log.display()
         ),
     );
@@ -629,4 +623,243 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// `--help` と `--version` は標準出力に出して 0。説明は日本語で、clap の英語の文言は出さない。
+#[test]
+fn help_is_japanese() {
+    let dir = TempDir::new("help");
+    let cases: &[&[&str]] = &[
+        &["--help"],
+        &["-h"],
+        &["run", "--help"],
+        &["build", "-h"],
+        &["check", "--help"],
+    ];
+    for args in cases {
+        let out = output(&mut potto(&dir, args), b"");
+        assert_code(&out, 0);
+        assert!(out.stderr.is_empty(), "{args:?}");
+        let help = text(&out.stdout);
+        assert!(help.contains("使い方：potto"), "{args:?}\n{help}");
+        for english in [
+            "Usage",
+            "Print",
+            "Options",
+            "Commands",
+            "Arguments",
+            "OPTIONS",
+            "COMMAND",
+            "FILE",
+        ] {
+            assert!(!help.contains(english), "{args:?}: {english}\n{help}");
+        }
+    }
+    let top = text(&output(&mut potto(&dir, &["--help"]), b"").stdout);
+    for line in [
+        "使い方：potto <コマンド> <ファイル>",
+        "  run    コンパイルして実行します（標準入出力はそのまま通します）",
+        "  -V, --version  版を表示します",
+    ] {
+        assert!(top.lines().any(|l| l == line), "{line}\n{top}");
+    }
+    assert!(!top.lines().any(|l| l.starts_with("  help")), "{top}");
+    let build = text(&output(&mut potto(&dir, &["build", "--help"]), b"").stdout);
+    for line in [
+        "使い方：potto build <ファイル> [-o <出力先>]",
+        "  -o <出力先>  出力先のファイル（なければ標準出力）",
+        "  -h, --help   この説明を表示します",
+    ] {
+        assert!(build.lines().any(|l| l == line), "{line}\n{build}");
+    }
+    let out = output(&mut potto(&dir, &["-V"]), b"");
+    assert_code(&out, 0);
+    assert_eq!(text(&out.stdout), "potto 0.1.0\n");
+}
+
+/// 引数の誤りは、日本語の文言と使い方の1行を標準エラーに出して 1。
+#[test]
+fn usage_errors() {
+    let dir = TempDir::new("usage");
+    let top = "使い方：potto <コマンド> <ファイル>\n";
+    let run = "使い方：potto run <ファイル>\n";
+    let build = "使い方：potto build <ファイル> [-o <出力先>]\n";
+    let cases: &[(&[&str], String)] = &[
+        (
+            &[],
+            format!("コマンドを書いてください（run・build・check）\n{top}"),
+        ),
+        (
+            &["rnu", "a.pto"],
+            format!("rnu というコマンドはありません（run・build・check）\n{top}"),
+        ),
+        (
+            &["help"],
+            format!("help というコマンドはありません（run・build・check）\n{top}"),
+        ),
+        (&["run"], format!("<ファイル> を書いてください\n{run}")),
+        (
+            &["run", "a.pto", "b.pto"],
+            format!("使えない引数です：b.pto\n{run}"),
+        ),
+        (
+            &["check", "--frob", "a.pto"],
+            "使えない引数です：--frob\n使い方：potto check <ファイル>\n".to_string(),
+        ),
+        (
+            &["build", "a.pto", "-o"],
+            format!("-o <出力先> の値がありません\n{build}"),
+        ),
+        (
+            &["build", "a.pto", "-o", "x", "-o", "y"],
+            format!("引数の書き方が正しくありません\n{build}"),
+        ),
+    ];
+    for (args, expected) in cases {
+        let out = output(&mut potto(&dir, args), b"");
+        assert_code(&out, 1);
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert_eq!(&text(&out.stderr), expected, "{args:?}");
+    }
+}
+
+/// `potto build x.pto | head` のように読む側が先に終わっても、黙って 0 で終わる。
+#[test]
+fn build_broken_pipe_is_quiet() {
+    let dir = TempDir::new("epipe");
+    // 出力がパイプの容量（64 KiB）よりずっと大きくなるように、長いコメントを入れる。
+    let mut source = String::from("print(1)\n");
+    for i in 0..20000 {
+        source.push_str(&format!("# {i:05} {}\n", ".".repeat(60)));
+    }
+    dir.write("main.pto", &source);
+    let mut child = potto(&dir, &["build", "main.pto"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("potto を起動できません");
+    let mut stdout = child.stdout.take().unwrap();
+    let mut head = [0u8; 16];
+    stdout.read_exact(&mut head).expect("読めません");
+    drop(stdout);
+    let out = child.wait_with_output().expect("wait");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
+}
+
+/// `-o` が元のファイルを指すなら、書かずに 1 で終わる。
+#[test]
+fn build_refuses_to_overwrite_source() {
+    let dir = TempDir::new("same-file");
+    let source = "print(1)\n";
+    dir.write("main.pto", source);
+    std::os::unix::fs::symlink("main.pto", dir.path().join("link.pto")).expect("symlink");
+    std::fs::create_dir_all(dir.path().join("sub")).expect("mkdir");
+    for target in ["main.pto", "./main.pto", "sub/../main.pto", "link.pto"] {
+        let out = output(&mut potto(&dir, &["build", "main.pto", "-o", target]), b"");
+        assert_code(&out, 1);
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            text(&out.stderr),
+            format!("{target} は元のファイルです。別の出力先を指定してください\n")
+        );
+        let now = std::fs::read_to_string(dir.path().join("main.pto")).expect("main.pto");
+        assert_eq!(now, source, "{target}");
+    }
+}
+
+/// `POTTO_CXX` を変えたら、前の g++ で作った実行ファイルは使わない。
+#[test]
+fn bin_cache_key_includes_cxx() {
+    let dir = TempDir::new("cxx-key");
+    dir.write("main.pto", "print(7)\n");
+    let out = output(&mut potto(&dir, &["run", "main.pto"]), b"");
+    assert_code(&out, 0);
+    assert_eq!(text(&out.stdout), "7\n");
+    let log = dir.path().join("g++.log");
+    let wrapper = logging_cxx(&dir, &log);
+    let out = output(
+        potto(&dir, &["run", "main.pto"]).env("POTTO_CXX", &wrapper),
+        b"",
+    );
+    assert_code(&out, 0);
+    assert_eq!(text(&out.stdout), "7\n");
+    let lines = log_lines(&log);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("-o") && !l.contains("c++-header")),
+        "コンパイルし直していません: {lines:?}"
+    );
+}
+
+/// run は exec でプログラムに置き換わる。potto の PID にだけ SIGTERM を送っても、プログラムは残らない。
+#[cfg(target_os = "linux")]
+#[test]
+fn run_leaves_no_orphan() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = TempDir::new("exec");
+    dir.write("spin.pto", "i = 0\nwhile True:\n    i = (i + 1) % 7\n");
+    let cache = std::fs::canonicalize(dir.path())
+        .expect("canonicalize")
+        .join("cache");
+    let mut child = potto(&dir, &["run", "spin.pto"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("potto を起動できません");
+    let potto_pid = child.id();
+    // コンパイルが終わって、プログラムが動き出すのを待つ。
+    let deadline = Instant::now() + TIMEOUT;
+    let (pid, exe) = loop {
+        if let Some(found) = processes_under(&cache).into_iter().next() {
+            break found;
+        }
+        if child.try_wait().expect("wait").is_some() || Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("プログラムが動き出しません");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let killed = Command::new("kill")
+        .args(["-s", "TERM", &potto_pid.to_string()])
+        .status()
+        .expect("kill");
+    assert!(killed.success());
+    let status = child.wait().expect("wait");
+    let survivors = processes_under(&cache);
+    for (p, _) in &survivors {
+        let _ = Command::new("kill")
+            .args(["-s", "KILL", &p.to_string()])
+            .status();
+    }
+    assert!(
+        survivors.is_empty(),
+        "potto を止めてもプログラムが残りました: {survivors:?}"
+    );
+    assert_eq!(
+        pid,
+        potto_pid,
+        "別のプロセスで動いていました: {}",
+        exe.display()
+    );
+    assert_eq!(status.signal(), Some(15));
+}
+
+/// 実行ファイルが dir の下にあるプロセス（PID と実行ファイル）。
+#[cfg(target_os = "linux")]
+fn processes_under(dir: &Path) -> Vec<(u32, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            let exe = std::fs::read_link(e.path().join("exe")).ok()?;
+            exe.starts_with(dir).then_some((pid, exe))
+        })
+        .collect()
 }
