@@ -12,15 +12,16 @@
 
 ## この計画の範囲
 
-設計書の第1段階は大きいので、5つの計画に分ける。これはその1つ目である。計画2以降は、前の計画を終えてから書く。
+設計書の第1段階は大きいので、6つの計画に分ける。これはその1つ目である。計画2以降は、前の計画を終えてから書く。
 
 | 計画 | 中身 |
 | --- | --- |
-| 1. 骨組み（この計画） | 字句解析から C++ 生成までの全段、CLI（`run`・`build`・`check`）、ランタイムの土台、テストの仕組み。値は `int`・`float`・`bool`・`str`・`None`・タプル。構文解析器だけは第1段階の構文をすべて読む |
+| 1. 骨組み（この計画） | 字句解析から C++ 生成までの全段、CLI（`run`・`build`・`check`）、ランタイムの土台、テストの仕組み。値は `int`・`float`・`bool`・`str`・`None`・タプル。構文解析器だけは、第1段階の構文を `class` 以外すべて読む |
 | 2. コンテナ | リスト・辞書・集合、内包表記、スライス、無名関数、`sorted`、f 文字列、文字列のメソッド、`input:` の配列とタプル、入れ子の `def` と `nonlocal`、参照の共有 |
-| 3. ライブラリと INF | `collections`・`Heap`・`bisect`・`math`・`itertools`・`functools.cache`・`random`・`string`、`INF`（`range(INF)` の終わりのないループを含む）、ランタイムの部品選び、残りの実行時検査と Python の手癖への案内 |
-| 4. VSCode | ハイライト、`potto lsp` による赤線 |
-| 5. 受け入れ | ABC の A〜D 40問、コンパイル時間の測り直しと調整 |
+| 3. クラス | Python の `class`（参照で共有、dataclass の形、特殊メソッド、書き換えないクラスを値の構造体にする最適化） |
+| 4. ライブラリと INF | `collections`・`Heap`・`bisect`・`math`・`itertools`・`functools.cache`・`random`・`string`、`INF`（`range(INF)` の終わりのないループを含む）、ランタイムの部品選び、残りの実行時検査と Python の手癖への案内 |
+| 5. VSCode | ハイライト、`potto lsp` による赤線 |
+| 6. 受け入れ | ABC の A〜D 40問、コンパイル時間の測り直しと調整 |
 
 この計画を終えると、ABC の A 問題のうち、リストを使わないもの（整数や文字列を読んで計算し、出力するもの）が解ける。
 
@@ -77,7 +78,7 @@
 | `return_outside()` | `関数の外では return は使えません` |
 | `inclusive_misplaced()` | `= を付けられるのは range の始まりと終わりだけです` |
 
-`unsupported(what)` の `what` には次の語を使う：`リスト`、`辞書`、`集合`、`内包表記`、`無名関数`、`スライス`、`f 文字列`、`* による展開`、`デコレータ`、`入れ子の def`、`nonlocal`、`関数を値として使うこと`、`is`、`del`、`この型注釈`、`この for`、`この添字`、`このメソッド`。`not_allowed(what)` には `class`、`try`、`with`、`yield`、`raise`、`async`、`await`、`while の else`、`for の else` を使う。
+`unsupported(what)` の `what` には次の語を使う：`リスト`、`辞書`、`集合`、`内包表記`、`無名関数`、`スライス`、`f 文字列`、`* による展開`、`デコレータ`、`入れ子の def`、`nonlocal`、`class`、`関数を値として使うこと`、`is`、`del`、`この型注釈`、`この for`、`この添字`、`このメソッド`。`not_allowed(what)` には `try`、`with`、`yield`、`raise`、`async`、`await`、`while の else`、`for の else` を使う。
 
 実行時（ランタイム）。標準エラーに `{file}:{line}: 実行時エラー: {message}` を出し、終了コード 1 で終わる。
 
@@ -467,7 +468,7 @@ f 文字列の中の式の `Span` が、ファイル内の位置を指すこと�
 決めていること：
 - `:` の後が改行ならインデントされたブロック、そうでなければ同じ行の単純な文（`;` 区切り可）。ブロックがなければ `expected_block`。
 - 文の途中で読めなくなったら `syntax` を出し、その文を `Error` にして、括弧の外の次の NEWLINE まで読み飛ばす。読み飛ばした後の文は普通に読む。
-- `class`・`try`・`with`・`yield`・`raise`・`async`・`await` で始まる文、`while`・`for` の `else` は、`not_allowed` を出して、その文とブロックを読み飛ばし `Error` にする。`del` は `unsupported("del")` で同じく読み飛ばす。
+- `try`・`with`・`yield`・`raise`・`async`・`await` で始まる文、`while`・`for` の `else` は、`not_allowed` を出して、その文とブロックを読み飛ばし `Error` にする。`class` と `del` は `unsupported("class")`・`unsupported("del")` で同じく読み飛ばす（`class` は計画3で読めるようにする）。
 - `input` という名前の直後に `:` と NEWLINE が来る文は `input:` ブロックである。各行は `名前, 名前: 型`。型は `int`・`int1`・`float`・`str`・`[型; 式]`・`(型, 型, ...)`。ほかの名前は `bad_input_type` を出して `InputType::Error`。
 - 代入先に書けるのは、名前・タプル・リスト（の中身も代入先）・添字・属性。ほかは `syntax("代入できない式です")`。
 - `return` は関数の外でも構文としては読む（エラーは名前解決で出す）。
@@ -489,7 +490,7 @@ assert_eq!(md("assert x > 0, \"m\"").0, "(assert (cmp x > 0) \"m\")");
 assert_eq!(md("input:\n  n, m: int\n  a: [int; n]\n  e: [(int1, int1); m]\n  s: str\n").0,
     "(input (n m: int) (a: [int; n]) (e: [(int1, int1); m]) (s: str))");
 assert_eq!(md("x = 1; y = 2").0, "(assign x 1)\n(assign y 2)");
-assert_eq!(md("class A:\n  pass\nx = 1\n"), ("<error>\n(assign x 1)".into(), vec!["class は使えません".into()]));
+assert_eq!(md("class A:\n  pass\nx = 1\n"), ("<error>\n(assign x 1)".into(), vec!["class にはまだ対応していません".into()]));
 assert_eq!(md("x = = 1\ny = 2\n").0, "<error>\n(assign y 2)");
 assert_eq!(md("if a:\nb\n").1, vec!["インデントされたブロックがありません".to_string()]);
 assert_eq!(md("input:\n  n: long\n").1, vec!["input: に書ける型ではありません：long".to_string()]);
@@ -1070,7 +1071,7 @@ potto --version               "potto 0.1.0"
 
 - [ ] **Step 1: 測定のスクリプトを書く** — `scripts/measure-run.sh` は、`cargo build --release` した `potto` で、`tests/programs/hello.pto` と `tests/programs/functions.pto` を、`POTTO_RUN_OPT` が 0・1・2 のそれぞれについて、事前コンパイルしたヘッダーができた後に `POTTO_NO_BIN_CACHE=1` で5回ずつ実行し、所要時間の中央値を秒で表にして出す。
 - [ ] **Step 2: 測る** — `bash scripts/measure-run.sh`。期待：表が出る。
-- [ ] **Step 3: 既定の段を決める** — 2つのプログラムの中央値がどちらも 1.0 秒以下になる段のうち、いちばん高い段を `run` の既定にする。どの段でも超えるなら `-O0` を既定にして、超えたことを記録する（計画5で縮める）。
+- [ ] **Step 3: 既定の段を決める** — 2つのプログラムの中央値がどちらも 1.0 秒以下になる段のうち、いちばん高い段を `run` の既定にする。どの段でも超えるなら `-O0` を既定にして、超えたことを記録する（計画6で縮める）。
 - [ ] **Step 4: 記録する** — `docs/measurements.md` に、日付、マシン（`nproc`、WSL2）、g++ の版、表、選んだ段とその理由を書く。
 - [ ] **Step 5: README に使い方を書く** — `cargo install --path .`、`potto run`・`build`・`check`、justfile の例、WSL でクリップボードに送る例、この版でできないこと（リストなどは計画2以降）。justfile の例:
 
