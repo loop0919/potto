@@ -395,12 +395,18 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// 文の並びの最後まで到達できるか。到達できないのは、最後の文が return、`exit()`・
-    /// `sys.exit()`、すべての枝が到達できない else つきの if、その while を抜ける break の
-    /// ない `while True` のとき。
+    /// 文の並びの最後まで到達できるか。どれか1つの文でも次へ進めなければ、到達できない
+    /// （return の後に続く文は、到達しないコード）。
     fn falls_through(&self, ss: &[Stmt]) -> bool {
-        let Some(last) = ss.last() else { return true };
-        match &last.kind {
+        ss.iter().all(|s| self.completes(s))
+    }
+
+    /// 文が終わって次の文へ進めるか。進めないのは、return、`exit()`・`sys.exit()`、すべての枝が
+    /// 最後まで到達できない else つきの if、その while を抜ける break のない `while True`
+    /// （`while 1` のように、0 でない整数のリテラルも）。`assert False` と利用者の関数の呼び出しは
+    /// 進めるとみなす（build では assert を検査しないので、assert の後へ進むことがある）。
+    fn completes(&self, s: &Stmt) -> bool {
+        match &s.kind {
             StmtKind::Return(_) => false,
             StmtKind::Expr(e) => !self.is_exit_call(e),
             StmtKind::If {
@@ -412,9 +418,7 @@ impl<'a> Infer<'a> {
                     .any(|(_, body)| self.falls_through(&body.stmts))
                     || self.falls_through(&b.stmts)
             }
-            StmtKind::While { cond, body } => {
-                !matches!(cond.kind, ExprKind::Bool(true)) || breaks(&body.stmts)
-            }
+            StmtKind::While { cond, body } => !cond.is_always_true() || breaks(&body.stmts),
             _ => true,
         }
     }
@@ -1077,6 +1081,45 @@ mod tests {
         assert_eq!(
             errs("def f(x):\n  while x > 0:\n    return 1\nf(1)\n"),
             vec!["型が合いません：int と None"]
+        );
+        // 0 でない整数のリテラルの while も、while True と同じ。
+        assert_eq!(
+            funcs("def f():\n  while 1:\n    return 5\nprint(f())\n"),
+            "f() -> int"
+        );
+        assert_eq!(
+            funcs("def f():\n  while -1:\n    return 5\nprint(f())\n"),
+            "f() -> int"
+        );
+        let none = vec!["型が合いません：int と None"];
+        assert_eq!(errs("def f():\n  while 0:\n    return 5\nf()\n"), none);
+        assert_eq!(
+            errs("def f():\n  while 1:\n    if 1 > 0:\n      return 1\n    break\nf()\n"),
+            none
+        );
+        // 最後の文でなくても、次へ進めない文があれば最後まで到達しない（後は到達しないコード）。
+        assert_eq!(
+            funcs("def f(n):\n  return n\n  print(\"dead\")\nprint(f(1))\n"),
+            "f(int) -> int"
+        );
+        assert_eq!(
+            funcs(
+                "def f(n):\n  if n > 0:\n    return 1\n    n = 2\n  else:\n    exit()\n  print(n)\nprint(f(1))\n"
+            ),
+            "f(int) -> int"
+        );
+        assert_eq!(
+            funcs("def f(n):\n  while True:\n    return n\n  n += 1\nprint(f(1))\n"),
+            "f(int) -> int"
+        );
+        // assert False と利用者の関数は、次へ進めるとみなす（build では assert を検査しない）。
+        assert_eq!(
+            errs("def f(x):\n  if x > 0:\n    return 1\n  assert False\nf(1)\n"),
+            none
+        );
+        assert_eq!(
+            errs("def die():\n  exit()\ndef f(x):\n  if x > 0:\n    return 1\n  die()\nf(1)\n"),
+            none
         );
     }
 

@@ -1,0 +1,50 @@
+# expect: python
+def first_even(n):
+    i = 0
+    while 1:
+        if i % 2 == 0 and i >= n:
+            return i
+        i += 1
+
+
+def count_up(n):
+    while -2:
+        n += 1
+        for i in range(3):
+            if i == 1:
+                break
+        if n % 7 == 0:
+            return n
+
+
+def early(n):
+    return n * 2
+    print("dead")
+
+
+def branches(x):
+    if x > 0:
+        return 1
+        x = 5
+    else:
+        return -1
+    print("dead")
+
+
+def loop_then_dead(n):
+    while True:
+        if n > 10:
+            return n
+        n += 3
+    print("dead")
+
+
+def stop(x):
+    if x > 0:
+        return x
+    exit()
+    print("dead")
+
+
+print(first_even(3), count_up(1), early(4), branches(2), branches(-2))
+print(loop_then_dead(1), stop(5))

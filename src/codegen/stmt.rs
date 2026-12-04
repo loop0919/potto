@@ -92,7 +92,13 @@ impl Gen<'_> {
             StmtKind::AugAssign { target, value, .. } => self.aug_assign(s.id, target, value),
             StmtKind::If { branches, orelse } => self.if_stmt(s.id, branches, orelse.as_ref()),
             StmtKind::While { cond, body } => {
-                let mut c = self.cond(cond);
+                // `while 1` は `while (true)` にする。g++ が本体の後へ進まないとわかるように
+                // （型検査はそう決めているので、-Wreturn-type の警告にしない）。
+                let mut c = if cond.is_always_true() {
+                    "true".to_string()
+                } else {
+                    self.cond(cond)
+                };
                 if self.mode == Mode::Run {
                     c = format!("(POTTO_LINE({}), {c})", self.line_of(cond.span));
                 }

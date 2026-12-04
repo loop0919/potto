@@ -143,6 +143,18 @@ pub struct Expr {
     pub kind: ExprKind,
 }
 
+impl Expr {
+    /// いつも真になる while の条件か：`True` と、0 でない整数のリテラル（負も可）。
+    pub fn is_always_true(&self) -> bool {
+        match &self.kind {
+            ExprKind::Bool(b) => *b,
+            ExprKind::Int(v) => *v != 0,
+            ExprKind::Unary(UnaryOp::Neg, x) => matches!(x.kind, ExprKind::Int(v) if v != 0),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExprKind {
     Int(u128),
