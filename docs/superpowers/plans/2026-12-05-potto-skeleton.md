@@ -75,6 +75,7 @@
 | `tuple_index(i, n)` | `添字 {i} は長さ {n} のタプルの範囲外です` |
 | `bad_input_type(name)` | `input: に書ける型ではありません：{name}` |
 | `return_outside()` | `関数の外では return は使えません` |
+| `inclusive_misplaced()` | `= を付けられるのは range の始まりと終わりだけです` |
 
 `unsupported(what)` の `what` には次の語を使う：`リスト`、`辞書`、`集合`、`内包表記`、`無名関数`、`スライス`、`f 文字列`、`* による展開`、`デコレータ`、`入れ子の def`、`nonlocal`、`関数を値として使うこと`、`is`、`del`、`この型注釈`、`この for`、`この添字`、`このメソッド`。`not_allowed(what)` には `class`、`try`、`with`、`yield`、`raise`、`async`、`await`、`while の else`、`for の else` を使う。
 
@@ -391,7 +392,7 @@ pub enum ExprKind {
     Error,
 }
 pub struct Comprehension { pub target: Expr, pub iter: Expr, pub ifs: Vec<Expr> }
-pub enum Arg { Positional(Expr), Keyword(Ident, Expr), Star(Expr) }
+pub enum Arg { Positional(Expr), Keyword(Ident, Expr), Star(Expr), Inclusive(Expr) } // Inclusive は =式（終わりを含む range）
 pub enum FStringPart { Lit(String), Expr { expr: Expr, spec: Option<String> } }
 pub enum UnaryOp { Neg, Pos, Not, Invert }
 pub enum BinOp { Add, Sub, Mul, Div, FloorDiv, Mod, Pow, LShift, RShift, BitAnd, BitOr, BitXor }
@@ -402,12 +403,13 @@ pub fn dump_expr(e: &Expr) -> String;
 
 - Produces（`src/syntax/parser/mod.rs`）: `pub fn parse(src: &SourceFile) -> (Module, Vec<Diagnostic>)`。字句解析の診断も含めて返す。この Task では、文は「式だけの文」だけを読む（Task 5 で残りを足す）。`NodeId` は1つの `parse` の中で 0 から振る。
 
-式の表記（`dump_expr`）：整数 `1`、小数 `{:?}`、文字列 `{:?}`、名前 `x`、`True`・`False`・`None`、`(+ a b)`（演算子は `+ - * / // % ** << >> & | ^`）、単項 `(neg x)`・`(pos x)`・`(not x)`・`(inv x)`、`(and a b)`・`(or a b)`、比較 `(cmp a < b <= c)`（`in`・`not-in`・`is`・`is-not`）、`(if c a elif d b else e)`、`(lambda (x y) body)`、`(call f a (kw k v) (star s))`、`(. a b)`、`(index a i)`、`(slice lo hi step)`（ないものは `_`）、`(tuple a b)`、`(list a b)`、`(set a)`、`(dict (k v) ...)`、`(listcomp elt (for x it (if c)))`（`setcomp`・`dictcomp`・`genexp` も同じ形。dictcomp の要素は `(k v)`）、`(starred x)`、`(fstr "lit" x (fmt y ".2f"))`、`<error>`。
+式の表記（`dump_expr`）：整数 `1`、小数 `{:?}`、文字列 `{:?}`、名前 `x`、`True`・`False`・`None`、`(+ a b)`（演算子は `+ - * / // % ** << >> & | ^`）、単項 `(neg x)`・`(pos x)`・`(not x)`・`(inv x)`、`(and a b)`・`(or a b)`、比較 `(cmp a < b <= c)`（`in`・`not-in`・`is`・`is-not`）、`(if c a elif d b else e)`、`(lambda (x y) body)`、`(call f a (kw k v) (star s) (incl n))`、`(. a b)`、`(index a i)`、`(slice lo hi step)`（ないものは `_`）、`(tuple a b)`、`(list a b)`、`(set a)`、`(dict (k v) ...)`、`(listcomp elt (for x it (if c)))`（`setcomp`・`dictcomp`・`genexp` も同じ形。dictcomp の要素は `(k v)`）、`(starred x)`、`(fstr "lit" x (fmt y ".2f"))`、`<error>`。
 
 優先順位（低い順）：無名関数、if 式、`or`、`and`、`not`、比較、`|`、`^`、`&`、シフト、`+ -`、`* / // %`、単項 `+ - ~`、`**`（右結合。左の単項より強い）、後置（呼び出し・添字・属性）、原子。
 
 決めていること：
 - 無名関数は、式の先頭が `名前 =>`、または対応する `)` の直後が `=>` になる `(` のとき。
+- 呼び出しの引数の先頭が `=` なら、`= 式` を `Arg::Inclusive` として読む（設計書の「8. 終わりを含む range」）。どの関数でも構文としては読み、置き場所のエラーは型検査で出す。
 - if 式は、式の位置に `if` が来たときである。文の先頭の `if` は if 文（Task 5）。
 - 内包表記の `for` の対象と反復対象は、if 式を含まない形（`or` の段）で読む。そうしないと `if` の絞り込みが if 式と混ざる。
 - `lambda x: e` は `Lambda` として読み、`lambda_habit` を出す。`a if c else b` は `IfExpr` として読み、`ternary_habit` を出す。後の段が止まらないようにするためである。
@@ -425,6 +427,7 @@ assert_eq!(ex("not a == b").0, "(not (cmp a == b))");
 assert_eq!(ex("a and b or c").0, "(or (and a b) c)");
 assert_eq!(ex("x in s and y not in t").0, "(and (cmp x in s) (cmp y not-in t))");
 assert_eq!(ex("f(1, k=2, *a)").0, "(call f 1 (kw k 2) (star a))");
+assert_eq!(ex("range(=n, =1, -1)").0, "(call range (incl n) (incl 1) (neg 1))");
 assert_eq!(ex("a.b(c)[d]").0, "(index (call (. a b) c) d)");
 assert_eq!(ex("a[::-1]").0, "(index a (slice _ _ (neg 1)))");
 assert_eq!(ex("(1,)").0, "(tuple 1)");
@@ -721,7 +724,7 @@ pub fn check(module: &Module) -> (Option<Checked>, Vec<Diagnostic>); // エラ�
 | `len(x)` | str・tuple → int |
 | `ord(s)`・`chr(i)` | str → int、int → str |
 | `exit(c=0)`・`quit` | → None |
-| `range(...)` | `for` の反復対象としてだけ使える。ほかの場所は `unsupported("リスト")` |
+| `range(...)` | `for` の反復対象としてだけ使える。ほかの場所は `unsupported("リスト")`。始まりと終わりには `=` を付けられる（`Arg::Inclusive`）。step やほかの関数の引数に `=` があれば `inclusive_misplaced` |
 
 文の規則：
 - 変数への代入で、変数の型がすでに決まっていて値の型と単一化できなければ `type_change`。型注釈と値が合わなければ `type_mismatch`。タプルへの分解は、値がタプルで要素数が同じこと（違えば `type_mismatch`）。
@@ -753,6 +756,9 @@ assert_eq!(types("q, r = divmod(7, 2)\n"), "q: int\nr: int");
 assert_eq!(types("s = \"abc\"\nc = s[-1]\n"), "s: str\nc: str");
 assert_eq!(errs("t = (1, 2)\nprint(t[2])\n"), vec!["添字 2 は長さ 2 のタプルの範囲外です"]);
 assert_eq!(types("for ch in \"abc\":\n  print(ch)\n"), "ch: str");
+assert_eq!(types("n = 3\nfor i in range(1, =n):\n  print(i)\n"), "n: int\ni: int");
+assert_eq!(errs("print(=1)\n"), vec!["= を付けられるのは range の始まりと終わりだけです"]);
+assert_eq!(errs("for i in range(1, 9, =2):\n  pass\n"), vec!["= を付けられるのは range の始まりと終わりだけです"]);
 assert_eq!(errs("a = [1, 2]\n"), vec!["リストにはまだ対応していません"]);
 assert_eq!(types("input:\n  n, m: int\n  k: int1\n  s: str\n  x: float\n"), "n: int\nm: int\nk: int\ns: str\nx: float");
 assert_eq!(errs("x: int = \"a\"\n"), vec!["型が合いません：int と str"]);
@@ -954,7 +960,7 @@ pub fn run_capture(src: &SourceFile, stdin: &[u8]) -> anyhow::Result<RunOutput>;
 - Run のときだけ、各文の前と `while` の条件の前に `POTTO_LINE(行);` を出す。
 - `declares` の場所では `型 v_x = 値;` と宣言する。`hoisted` の変数は if 文の直前に `型 v_x{};` と宣言する。
 - 式は左から右に評価する。比較の連鎖の中央の項と、bool 以外の `and`・`or` の左辺は、一度だけ評価する（一時変数かラムダ式を使う）。
-- `for` の `range` は C++ の `for` にする。step は一度だけ評価し、0 なら fail、負なら `>` で比べる。`for` の対象が外の変数なら、その変数に代入する。
+- `for` の `range` は C++ の `for` にする。step は一度だけ評価し、0 なら fail、負なら `>` で比べる。終わりに `=` があれば、終わりの値も含める。終わりが `INT64_MAX`（負の step なら `INT64_MIN`）でも、カウンタを桁あふれさせずに止める。`for` の対象が外の変数なら、その変数に代入する。
 - int のリテラルは `INT64_C(n)`。小数のリテラルは Rust の `{:e}` で出し、無限大は `std::numeric_limits<double>::infinity()`。文字列は8進のエスケープを使った C++ の文字列リテラルから `pt::Str("...", 長さ)` で作る。
 
 テストの仕組み（`tests/programs.rs`、libtest-mimic）：
@@ -982,6 +988,7 @@ pub fn run_capture(src: &SourceFile, stdin: &[u8]) -> anyhow::Result<RunOutput>;
 | `input_lines` (python) | `int(input())` と `input()`。`.in` は CRLF で、最後の行に改行がない |
 | `input_block` | `input:` で `n, m: int`・`k: int1`・`s: str`・`x: float` を読み、その後の行を `input()` で読む。`.out` |
 | `if_expr` | if 式（`elif` を含む）。`.out` |
+| `range_inclusive` | `range(1, =5)`・`range(5, =1, -1)`・`range(0, =10, 3)`・`range(=3, =1, -1)`・`range(1, =0)`（何も出ない）・`range(5, =5)`・`range(9223372036854775806, =9223372036854775807)`（2つ出て止まる）。`.out` |
 | `deep_recursion` | `sys.setrecursionlimit(10**7)` の後、深さ 1000000 の再帰で 1 から 1000000 までの和を求め、`500000500000` を出す。`.out` |
 | `print_args` (python) | `sep`・`end`、引数なしの `print()`、`None`・`True` の出力 |
 | `err_overflow` | `x = 2**62` の後 `print(x * 4)`。`.err` は `err_overflow.pto:2: 実行時エラー: 整数があふれました` |
