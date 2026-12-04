@@ -1,3 +1,4 @@
+use crate::msg;
 use crate::source::{SourceFile, Span};
 use unicode_width::UnicodeWidthStr;
 
@@ -135,8 +136,8 @@ pub fn render(d: &Diagnostic, src: &SourceFile) -> String {
     placed.sort_by_key(|p| (p.line, p.indent));
     let (hline, hcol) = src.line_col(d.primary_span().start as usize);
     let kind = match d.severity {
-        Severity::Error => "エラー",
-        Severity::Warning => "警告",
+        Severity::Error => msg::severity_error(),
+        Severity::Warning => msg::severity_warning(),
     };
     let mut out = format!("{}:{}:{}: {}: {}\n", src.name, hline, hcol, kind, d.message);
     let g = placed
@@ -173,7 +174,7 @@ pub fn render(d: &Diagnostic, src: &SourceFile) -> String {
         out.push('\n');
     }
     if let Some(h) = &d.help {
-        out.push_str(&format!("{pad} = ヒント: {h}\n"));
+        out.push_str(&format!("{pad} = {}: {h}\n", msg::hint_word()));
     }
     out
 }

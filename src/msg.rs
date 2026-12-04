@@ -1,5 +1,16 @@
 //! 利用者に見せるコンパイル時の文言。文言はすべてここに置く。
 
+// 診断の表示（diag.rs）の決まった語。
+pub fn severity_error() -> String {
+    "エラー".to_string()
+}
+pub fn severity_warning() -> String {
+    "警告".to_string()
+}
+pub fn hint_word() -> String {
+    "ヒント".to_string()
+}
+
 pub fn undefined(name: &str) -> String {
     format!("{name} は定義されていません")
 }
