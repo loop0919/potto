@@ -62,11 +62,14 @@ impl TypeStore {
     }
 
     pub fn unify(&mut self, a: &Type, b: &Type, at: Span) -> Result<(), UnifyError> {
-        let saved = (self.bindings.clone(), self.origins.clone());
-        let result = self.unify_inner(a, b, at);
+        let mut trail = Vec::new();
+        let result = self.unify_inner(a, b, at, &mut trail);
         if result.is_err() {
-            // 途中まで束縛した分を戻す。
-            (self.bindings, self.origins) = saved;
+            // 途中まで束縛した分だけを戻す。
+            for v in trail {
+                self.bindings[v.0 as usize] = None;
+                self.origins[v.0 as usize] = None;
+            }
         }
         result.map_err(|_| UnifyError {
             left: self.zonk(a),
@@ -74,7 +77,13 @@ impl TypeStore {
         })
     }
 
-    fn unify_inner(&mut self, a: &Type, b: &Type, at: Span) -> Result<(), ()> {
+    fn unify_inner(
+        &mut self,
+        a: &Type,
+        b: &Type,
+        at: Span,
+        trail: &mut Vec<TyVar>,
+    ) -> Result<(), ()> {
         let a = self.resolve(a);
         let b = self.resolve(b);
         match (&a, &b) {
@@ -85,6 +94,7 @@ impl TypeStore {
                 }
                 self.bindings[x.0 as usize] = Some(other.clone());
                 self.origins[x.0 as usize] = Some(at);
+                trail.push(*x);
                 Ok(())
             }
             (Type::Int, Type::Int)
@@ -94,7 +104,7 @@ impl TypeStore {
             | (Type::None, Type::None) => Ok(()),
             (Type::Tuple(xs), Type::Tuple(ys)) if xs.len() == ys.len() => {
                 for (x, y) in xs.iter().zip(ys) {
-                    self.unify_inner(x, y, at)?;
+                    self.unify_inner(x, y, at, trail)?;
                 }
                 Ok(())
             }
@@ -123,7 +133,7 @@ impl TypeStore {
     }
 
     pub fn is_resolved(&self, t: &Type) -> bool {
-        match self.zonk(t) {
+        match self.resolve(t) {
             Type::Var(_) => false,
             Type::Tuple(items) => items.iter().all(|i| self.is_resolved(i)),
             _ => true,
