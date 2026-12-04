@@ -192,7 +192,7 @@ impl Infer<'_> {
     }
 
     /// `x += v` は `x = x + v` と同じ規則で型を決め、結果を x の型と単一化する。
-    /// OpImpl は文の id に書く。
+    /// OpImpl は文の id に書く。型が変わるときの診断は、文全体に付ける（v の型ではないので）。
     fn aug_assign(&mut self, s: &Stmt, target: &Expr, op: BinOp, value: &Expr) {
         let Some(Ref::Var(v)) = self.res.refs.get(&target.id).copied() else {
             // 添字・属性への代入（assign が診断を出す）か、名前解決がエラーを出した名前。
@@ -204,7 +204,7 @@ impl Infer<'_> {
         let rt = self.expr(value);
         let args = vec![(vt.clone(), target.span), (rt, value.span)];
         let result = self.rule(s.id, s.span, super::Rule::Binary(op), args);
-        self.store_var(v, &vt, &result, value.span);
+        self.store_var(v, &vt, &result, s.span);
     }
 
     /// `x: T` と `x: T = v`。注釈で変数の型を決め、値をその型と単一化する。
