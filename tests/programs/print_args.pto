@@ -1,0 +1,15 @@
+# expect: python
+print(1, 2, 3, sep=", ")
+print("a", "b", sep="")
+print("no newline", end="")
+print(" continued", end="!\n")
+print()
+print(None, True, False)
+print(1, "x", 2.5, None, sep="|", end="#\n")
+print(end="")
+print("multi", "sep", sep="--", flush=True)
+print((1, None), sep="")
+sep = "/"
+print("a", "b", "c", sep=sep, end=sep + "\n")
+print("日本", "語", sep="・")
+print(-0.0, 1e100, 5e-324, 2.5e-5, 1e16 + 1, 12345678901234567.0)

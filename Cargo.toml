@@ -12,3 +12,7 @@ unicode-width = "0.2"
 
 [dev-dependencies]
 libtest-mimic = "0.8"
+
+[[test]]
+name = "programs"
+harness = false

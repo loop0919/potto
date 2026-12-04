@@ -1,0 +1,10 @@
+# expect: python
+n = int(input())
+s = input()
+blank = input()
+t = input()
+print(n * 2, s, len(s), len(blank), t + "|")
+x = int(input())
+print(x - 1)
+last = input()
+print(last + "|", len(last))

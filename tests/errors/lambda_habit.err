@@ -1,0 +1,5 @@
+lambda_habit.pto:1:5: エラー: lambda は使えません
+  |
+1 | f = lambda x: x * 2
+  |     ^^^^^^
+  = ヒント: x => x * 2 のように書きます

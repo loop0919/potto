@@ -1,0 +1,5 @@
+ternary_habit.pto:2:5: エラー: a if c else b の形は使えません
+  |
+2 | y = "a" if x > 3 else "b"
+  |     ^^^^^^^^^^^^^^^^^^^^^
+  = ヒント: if c: a else: b のように書きます

@@ -1,0 +1,20 @@
+x = 5
+a = if x > 3: "big" else: "small"
+print(a)
+b = if x < 0: -1 elif x == 0: 0 else: 1
+print(b)
+print(if x % 2 == 0: "even" else: "odd")
+y = if x: x * 2 else: 0
+print(y)
+
+
+def sign(v):
+    return if v > 0: 1 elif v < 0: -1 else: 0
+
+
+print(sign(-3), sign(0), sign(8))
+z = if x > 100: 1 // 0 else: 7
+print(z)
+w = if x > 1: (if x > 4: "a" else: "b") else: "c"
+print(w)
+print(if "": 1.5 elif (): 2.5 else: 3.5)

@@ -1,0 +1,125 @@
+//! C++ の名前・型・リテラルの書き方。
+//!
+//! - モジュールの変数は `g_<名前>`、関数の中の変数と引数は `v_<名前>`、インスタンスは
+//!   `f_<名前>_<番号>`。英数字と `_` 以外の文字は `_u<16進>_` に置き換える。
+//! - 生成するコードの一時変数は `t_<番号>` で、利用者の名前（どれも `g_`・`v_`・`f_` で始まる）と
+//!   重ならない。
+
+use crate::sema::resolve::{VarInfo, VarKind};
+use crate::sema::types::Type;
+
+/// 名前の中の、英数字と `_` 以外の文字を `_u<16進>_` に置き換える。
+pub(super) fn mangle(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            out.push(c);
+        } else {
+            out.push_str(&format!("_u{:x}_", c as u32));
+        }
+    }
+    out
+}
+
+pub(super) fn var_name(info: &VarInfo) -> String {
+    let prefix = match info.kind {
+        VarKind::Global => "g_",
+        VarKind::Local | VarKind::Param => "v_",
+    };
+    format!("{prefix}{}", mangle(&info.name))
+}
+
+/// インスタンスの関数名。番号は `Checked::instances` の番号。
+pub(super) fn func_name(name: &str, index: usize) -> String {
+    format!("f_{}_{index}", mangle(name))
+}
+
+pub(super) fn cpp_type(t: &Type) -> String {
+    match t {
+        Type::Int => "pt::i64".to_string(),
+        Type::Float => "double".to_string(),
+        Type::Bool => "bool".to_string(),
+        Type::Str => "pt::Str".to_string(),
+        Type::None => "pt::None".to_string(),
+        Type::Tuple(items) => {
+            let items: Vec<String> = items.iter().map(cpp_type).collect();
+            format!("std::tuple<{}>", items.join(", "))
+        }
+        // Checked の型に型変数は残らない。
+        Type::Var(_) => unreachable!("型が決まっていない式を生成しようとした"),
+    }
+}
+
+pub(super) fn int_lit(v: i64) -> String {
+    format!("INT64_C({v})")
+}
+
+/// Rust の `{:e}`（元の値に戻る最短の桁）で書く。無限大は numeric_limits で書く。
+pub(super) fn float_lit(v: f64) -> String {
+    if v.is_infinite() {
+        let sign = if v < 0.0 { "-" } else { "" };
+        return format!("{sign}std::numeric_limits<double>::infinity()");
+    }
+    format!("{v:e}")
+}
+
+/// C++ の文字列リテラル。印字できる ASCII 以外のバイトは3桁の8進のエスケープにする。
+pub(super) fn c_string(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() + 2);
+    out.push('"');
+    for &b in bytes {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\{b:03o}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// str のリテラル。長さを渡すので、途中の NUL も含められる。
+pub(super) fn str_lit(s: &str) -> String {
+    format!("pt::Str({}, {})", c_string(s.as_bytes()), s.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names() {
+        assert_eq!(mangle("abc_1"), "abc_1");
+        assert_eq!(mangle("名前"), "_u540d__u524d_");
+        assert_eq!(func_name("fib", 3), "f_fib_3");
+        assert_eq!(func_name("あ", 0), "f__u3042__0");
+    }
+
+    #[test]
+    fn types() {
+        let t = Type::Tuple(vec![Type::Int, Type::Tuple(vec![Type::Str, Type::None])]);
+        assert_eq!(
+            cpp_type(&t),
+            "std::tuple<pt::i64, std::tuple<pt::Str, pt::None>>"
+        );
+        assert_eq!(cpp_type(&Type::Tuple(vec![])), "std::tuple<>");
+        assert_eq!(cpp_type(&Type::Float), "double");
+    }
+
+    #[test]
+    fn literals() {
+        assert_eq!(int_lit(9223372036854775807), "INT64_C(9223372036854775807)");
+        assert_eq!(float_lit(0.1), "1e-1");
+        assert_eq!(float_lit(3.0), "3e0");
+        assert_eq!(float_lit(1e16), "1e16");
+        assert_eq!(float_lit(1.5e-7), "1.5e-7");
+        assert_eq!(
+            float_lit(f64::INFINITY),
+            "std::numeric_limits<double>::infinity()"
+        );
+        assert_eq!(c_string(b"a\"b\\c\n\x00?"), "\"a\\\"b\\\\c\\012\\000?\"");
+        assert_eq!(str_lit("あ"), "pt::Str(\"\\343\\201\\202\", 3)");
+        assert_eq!(str_lit(""), "pt::Str(\"\", 0)");
+    }
+}

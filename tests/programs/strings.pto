@@ -1,0 +1,25 @@
+# expect: python
+s = "hello"
+t = s + ", " + "world"
+print(t, len(t))
+print("ab" * 3, 3 * "xy", "a" * 0, "q" * -2, "" * 5, "z" * True)
+print(s[0], s[-1], s[1], s[-5], s[4], t[True])
+print(ord("a"), ord("あ"), ord("😀"), chr(65), chr(12354), chr(128512), chr(0x7f) == "\x7f")
+for c in "abc":
+    print(c, ord(c))
+print(str(42), str(-1.5), str(True), str(None), str(1e16), str("x"), str((1, "a")))
+print(int("123") + 1, int(" -42\n"), int("ff", 16), int("0x1f", 16), int("777", base=8), int("1_000"))
+print(float("1.5") * 2, float("  -2.5e3 "), float("inf"), float("-inf"), float(3), float("1e-5"))
+print(len(""), "" + "", "abc" == "ab" + "c", len("a\tb\n"))
+print("it's", 'say "hi"', "tab\tsep", "back\\slash", "nul\x00byte" == "nul" + chr(0) + "byte")
+u = "日本"
+print(u, u + "語", u * 2)
+w = ""
+for ch in "xyz":
+    w = ch + w
+print(w)
+acc = "a"
+acc += "b"
+acc += acc
+print(acc)
+print(bool(""), bool("0"), bool(0), bool(0.5), bool(()), bool((0,)))

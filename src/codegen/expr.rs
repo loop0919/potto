@@ -1,0 +1,654 @@
+//! 式の生成。どの式も、その型（`Body::expr_types`）の C++ の値になる式を返す。
+//! None の値は `pt::None{}`。print・exit などの void の呼び出しは、値として使うときだけ
+//! `(呼び出し, pt::None{})` にする。
+
+use super::Gen;
+use super::names::{cpp_type, float_lit, func_name, int_lit, str_lit};
+use crate::sema::checked::{ArithOp, BitOp, BuiltinCall, CmpImpl, OpImpl};
+use crate::sema::resolve::Ref;
+use crate::sema::types::Type;
+use crate::syntax::ast::*;
+
+/// 並べて評価する値の使い方。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Use {
+    /// 1回だけ使う。
+    Once,
+    /// 2回以上使う（副作用か失敗がありうるなら、いつも一時変数に入れる）。
+    Many,
+    /// 副作用のためだけに評価し、値は使わない。
+    Discard,
+}
+
+/// int として使う値。bool は pt::i64 にする（C++ の多重定義と警告を避ける）。
+pub(super) fn as_int(code: String, t: &Type) -> String {
+    if *t == Type::Bool {
+        format!("pt::i64({code})")
+    } else {
+        code
+    }
+}
+
+/// float として使う値。int と bool は double にする。
+fn as_float(code: String, t: &Type) -> String {
+    if *t == Type::Float {
+        code
+    } else {
+        format!("double({code})")
+    }
+}
+
+/// 文の式で包む。`pre` が空なら `code` のまま。
+pub(super) fn wrap(pre: String, code: String) -> String {
+    if pre.is_empty() {
+        code
+    } else {
+        format!("({{ {pre}{code}; }})")
+    }
+}
+
+fn cmp_symbol(op: CmpOp) -> &'static str {
+    match op {
+        CmpOp::Lt => "<",
+        CmpOp::Gt => ">",
+        CmpOp::Le => "<=",
+        CmpOp::Ge => ">=",
+        CmpOp::Eq => "==",
+        CmpOp::Ne => "!=",
+        _ => unreachable!("in・is は記号で比べない"),
+    }
+}
+
+/// int と float を正確に比べるランタイムの関数の名前の頭。
+fn cmp_name(op: CmpOp) -> &'static str {
+    match op {
+        CmpOp::Lt => "lt",
+        CmpOp::Gt => "gt",
+        CmpOp::Le => "le",
+        CmpOp::Ge => "ge",
+        CmpOp::Eq => "eq",
+        CmpOp::Ne => "ne",
+        _ => unreachable!("in・is は記号で比べない"),
+    }
+}
+
+fn arg_expr(a: &Arg) -> &Expr {
+    match a {
+        Arg::Positional(x) | Arg::Keyword(_, x) | Arg::Star(x) | Arg::Inclusive(x) => x,
+    }
+}
+
+impl<'a> Gen<'a> {
+    pub(super) fn expr(&mut self, e: &Expr) -> String {
+        match &e.kind {
+            ExprKind::Int(v) => int_lit(*v as i64),
+            ExprKind::Float(v) => float_lit(*v),
+            ExprKind::Str(s) => str_lit(s),
+            ExprKind::Bool(b) => b.to_string(),
+            ExprKind::None => "pt::None{}".to_string(),
+            ExprKind::Name(_) => self.var_code(self.var_of(e.id)),
+            ExprKind::Unary(_, x) => self.unary(e, x),
+            ExprKind::Binary(_, a, b) => {
+                let imp = self.op(e.id);
+                self.binary(imp, a, b)
+            }
+            ExprKind::And(a, b) => self.and_or(e, a, b, true),
+            ExprKind::Or(a, b) => self.and_or(e, a, b, false),
+            ExprKind::Compare(first, rest) => self.compare(e, first, rest),
+            ExprKind::IfExpr { branches, orelse } => self.if_expr(branches, orelse),
+            ExprKind::Call { args, .. } => self.call(e, args),
+            ExprKind::Subscript(base, index) => self.subscript(e, base, index),
+            ExprKind::Tuple(xs) => {
+                // 波かっこの初期化は要素を左から右に評価するが、std::tuple の構築子は参照で受けるので、
+                // モジュールの変数は後の要素の呼び出しで書き換えられてから読まれうる。seq で先に読む。
+                let items: Vec<(&Expr, Use)> = xs.iter().map(|x| (x, Use::Once)).collect();
+                let (pre, codes) = self.seq(&items);
+                let code = format!("{}{{{}}}", cpp_type(self.ty(e)), codes.join(", "));
+                wrap(pre, code)
+            }
+            _ => panic!("型検査を通らない式: {}", dump_expr(e)),
+        }
+    }
+
+    /// 条件として使う値（bool 以外は truthy）。
+    pub(super) fn cond(&mut self, e: &Expr) -> String {
+        let code = self.expr(e);
+        if *self.ty(e) == Type::Bool {
+            code
+        } else {
+            format!("pt::truthy({code})")
+        }
+    }
+
+    pub(super) fn op(&self, id: NodeId) -> &'a OpImpl {
+        match self.body.ops.get(&id) {
+            Some(op) => op,
+            None => panic!("演算子の解決がない: {id:?}"),
+        }
+    }
+
+    // ---- 評価の順番 ----
+
+    /// 副作用も失敗もなく、何度評価してもよい式。モジュールの変数は、関数の呼び出しと並ぶと
+    /// 書き換えられうるので、`allow_global` が false なら含めない。
+    pub(super) fn is_simple(&self, e: &Expr, allow_global: bool) -> bool {
+        match &e.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::None => true,
+            ExprKind::Unary(UnaryOp::Neg, x) => {
+                matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_))
+            }
+            ExprKind::Name(_) => allow_global || !self.is_global(self.var_of(e.id)),
+            ExprKind::Tuple(xs) => xs.iter().all(|x| self.is_simple(x, allow_global)),
+            _ => false,
+        }
+    }
+
+    /// 値を左から右に評価する。返すのは、一時変数を宣言する文の並び（空なら一時変数なし）と、
+    /// それぞれの値を読む式（Discard は空文字列）。副作用か失敗のありうる値のうち、最後の
+    /// Once の値だけはその場で評価し、ほかは一時変数に入れる（Discard は文として評価する）。
+    pub(super) fn seq(&mut self, items: &[(&Expr, Use)]) -> (String, Vec<String>) {
+        let has_call = items.iter().any(|(e, _)| self.calls_user(e));
+        let effect: Vec<bool> = items
+            .iter()
+            .map(|(e, _)| !self.is_simple(e, !has_call))
+            .collect();
+        let last = effect.iter().rposition(|&x| x);
+        let mut pre = String::new();
+        let mut codes = Vec::new();
+        for (i, (e, u)) in items.iter().enumerate() {
+            let code = self.expr(e);
+            if *u == Use::Discard {
+                if effect[i] {
+                    pre.push_str(&format!("(void)({code}); "));
+                }
+                codes.push(String::new());
+            } else if !effect[i] || (Some(i) == last && *u == Use::Once) {
+                codes.push(code);
+            } else {
+                let t = self.temp();
+                pre.push_str(&format!("{} {t} = {code}; ", cpp_type(self.ty(e))));
+                codes.push(t);
+            }
+        }
+        (pre, codes)
+    }
+
+    // ---- 演算子 ----
+
+    fn unary(&mut self, e: &Expr, x: &Expr) -> String {
+        let t = self.ty(x);
+        match self.op(e.id) {
+            OpImpl::Not => format!("(!{})", self.cond(x)),
+            OpImpl::IntNeg => match x.kind {
+                // 64 ビットに収まるリテラルの符号を変えても、あふれない。
+                ExprKind::Int(v) => int_lit(-(v as i64)),
+                _ => format!("pt::neg({})", as_int(self.expr(x), t)),
+            },
+            OpImpl::FloatNeg => format!("(-{})", self.expr(x)),
+            OpImpl::IntPos => as_int(self.expr(x), t),
+            OpImpl::FloatPos => self.expr(x),
+            OpImpl::IntInvert => format!("(~{})", as_int(self.expr(x), t)),
+            op => panic!("単項演算子の解決が合わない: {op:?}"),
+        }
+    }
+
+    /// 二項演算子。`x += v` の生成でも使う（a は代入先の名前）。
+    pub(super) fn binary(&mut self, imp: &OpImpl, a: &Expr, b: &Expr) -> String {
+        let (ta, tb) = (self.ty(a), self.ty(b));
+        let (pre, codes) = self.seq(&[(a, Use::Once), (b, Use::Once)]);
+        let [x, y]: [String; 2] = codes.try_into().expect("値は2つ");
+        let int = |x: String, y: String| (as_int(x, ta), as_int(y, tb));
+        let float = |x: String, y: String| (as_float(x, ta), as_float(y, tb));
+        let code = match imp {
+            OpImpl::IntArith(op) => {
+                let f = match op {
+                    ArithOp::Add => "add",
+                    ArithOp::Sub => "sub",
+                    ArithOp::Mul => "mul",
+                    ArithOp::FloorDiv => "floordiv",
+                    ArithOp::Mod => "mod",
+                    ArithOp::Div => unreachable!("int / int は FloatArith"),
+                };
+                let (x, y) = int(x, y);
+                format!("pt::{f}({x}, {y})")
+            }
+            OpImpl::FloatArith(ArithOp::Div) => {
+                // int のオペランドは int のまま渡す（int / int は正確な商を1回だけ丸める）。
+                let (x, y) = int(x, y);
+                format!("pt::truediv({x}, {y})")
+            }
+            OpImpl::FloatArith(op) => {
+                let (x, y) = float(x, y);
+                match op {
+                    ArithOp::Add => format!("({x} + {y})"),
+                    ArithOp::Sub => format!("({x} - {y})"),
+                    ArithOp::Mul => format!("({x} * {y})"),
+                    ArithOp::FloorDiv => format!("pt::ffloordiv({x}, {y})"),
+                    ArithOp::Mod => format!("pt::fmod_py({x}, {y})"),
+                    ArithOp::Div => unreachable!("上で扱った"),
+                }
+            }
+            OpImpl::IntPow => {
+                let (x, y) = int(x, y);
+                format!("pt::ipow({x}, {y})")
+            }
+            OpImpl::FloatPow => {
+                let (x, y) = float(x, y);
+                format!("pt::fpow({x}, {y})")
+            }
+            OpImpl::IntBit(op) => {
+                let (x, y) = int(x, y);
+                match op {
+                    BitOp::And => format!("({x} & {y})"),
+                    BitOp::Or => format!("({x} | {y})"),
+                    BitOp::Xor => format!("({x} ^ {y})"),
+                    BitOp::LShift => format!("pt::lshift({x}, {y})"),
+                    BitOp::RShift => format!("pt::rshift({x}, {y})"),
+                }
+            }
+            OpImpl::BoolBit(op) => {
+                let sym = match op {
+                    BitOp::And => "&",
+                    BitOp::Or => "|",
+                    BitOp::Xor => "^",
+                    BitOp::LShift | BitOp::RShift => unreachable!("bool のシフトは IntBit"),
+                };
+                format!("static_cast<bool>({x} {sym} {y})")
+            }
+            OpImpl::StrConcat => format!("({x} + {y})"),
+            OpImpl::StrRepeat { str_on_left: true } => {
+                format!("pt::str_repeat({x}, {})", as_int(y, tb))
+            }
+            OpImpl::StrRepeat { str_on_left: false } => {
+                format!("pt::str_repeat({y}, {})", as_int(x, ta))
+            }
+            OpImpl::TupleConcat => format!("std::tuple_cat({x}, {y})"),
+            op => panic!("二項演算子の解決が合わない: {op:?}"),
+        };
+        wrap(pre, code)
+    }
+
+    /// `and`・`or`。bool 同士なら && と ||。ほかは Python と同じく、左辺の値か右辺の値を返す。
+    fn and_or(&mut self, e: &Expr, a: &Expr, b: &Expr, is_and: bool) -> String {
+        let OpImpl::AndOr { bool_only } = self.op(e.id) else {
+            panic!("and・or の解決が合わない");
+        };
+        let x = self.expr(a);
+        let y = self.expr(b);
+        if *bool_only {
+            let sym = if is_and { "&&" } else { "||" };
+            return format!("({x} {sym} {y})");
+        }
+        let pick = |t: &str| {
+            if is_and {
+                format!("pt::truthy({t}) ? {y} : {t}")
+            } else {
+                format!("pt::truthy({t}) ? {t} : {y}")
+            }
+        };
+        // 右辺は左辺が決めたときだけ評価するので、左辺が単純なら2回書いてよい。
+        if self.is_simple(a, true) {
+            return format!("({})", pick(&x));
+        }
+        let t = self.temp();
+        format!("({{ {} {t} = {x}; {}; }})", cpp_type(self.ty(a)), pick(&t))
+    }
+
+    /// 比較。連鎖の中央の値は1回だけ評価し、前の段が偽なら残りを評価しない。
+    fn compare(&mut self, e: &Expr, first: &Expr, rest: &[(CmpOp, Expr)]) -> String {
+        let OpImpl::Compare(impls) = self.op(e.id) else {
+            panic!("比較の解決が合わない");
+        };
+        let mut items = vec![first];
+        items.extend(rest.iter().map(|(_, x)| x));
+        let ops: Vec<CmpOp> = rest.iter().map(|(op, _)| *op).collect();
+        if ops.len() == 1 {
+            let (pre, c) = self.seq(&[(first, Use::Once), (items[1], Use::Once)]);
+            let code = self.stage(ops[0], impls[0], &c[0], first, &c[1], items[1]);
+            return wrap(pre, code);
+        }
+        let has_call = items.iter().any(|x| self.calls_user(x));
+        let simple: Vec<bool> = items.iter().map(|x| self.is_simple(x, !has_call)).collect();
+        let mut pre = String::new();
+        let mut x0 = self.expr(first);
+        if !simple[0] && !simple[1] {
+            let t = self.temp();
+            pre = format!("{} {t} = {x0}; ", cpp_type(self.ty(first)));
+            x0 = t;
+        }
+        let code = self.chain(1, x0, &items, &ops, impls, &simple);
+        wrap(pre, code)
+    }
+
+    /// 連鎖の k 番目の値から先。`prev` は k - 1 番目の値を読む式（評価済みか単純）。
+    fn chain(
+        &mut self,
+        k: usize,
+        prev: String,
+        items: &[&Expr],
+        ops: &[CmpOp],
+        impls: &[CmpImpl],
+        simple: &[bool],
+    ) -> String {
+        let cur = self.expr(items[k]);
+        let (op, imp, left) = (ops[k - 1], impls[k - 1], items[k - 1]);
+        if k == ops.len() {
+            return self.stage(op, imp, &prev, left, &cur, items[k]);
+        }
+        if simple[k] {
+            let st = self.stage(op, imp, &prev, left, &cur, items[k]);
+            let more = self.chain(k + 1, cur, items, ops, impls, simple);
+            return format!("({st} && {more})");
+        }
+        let t = self.temp();
+        let st = self.stage(op, imp, &prev, left, &t, items[k]);
+        let decl = format!("{} {t} = {cur};", cpp_type(self.ty(items[k])));
+        let more = self.chain(k + 1, t, items, ops, impls, simple);
+        format!("({{ {decl} {st} && {more}; }})")
+    }
+
+    /// 比較の1段。l と r は値を読む式、le と re はその式（型を見る）。
+    fn stage(&self, op: CmpOp, imp: CmpImpl, l: &str, le: &Expr, r: &str, re: &Expr) -> String {
+        let (lt, rt) = (self.ty(le), self.ty(re));
+        match imp {
+            CmpImpl::Int => format!(
+                "({} {} {})",
+                as_int(l.to_string(), lt),
+                cmp_symbol(op),
+                as_int(r.to_string(), rt)
+            ),
+            // int と float は丸めずに正確に比べる（2**53 + 1 == 2.0**53 は False）。
+            CmpImpl::Float => match (*lt == Type::Float, *rt == Type::Float) {
+                (true, true) => format!("({l} {} {r})", cmp_symbol(op)),
+                (false, _) => format!(
+                    "pt::{}_if({}, {r})",
+                    cmp_name(op),
+                    as_int(l.to_string(), lt)
+                ),
+                (true, false) => {
+                    format!(
+                        "pt::{}_fi({l}, {})",
+                        cmp_name(op),
+                        as_int(r.to_string(), rt)
+                    )
+                }
+            },
+            CmpImpl::Bool | CmpImpl::Str | CmpImpl::Tuple | CmpImpl::None => {
+                format!("({l} {} {r})", cmp_symbol(op))
+            }
+            CmpImpl::StrIn { negate } => {
+                let sym = if negate { "==" } else { "!=" };
+                format!("({r}.find({l}) {sym} pt::Str::npos)")
+            }
+        }
+    }
+
+    fn if_expr(&mut self, branches: &[(Expr, Expr)], orelse: &Expr) -> String {
+        let parts: Vec<(String, String)> = branches
+            .iter()
+            .map(|(c, v)| (self.cond(c), self.expr(v)))
+            .collect();
+        let mut code = self.expr(orelse);
+        for (c, v) in parts.into_iter().rev() {
+            code = format!("({c} ? {v} : {code})");
+        }
+        code
+    }
+
+    fn subscript(&mut self, e: &Expr, base: &Expr, index: &Expr) -> String {
+        match self.op(e.id) {
+            OpImpl::StrIndex => {
+                let (pre, c) = self.seq(&[(base, Use::Once), (index, Use::Once)]);
+                let code = format!(
+                    "pt::str_index({}, {})",
+                    c[0],
+                    as_int(c[1].clone(), self.ty(index))
+                );
+                wrap(pre, code)
+            }
+            // 添字はリテラルなので、評価しなくてよい。
+            OpImpl::TupleIndex(i) => format!("std::get<{i}>({})", self.expr(base)),
+            op => panic!("添字の解決が合わない: {op:?}"),
+        }
+    }
+
+    // ---- 呼び出し ----
+
+    fn call(&mut self, e: &Expr, args: &[Arg]) -> String {
+        if let Some(code) = self.void_call(e) {
+            return format!("({code}, pt::None{{}})");
+        }
+        match self.op(e.id) {
+            OpImpl::Builtin(b) => self.builtin(*b, args),
+            OpImpl::Call { instance } => self.user_call(*instance, args),
+            op => panic!("呼び出しの解決が合わない: {op:?}"),
+        }
+    }
+
+    /// 値を返さない呼び出し（print・exit・sys.exit・sys.setrecursionlimit）なら、void の C++ の式。
+    pub(super) fn void_call(&mut self, e: &Expr) -> Option<String> {
+        let ExprKind::Call { args, .. } = &e.kind else {
+            return None;
+        };
+        Some(match self.body.ops.get(&e.id)? {
+            OpImpl::Builtin(BuiltinCall::Print) => self.print(args),
+            OpImpl::Builtin(BuiltinCall::Exit) | OpImpl::SysExit => match args.first() {
+                Some(a) => {
+                    let x = arg_expr(a);
+                    format!("pt::exit({})", as_int(self.expr(x), self.ty(x)))
+                }
+                None => "pt::exit(INT64_C(0))".to_string(),
+            },
+            // 上限は決めない（深い再帰はランタイムの大きなスタックで動く）。引数は評価する。
+            OpImpl::SysSetRecursionLimit => {
+                let x = arg_expr(&args[0]);
+                format!("(void)({})", self.expr(x))
+            }
+            _ => return None,
+        })
+    }
+
+    /// `print(*args, sep=, end=, flush=)`。flush= は評価だけして使わない（ランタイムが流す）。
+    fn print(&mut self, args: &[Arg]) -> String {
+        let items: Vec<(&Expr, Use)> = args
+            .iter()
+            .map(|a| match a {
+                Arg::Keyword(k, x) if k.name == "flush" => (x, Use::Discard),
+                _ => (arg_expr(a), Use::Once),
+            })
+            .collect();
+        let (pre, codes) = self.seq(&items);
+        let mut sep = str_lit(" ");
+        let mut end = str_lit("\n");
+        let mut values = String::new();
+        for (a, code) in args.iter().zip(codes) {
+            match a {
+                Arg::Keyword(k, _) if k.name == "sep" => sep = code,
+                Arg::Keyword(k, _) if k.name == "end" => end = code,
+                Arg::Keyword(..) => {}
+                _ => {
+                    values.push_str(", ");
+                    values.push_str(&code);
+                }
+            }
+        }
+        wrap(pre, format!("pt::print({sep}, {end}{values})"))
+    }
+
+    fn builtin(&mut self, b: BuiltinCall, args: &[Arg]) -> String {
+        use BuiltinCall as C;
+        let xs: Vec<&Expr> = args.iter().map(arg_expr).collect();
+        let once: Vec<(&Expr, Use)> = xs.iter().map(|x| (*x, Use::Once)).collect();
+        match b {
+            C::Input => "pt::input_line()".to_string(),
+            C::IntFromStr => format!("pt::int_from_str({})", self.expr(xs[0])),
+            C::IntFromStrBase => {
+                let (pre, c) = self.seq(&once);
+                let code = format!(
+                    "pt::int_from_str({}, {})",
+                    c[0],
+                    as_int(c[1].clone(), self.ty(xs[1]))
+                );
+                wrap(pre, code)
+            }
+            C::IntFromFloat => format!("pt::int_from_float({})", self.expr(xs[0])),
+            C::IntFromInt => as_int(self.expr(xs[0]), self.ty(xs[0])),
+            C::FloatFromStr => format!("pt::float_from_str({})", self.expr(xs[0])),
+            C::FloatFromNum => as_float(self.expr(xs[0]), self.ty(xs[0])),
+            C::StrOf => format!("pt::to_str({})", self.expr(xs[0])),
+            C::BoolOf => self.cond(xs[0]),
+            C::AbsInt => format!("pt::iabs({})", as_int(self.expr(xs[0]), self.ty(xs[0]))),
+            C::AbsFloat => format!("std::fabs({})", self.expr(xs[0])),
+            C::Min | C::Max => {
+                // 波かっこの初期化は左から右に評価する。std::min・max は最初の最小・最大を返す。
+                let f = if b == C::Min { "min" } else { "max" };
+                let t = cpp_type(self.ty(xs[0]));
+                let items: Vec<String> = xs.iter().map(|x| self.expr(x)).collect();
+                format!(
+                    "std::{f}(std::initializer_list<{t}>{{{}}})",
+                    items.join(", ")
+                )
+            }
+            C::PowInt | C::PowFloat | C::PowMod => {
+                let (pre, c) = self.seq(&once);
+                let code = match b {
+                    C::PowInt => format!(
+                        "pt::ipow({}, {})",
+                        as_int(c[0].clone(), self.ty(xs[0])),
+                        as_int(c[1].clone(), self.ty(xs[1]))
+                    ),
+                    C::PowFloat => format!(
+                        "pt::fpow({}, {})",
+                        as_float(c[0].clone(), self.ty(xs[0])),
+                        as_float(c[1].clone(), self.ty(xs[1]))
+                    ),
+                    _ => {
+                        let ints: Vec<String> = c
+                            .iter()
+                            .zip(&xs)
+                            .map(|(c, x)| as_int(c.clone(), self.ty(x)))
+                            .collect();
+                        format!("pt::pow_mod({})", ints.join(", "))
+                    }
+                };
+                wrap(pre, code)
+            }
+            C::DivmodInt | C::DivmodFloat => {
+                let (pre, c) = self.seq(&[(xs[0], Use::Many), (xs[1], Use::Many)]);
+                let code = if b == C::DivmodInt {
+                    let (x, y) = (
+                        as_int(c[0].clone(), self.ty(xs[0])),
+                        as_int(c[1].clone(), self.ty(xs[1])),
+                    );
+                    format!(
+                        "std::tuple<pt::i64, pt::i64>{{pt::floordiv({x}, {y}), pt::mod({x}, {y})}}"
+                    )
+                } else {
+                    let (x, y) = (
+                        as_float(c[0].clone(), self.ty(xs[0])),
+                        as_float(c[1].clone(), self.ty(xs[1])),
+                    );
+                    format!(
+                        "std::tuple<double, double>{{pt::ffloordiv({x}, {y}), pt::fmod_py({x}, {y})}}"
+                    )
+                };
+                wrap(pre, code)
+            }
+            C::LenStr => format!("pt::i64({}.size())", self.expr(xs[0])),
+            C::LenTuple => {
+                let Type::Tuple(items) = self.ty(xs[0]) else {
+                    panic!("len のタプルの型が合わない");
+                };
+                let n = int_lit(items.len() as i64);
+                if self.is_simple(xs[0], true) {
+                    n
+                } else {
+                    format!("((void)({}), {n})", self.expr(xs[0]))
+                }
+            }
+            C::Ord => format!("pt::ord({})", self.expr(xs[0])),
+            C::Chr => format!("pt::chr({})", as_int(self.expr(xs[0]), self.ty(xs[0]))),
+            C::Print | C::Exit => unreachable!("void_call で扱った"),
+        }
+    }
+
+    /// def した関数の呼び出し。引数を書いた順に評価し、位置引数・名前つき引数・既定値の順に埋める。
+    fn user_call(&mut self, instance: usize, args: &[Arg]) -> String {
+        let checked = self.checked;
+        let inst = &checked.instances[instance];
+        let f = self.defs[&inst.def];
+        let items: Vec<(&Expr, Use)> = args.iter().map(|a| (arg_expr(a), Use::Once)).collect();
+        let (pre, codes) = self.seq(&items);
+        let mut slots: Vec<Option<String>> = vec![None; f.params.len()];
+        let mut next = 0;
+        for (a, code) in args.iter().zip(codes) {
+            let i = match a {
+                Arg::Keyword(k, _) => f
+                    .params
+                    .iter()
+                    .position(|p| p.name.name == k.name)
+                    .expect("名前つき引数の名前は型検査で確かめた"),
+                _ => {
+                    next += 1;
+                    next - 1
+                }
+            };
+            slots[i] = Some(code);
+        }
+        let values: Vec<String> = slots
+            .into_iter()
+            .zip(&f.params)
+            .zip(&inst.params)
+            .map(|((slot, p), t)| {
+                slot.unwrap_or_else(|| {
+                    let d = p
+                        .default
+                        .as_ref()
+                        .expect("既定値のない引数は型検査で確かめた");
+                    const_value(d, t)
+                })
+            })
+            .collect();
+        let name = func_name(&f.name.name, instance);
+        wrap(pre, format!("{name}({})", values.join(", ")))
+    }
+}
+
+/// 既定値（定数）の式。型は t（Instance::params の型）。
+fn const_value(e: &Expr, t: &Type) -> String {
+    match (&e.kind, t) {
+        (ExprKind::Int(v), _) => int_lit(*v as i64),
+        (ExprKind::Float(v), _) => float_lit(*v),
+        (ExprKind::Str(s), _) => str_lit(s),
+        (ExprKind::Bool(b), _) => b.to_string(),
+        (ExprKind::None, _) => "pt::None{}".to_string(),
+        (ExprKind::Unary(UnaryOp::Neg, x), _) => match x.kind {
+            ExprKind::Int(v) => int_lit(-(v as i64)),
+            ExprKind::Float(v) => format!("(-{})", float_lit(v)),
+            _ => panic!("既定値が定数でない"),
+        },
+        (ExprKind::Tuple(xs), Type::Tuple(ts)) => {
+            let items: Vec<String> = xs.iter().zip(ts).map(|(x, t)| const_value(x, t)).collect();
+            format!("{}{{{}}}", cpp_type(t), items.join(", "))
+        }
+        _ => panic!("既定値が定数でない: {}", dump_expr(e)),
+    }
+}
+
+/// 名前が組み込みの range を指す呼び出しなら、その引数。
+pub(super) fn range_args<'e>(
+    refs: &std::collections::HashMap<NodeId, Ref>,
+    e: &'e Expr,
+) -> Option<&'e [Arg]> {
+    if let ExprKind::Call { func, args } = &e.kind
+        && let ExprKind::Name(_) = func.kind
+        && refs.get(&func.id) == Some(&Ref::Builtin(crate::sema::builtins::Builtin::Range))
+    {
+        return Some(args);
+    }
+    None
+}

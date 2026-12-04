@@ -19,6 +19,8 @@ using u64 = std::uint64_t;
 using f64 = double;
 using Str = std::string;
 struct None {};
+// None == None は True（None を含むタプルの == にも使う）。!= は C++ が == から作る。
+constexpr bool operator==(None, None) noexcept { return true; }
 
 inline constexpr bool checked = POTTO_CHECKED != 0;
 inline int cur_line = 0;
@@ -97,6 +99,13 @@ namespace detail {
 [[noreturn, gnu::cold, gnu::noinline]] inline void overflow() { fail(msg::overflow); }
 [[noreturn, gnu::cold, gnu::noinline]] inline void zero_div() { fail(msg::zero_div); }
 }  // namespace detail
+
+// 関数から戻るときに、呼び出し元の行に戻す（potto run が関数の本体の先頭に置く）。
+// 戻った後の式で止まったときに、呼び出し元の行を示すためである。
+struct LineGuard {
+  int saved = cur_line;
+  ~LineGuard() { cur_line = saved; }
+};
 
 }  // namespace pt
 

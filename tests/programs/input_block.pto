@@ -1,0 +1,23 @@
+input:
+    n, m: int
+    k: int1
+    s: str
+    x: float
+print(n + m, k, s, x)
+line = input()
+print(line + "|")
+spaces = input()
+print(spaces + "|")
+input:
+    q: int
+for _ in range(q):
+    input:
+        a, b: int
+        name: str
+    print(name, a * b)
+k = k + 100
+input:
+    k: int1
+print(k)
+rest = input()
+print(rest + "|")

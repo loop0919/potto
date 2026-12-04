@@ -1,0 +1,74 @@
+# expect: python
+# モジュールの変数を書き換える関数と並べたときの評価の順番
+counter = 1
+s = "ab"
+
+
+def bump():
+    global counter, s
+    counter += 10
+    s = s + "z"
+    return counter
+
+
+counter += bump()
+print(counter)
+counter = counter * bump() + counter
+print(counter)
+s += str(bump())
+print(s)
+t = s[bump() % 2]
+print(t, s)
+x = (counter, bump(), counter)
+print(x)
+y = max(counter, bump(), counter)
+print(y)
+a, b = counter, bump()
+print(a, b)
+print(counter < bump() < counter + 100)
+print(counter == bump())
+print(s + str(bump()) + s)
+
+down = 100
+
+
+def drop():
+    global down
+    down -= 1
+    return 99
+
+
+print(0 < down < drop(), down)
+down = 100
+print(down > drop(), down)
+down = 100
+print(down == 100 == drop() + 1, down)
+down = 100
+print(down and drop(), down)
+down = 0
+print(down or drop(), down)
+down = 100
+print(down - drop(), down)
+down = 100
+print(drop() - down, down)
+down = 100
+print(down // drop(), down % drop(), down ** 1 - drop())
+down = 100
+print(float(down) / drop(), down)
+down = 100
+print(divmod(down, drop()))
+down = 100
+print(pow(down, 1, drop()))
+down = 100
+print(abs(down) - drop())
+down = 100
+print(min(down, drop()), max(drop(), down))
+down = 100
+print(str(down) + str(drop()))
+down = 100
+print(str(down) * (drop() - 97))
+down = 100
+print(down == drop() + 1)
+down = 100
+print(down < drop() + 1 < down)
+down = 100

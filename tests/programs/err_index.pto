@@ -1,0 +1,4 @@
+s = "abc"
+i = 5
+print(s[-3], end="")
+print(s[i])

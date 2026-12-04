@@ -1,0 +1,137 @@
+# expect: python
+import sys
+
+sys.setrecursionlimit(10000)
+
+
+def fact(n):
+    if n <= 1:
+        return 1
+    return n * fact(n - 1)
+
+
+def fib(n):
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+
+print(fact(20), fib(20), fact(0))
+
+
+def greet(name, greeting="Hello", punct="!"):
+    return greeting + ", " + name + punct
+
+
+print(greet("A"), greet("B", "Hi"), greet("C", punct="?"), greet(punct=".", name="D"))
+
+
+def twice(x):
+    return x * 2
+
+
+print(twice(1), twice(1.5), twice("ab"), twice(True))
+
+counter = 0
+
+
+def bump(k=1):
+    global counter
+    counter += k
+    return counter
+
+
+bump()
+bump(5)
+print(counter, bump())
+
+
+def is_even(n):
+    if n == 0:
+        return True
+    return is_odd(n - 1)
+
+
+def is_odd(n):
+    if n == 0:
+        return False
+    return is_even(n - 1)
+
+
+print(is_even(10), is_odd(7), is_even(3))
+
+
+def use_later():
+    return later * 3
+
+
+later = 14
+print(use_later())
+
+
+def noop():
+    pass
+
+
+print(noop())
+
+
+def order(tag):
+    print("call", tag)
+    return tag
+
+
+print(order(1) + order(2) * order(3))
+print(order("x") + order("y"), -order(4), order(10) // order(3), order(2) ** order(3))
+
+
+def swap(p):
+    return p[1], p[0]
+
+
+print(swap((1, "x")), swap(swap((2.5, None))))
+
+
+def area(w: int, h: int = 3) -> int:
+    return w * h
+
+
+print(area(2), area(2, 5), area(h=4, w=1))
+
+
+def defaults(a=-1, b=-2.5, c=(1, "t"), d=None, e=True):
+    return a, b, c, d, e
+
+
+print(defaults(), defaults(0, e=False))
+
+
+def first_neg(n):
+    for i in range(n):
+        if i * i > 10:
+            return -i
+    return 0
+
+
+print(first_neg(10), first_neg(2))
+
+
+def shout():
+    print("loud")
+
+
+shout()
+x = shout()
+print(x)
+
+total = 0
+
+
+def add_all(n):
+    global total
+    for i in range(n):
+        total += i
+
+
+add_all(5)
+print(total)

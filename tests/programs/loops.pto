@@ -1,0 +1,87 @@
+# expect: python
+for i in range(10, 0, -3):
+    print(i, end=" ")
+print()
+for i in range(5, 0, -1):
+    print(i, end=" ")
+print()
+for i in range(-3, 3):
+    print(i, end=" ")
+print()
+step = 2
+for i in range(1, 8, step):
+    print(i, end=" ")
+print()
+for i in range(3, 3):
+    print("never")
+for i in range(9223372036854775800, 9223372036854775807, 3):
+    print(i)
+for i in range(-9223372036854775807 + 2, -9223372036854775807 - 1, -2):
+    print(i)
+
+total = 0
+i = 0
+while i < 10:
+    i += 1
+    if i % 3 == 0:
+        continue
+    if i > 8:
+        break
+    total += i
+print(total, i)
+
+for a in range(3):
+    for b in range(a, 3):
+        print(a, b, end=" ")
+    print()
+
+j = 100
+for j in range(3):
+    pass
+print(j)
+k = 5
+for k in range(0):
+    pass
+print(k)
+
+n = 3
+for t in range(n):
+    n += 10
+print(n)
+
+for m in range(3):
+    m = m * 100
+    print(m)
+
+for _ in range(2):
+    print("x")
+
+c = 0
+while True:
+    c += 1
+    if c == 5:
+        break
+print(c)
+
+found = -1
+for v in range(2, 50):
+    if v * v > 300:
+        found = v
+        break
+print(found)
+
+w = 10
+while w > 0:
+    w -= 3
+    if w == 4:
+        continue
+    print(w, end=" ")
+print()
+
+for i in range(4):
+    if i == 1:
+        continue
+    for q in range(10):
+        if q == 2:
+            break
+        print(i, q)

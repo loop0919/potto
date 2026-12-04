@@ -1,0 +1,4 @@
+undefined.pto:2:7: エラー: y は定義されていません
+  |
+2 | print(y)
+  |       ^

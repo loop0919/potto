@@ -1,0 +1,66 @@
+# expect: python
+x = 7
+if x > 5:
+    ans = "big"
+elif x > 2:
+    ans = "mid"
+else:
+    ans = "small"
+print(ans)
+
+for i in range(4):
+    if i % 2 == 0:
+        kind = "even"
+        n = i * 10
+    elif i == 1:
+        kind = "one"
+        n = -1
+    else:
+        kind = "odd"
+        n = -i
+    print(i, kind, n)
+
+
+def classify(v):
+    if v < 0:
+        r = -1
+    elif v == 0:
+        r = 0
+    else:
+        r = 1
+    return r
+
+
+print(classify(-5), classify(0), classify(9))
+
+if x:
+    if x > 100:
+        y = 1
+    else:
+        y = 2
+else:
+    y = 3
+print(y)
+
+z = 0
+if x > 3:
+    z = 10
+print(z)
+if "":
+    print("empty is true")
+elif 0.0:
+    print("zero is true")
+elif (0,):
+    print("tuple is true")
+if None:
+    print("none")
+else:
+    print("none is false")
+count = 0
+if x > 1:
+    count += 1
+if x > 2:
+    count += 1
+if x > 100:
+    count += 1
+print(count)

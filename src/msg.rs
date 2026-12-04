@@ -129,6 +129,10 @@ pub fn return_outside() -> String {
 pub fn inclusive_misplaced() -> String {
     "= を付けられるのは range の始まりと終わりだけです".to_string()
 }
+/// 型検査が診断を出さずに失敗した（potto の不具合）。
+pub fn internal_no_diagnostic() -> String {
+    "potto の内部エラーです（型検査が理由を示さずに失敗しました）".to_string()
+}
 
 // `syntax(detail)` に渡す detail の文言。
 pub fn detail_no_attr_name() -> String {

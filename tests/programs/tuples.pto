@@ -1,0 +1,26 @@
+# expect: python
+a, b = 1, 2
+a, b = b, a
+print(a, b)
+q, r = divmod(17, 5)
+print(q, r, divmod(-17, 5), divmod(17, -5), divmod(7.5, 2), divmod(-7.5, 2), divmod(7, 2.0))
+t = (1, "a", 2.5, True, None)
+print(t)
+print((1,), (), ((1, 2), "x"), ("it's", 'a"b', "c\n"))
+print((1, 2) + (3,), (1, 2) == (1, 2), (1, 2) != (2, 1), () + ())
+print(len(t), t[0], t[-1], t[1], t[-3], len(()))
+(x, y), z = (1, 2), 3
+print(x, y, z)
+p = (3, 4)
+px, py = p
+print(px * py)
+m = max((1, "b"), (1, "a"), (0, "z"))
+print(m, min((2, 1), (1, 5)), min(3, 1, 2), max(2.5, 1.5), min("b", "a"), max(True, False))
+u = v = (0, 0)
+print(u, v)
+c = (1, 2)
+c = (c[1], c[0])
+print(c)
+d = (5,)
+e = d + (6, 7)
+print(d, e, e[2])

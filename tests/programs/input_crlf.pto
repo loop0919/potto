@@ -1,0 +1,8 @@
+n = int(input())
+s = input()
+print(n + 1)
+print(s + "|", len(s))
+e = input()
+print(e + "|", len(e))
+t = input()
+print(t + "|", len(t))
