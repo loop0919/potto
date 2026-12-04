@@ -396,18 +396,18 @@ fn run_uses_cache() {
     assert_eq!(pch_builds(&nocache), 1, "{nocache:?}");
 
     // POTTO_RUN_OPT で最適化の段を変えられる（ヘッダーも同じフラグで作り直す）。
-    assert_eq!(run(b"1\n", &[("POTTO_RUN_OPT", "0")]), "3\n");
-    let opt0 = log_lines(&log);
-    let added = &opt0[nocache.len()..];
+    assert_eq!(run(b"1\n", &[("POTTO_RUN_OPT", "1")]), "3\n");
+    let opt1 = log_lines(&log);
+    let added = &opt1[nocache.len()..];
     assert!(!added.is_empty());
     assert!(
         added
             .iter()
             .filter(|l| l.contains("-o"))
-            .all(|l| l.contains("-O0") && !l.contains("-O1")),
+            .all(|l| l.contains("-O1") && !l.contains("-O0")),
         "{added:?}"
     );
-    assert_eq!(pch_builds(&opt0), 2, "{opt0:?}");
+    assert_eq!(pch_builds(&opt1), 2, "{opt1:?}");
 }
 
 /// 出力を `flush` しないで入力を待っても、出力は届く（インタラクティブ問題）。

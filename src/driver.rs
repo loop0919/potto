@@ -35,8 +35,8 @@ pub const RUNTIME_FILES: &[(&str, &str)] = &[
     ("main.hpp", include_str!("../runtime/main.hpp")),
 ];
 
-/// `potto run` の既定の最適化の段（`-O1`）。
-pub const DEFAULT_RUN_OPT: u8 = 1;
+/// `potto run` の既定の最適化の段（`-O0`）。docs/measurements.md の測定で決めた。
+pub const DEFAULT_RUN_OPT: u8 = 0;
 
 /// `potto run` で生成した C++ をコンパイルするフラグ（`-I` は別に足す）。事前コンパイルする
 /// ヘッダーも、同じフラグでコンパイルする。
