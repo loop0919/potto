@@ -87,11 +87,14 @@ inline void write_all(int fd, const char* p, std::size_t n) {
 }  // namespace detail
 
 // 出力を送り出してから "{file}:{line}: 実行時エラー: {msg}" を標準エラーに出し、終了コード 1 で終わる。
+// 行がわからない（cur_line が 0。build は行を記録しない）ときは "{file}: 実行時エラー: {msg}"。
 [[noreturn, gnu::cold, gnu::noinline]] inline void fail(std::string_view m) {
   flush();
   Str s = file_name;
-  s += ':';
-  s += std::to_string(cur_line);
+  if (cur_line != 0) {
+    s += ':';
+    s += std::to_string(cur_line);
+  }
   s += ": 実行時エラー: ";
   s += m;
   s += '\n';

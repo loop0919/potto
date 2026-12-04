@@ -312,6 +312,34 @@ fn run_runtime_error() {
     );
 }
 
+/// build の C++ は行を記録しないので、実行時エラーにはファイル名だけを出す（`:0` を付けない）。
+#[test]
+fn build_runtime_error_has_no_line() {
+    let dir = TempDir::new("build-runtime-error");
+    dir.write("zero.pto", "n = int(input())\nprint(10 // n)\n");
+    let out = output(
+        &mut potto(&dir, &["build", "zero.pto", "-o", "zero.cpp"]),
+        b"",
+    );
+    assert_code(&out, 0);
+    let exe = dir.path().join("zero");
+    let gxx = Command::new(cxx())
+        .args(BUILD_FLAGS)
+        .arg(dir.path().join("zero.cpp"))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("g++ を起動できません");
+    assert!(gxx.status.success(), "{}", text(&gxx.stderr));
+    let run = output(&mut Command::new(&exe), b"0\n");
+    assert_code(&run, 1);
+    assert!(run.stdout.is_empty());
+    assert_eq!(
+        text(&run.stderr),
+        "zero.pto: 実行時エラー: 0 で割りました\n"
+    );
+}
+
 /// プログラムがシグナルで終わったら、128 + シグナルの番号で終わる。
 #[test]
 fn run_signal_exit_code() {

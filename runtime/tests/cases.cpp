@@ -32,6 +32,11 @@ static int body() {
 
   // 0 での割り算。どちらのモードでも止まる。
   if (w == "floordiv_zero") show(pt::floordiv(v(7), v(0)));
+  // 行がわからない（build は行を記録しない）ときは、ファイル名だけを出す。
+  else if (w == "zero_div_no_line") {
+    POTTO_LINE(0);
+    show(pt::floordiv(v(7), v(0)));
+  }
   else if (w == "mod_zero") show(pt::mod(v(7), v(0)));
   else if (w == "truediv_int_zero") show(pt::truediv(v(1), v(0)));
   else if (w == "truediv_zero") show(pt::truediv(vf(1.0), vf(0.0)));

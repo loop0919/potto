@@ -165,6 +165,8 @@ fn cases(checked: bool) -> &'static Path {
 enum Want {
     /// `c.pto:3: 実行時エラー: {0}` で止まる。標準出力はそれまでに出した `{1}`。
     Fail(&'static str, &'static str),
+    /// 行がわからない（`cur_line` が 0）ので、`c.pto: 実行時エラー: {0}` で止まる。
+    FailNoLine(&'static str),
     /// 終了コード 0 で終わり、標準出力が `{0}` になる。
     Out(&'static str),
     /// 終了コード `{0}` で終わり、標準出力が `{1}` になる。
@@ -172,7 +174,7 @@ enum Want {
     /// この組み合わせでは動かさない（検査を外した範囲外の添字は未定義動作）。
     Skip,
 }
-use Want::{Exit, Fail, Out, Skip};
+use Want::{Exit, Fail, FailNoLine, Out, Skip};
 
 const ZERO: &str = "0 で割りました";
 const OVERFLOW: &str = "整数があふれました";
@@ -183,6 +185,7 @@ const NO_MEMORY: &str = "メモリが足りません";
 const CASES: &[(&str, &str, Want, Want)] = &[
     // 0 での割り算は、build でも止まる。
     ("floordiv_zero", "", Fail(ZERO, ""), Fail(ZERO, "")),
+    ("zero_div_no_line", "", FailNoLine(ZERO), FailNoLine(ZERO)),
     ("mod_zero", "", Fail(ZERO, ""), Fail(ZERO, "")),
     ("truediv_int_zero", "", Fail(ZERO, ""), Fail(ZERO, "")),
     ("truediv_zero", "", Fail(ZERO, ""), Fail(ZERO, "")),
@@ -501,6 +504,7 @@ fn check_cases(checked: bool) {
         let want = if checked { run_want } else { build_want };
         let (code, stdout, stderr) = match want {
             Fail(msg, stdout) => (1, stdout, format!("c.pto:3: 実行時エラー: {msg}\n")),
+            FailNoLine(msg) => (1, "", format!("c.pto: 実行時エラー: {msg}\n")),
             Out(stdout) => (0, stdout, String::new()),
             Exit(code, stdout) => (code, stdout, String::new()),
             Skip => continue,
