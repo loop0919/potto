@@ -1,10 +1,10 @@
 //! potto コマンド。main.rs が `main` を呼ぶ。引数は clap で読むが、説明と引数の誤りの文言は
 //! すべて msg.rs のもの（clap の英語の文言は出さない）。
 //!
-//! - 終了コード：コンパイルエラーは 1（診断を標準エラーに出す）、内部エラー（g++ の失敗）は 2、
-//!   g++ が見つからないとき・ファイルを読み書きできないとき・引数の誤りは 1、`run` はプログラムの
-//!   終了コード（Unix では exec でプログラムに置き換わるので、シグナルで終わればシェルには
-//!   128 + シグナルの番号に見える）。
+//! - 終了コード：コンパイルエラーは 1（診断を標準エラーに出す）、内部エラー（g++ の失敗と、
+//!   potto のパニック）は 2、g++ が見つからないとき・ファイルを読み書きできないとき・引数の誤りは
+//!   1、`run` はプログラムの終了コード（Unix では exec でプログラムに置き換わるので、シグナルで
+//!   終わればシェルには 128 + シグナルの番号に見える）。
 //! - 警告は標準エラーに出して続ける。
 //! - 診断にはコマンドに書いたパスを出す。生成する C++ にはファイル名だけを入れる（提出用の C++ に
 //!   手元のディレクトリ名を残さないため。実行時エラーの `{file}` もファイル名だけになる）。
@@ -85,8 +85,18 @@ const STACK_SIZE: usize = 256 << 20;
 
 /// potto コマンドの入り口。`args` はプログラム名から始まる引数。終了コードを返す。
 /// 仕事はスタックの大きいスレッドでする（`run` はそのスレッドから exec する）。
+/// どこかでパニックしたら（potto の不具合）、日本語の内部エラーを出して 2 で終わる。
 pub fn main(args: Vec<OsString>) -> u8 {
-    let work = || command(&args);
+    std::panic::set_hook(Box::new(|info| {
+        // 文言は1行にまとめる（assert_eq! などは複数行になる）。
+        let message = info.payload_as_str().unwrap_or_default();
+        let message = message.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+        let at = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+        eprintln!("{}", msg::internal_panic(&message, at.as_deref()));
+    }));
+    let work = || std::panic::catch_unwind(|| command(&args)).unwrap_or(2);
     std::thread::scope(|s| {
         match std::thread::Builder::new()
             .stack_size(STACK_SIZE)

@@ -152,6 +152,13 @@ pub fn return_outside() -> String {
 pub fn inclusive_misplaced() -> String {
     "= を付けられるのは range の始まりと終わりだけです".to_string()
 }
+/// potto がパニックした（potto の不具合）。2行目に、パニックの文言と起きた場所。
+pub fn internal_panic(message: &str, location: Option<&str>) -> String {
+    match location {
+        Some(at) => format!("potto の内部エラーです。\n  {message}（{at}）"),
+        None => format!("potto の内部エラーです。\n  {message}"),
+    }
+}
 /// 型検査が診断を出さずに失敗した（potto の不具合）。
 pub fn internal_no_diagnostic() -> String {
     "potto の内部エラーです（型検査が理由を示さずに失敗しました）".to_string()
@@ -411,6 +418,10 @@ mod tests {
         assert_eq!(not_allowed("while の else"), "while の else は使えません");
         assert_eq!(not_allowed("try"), "try は使えません");
         assert_eq!(no_return_path("int"), "型が合いません：int と None");
+        assert_eq!(
+            internal_panic("式の型がない", Some("src/codegen/mod.rs:1:2")),
+            "potto の内部エラーです。\n  式の型がない（src/codegen/mod.rs:1:2）"
+        );
         assert_eq!(call_site(&[]), "ここで呼んでいます");
         assert_eq!(
             call_site(&["str".to_string(), "int".to_string()]),
