@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: CC0-1.0
+// potto のランタイムの土台：型、実行時エラー、利用者に見せる文言。
+#pragma once
+#include <bits/stdc++.h>
+#include <pthread.h>
+#include <unistd.h>
+
+// 1 なら桁あふれ・範囲外の添字・assert を検査する（potto run）。0 なら検査しない（potto build）。
+#ifndef POTTO_CHECKED
+#define POTTO_CHECKED 0
+#endif
+
+namespace pt {
+
+using i64 = std::int64_t;
+using u64 = std::uint64_t;
+using f64 = double;
+using Str = std::string;
+struct None {};
+
+inline constexpr bool checked = POTTO_CHECKED != 0;
+inline int cur_line = 0;
+inline const char* file_name = "main.pto";
+
+inline void flush();  // io.hpp で定義する
+
+// 実行時に利用者に見せる文言。ランタイムの中の文言はすべてここに置く。
+namespace msg {
+inline constexpr std::string_view overflow = "整数があふれました";
+inline constexpr std::string_view zero_div = "0 で割りました";
+inline constexpr std::string_view eof = "入力が足りません";
+inline constexpr std::string_view negative_int_pow = "int の負の指数は使えません（float にしてください）";
+inline constexpr std::string_view range_step_zero = "range の step に 0 は使えません";
+inline constexpr std::string_view negative_shift = "負の数でシフトできません";
+inline constexpr std::string_view ord_not_one_char = "ord には1文字の文字列を渡してください";
+inline constexpr std::string_view assert_failed = "assert が失敗しました";
+inline constexpr std::string_view pow_no_inverse = "pow の逆元がありません";
+inline constexpr std::string_view negative_float_pow = "負の数を小数で累乗できません";
+inline constexpr std::string_view float_overflow = "小数があふれました";
+
+inline Str index_out_of_range(i64 i, i64 n) {
+  return "添字 " + std::to_string(i) + " は長さ " + std::to_string(n) + " の範囲外です";
+}
+inline Str bad_int(std::string_view s) { return "\"" + Str(s) + "\" は整数として読めません"; }
+inline Str bad_float(std::string_view s) { return "\"" + Str(s) + "\" は小数として読めません"; }
+inline Str chr_out_of_range(i64 i) { return "chr の引数 " + std::to_string(i) + " が範囲外です"; }
+// x は Python の repr（inf、-inf、nan）。
+inline Str float_to_int(std::string_view x) { return Str(x) + " は整数にできません"; }
+inline Str assert_failed_with(std::string_view m) { return Str(assert_failed) + "：" + Str(m); }
+inline Str bad_int_base(i64 base) {
+  return "int の基数 " + std::to_string(base) + " が範囲外です（0 か 2 から 36 にしてください）";
+}
+}  // namespace msg
+
+namespace detail {
+// fd に n バイトをすべて書く。短い書き込みと EINTR は続きを書き、ほかの失敗ではあきらめる。
+inline void write_all(int fd, const char* p, std::size_t n) {
+  while (n > 0) {
+    ssize_t w = ::write(fd, p, n);
+    if (w > 0) {
+      p += w;
+      n -= static_cast<std::size_t>(w);
+    } else if (w < 0 && errno == EINTR) {
+      continue;
+    } else {
+      return;
+    }
+  }
+}
+}  // namespace detail
+
+// 出力を送り出してから "{file}:{line}: 実行時エラー: {msg}" を標準エラーに出し、終了コード 1 で終わる。
+[[noreturn, gnu::cold, gnu::noinline]] inline void fail(std::string_view m) {
+  flush();
+  Str s = file_name;
+  s += ':';
+  s += std::to_string(cur_line);
+  s += ": 実行時エラー: ";
+  s += m;
+  s += '\n';
+  detail::write_all(2, s.data(), s.size());
+  std::_Exit(1);
+}
+
+namespace detail {
+[[noreturn, gnu::cold, gnu::noinline]] inline void overflow() { fail(msg::overflow); }
+[[noreturn, gnu::cold, gnu::noinline]] inline void zero_div() { fail(msg::zero_div); }
+}  // namespace detail
+
+}  // namespace pt
+
+// 実行中の行を記録する（potto run が各文の前に出す）。
+#define POTTO_LINE(n) (::pt::cur_line = (n))

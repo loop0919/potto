@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: CC0-1.0
+// str()・repr()・bool()・print()。表示は Python と同じ文字列にする。
+#pragma once
+#include "float.hpp"
+#include "io.hpp"
+#include "str.hpp"
+
+namespace pt {
+
+// str(x)。
+inline Str to_str(i64 x) {
+  char buf[24];
+  const auto r = std::to_chars(buf, buf + sizeof buf, x);
+  return Str(buf, r.ptr);
+}
+inline Str to_str(f64 x) { return repr_float(x); }
+inline Str to_str(bool b) { return b ? "True" : "False"; }
+inline Str to_str(const Str& s) { return s; }
+inline Str to_str(const char* s) { return s; }  // 文字列リテラルが bool に変換されないように
+inline Str to_str(None) { return "None"; }
+template <class... T>
+Str to_str(const std::tuple<T...>& t);
+
+// repr(x)。str だけ引用符をつけ、ほかは str(x) と同じ。
+template <class T>
+Str repr(const T& x) {
+  if constexpr (std::is_convertible_v<const T&, std::string_view>) {
+    return repr_str(Str(x));
+  } else {
+    return pt::to_str(x);
+  }
+}
+
+// タプルの要素は repr で表示する。(1, 'a', 2.0)、要素が1つなら (1,)、空なら ()。
+template <class... T>
+Str to_str(const std::tuple<T...>& t) {
+  Str s = "(";
+  std::apply(
+      [&s](const auto&... xs) {
+        [[maybe_unused]] bool first = true;
+        ((s += first ? "" : ", ", first = false, s += pt::repr(xs)), ...);
+      },
+      t);
+  if constexpr (sizeof...(T) == 1) s += ',';
+  s += ')';
+  return s;
+}
+
+// bool(x)。
+inline bool truthy(i64 x) { return x != 0; }
+inline bool truthy(f64 x) { return x != 0.0; }  // NaN は True
+inline bool truthy(bool b) { return b; }
+inline bool truthy(const Str& s) { return !s.empty(); }
+inline bool truthy(None) { return false; }
+template <class... T>
+bool truthy(const std::tuple<T...>&) {
+  return sizeof...(T) != 0;
+}
+
+namespace detail {
+// 出力のバッファに str(x) を書く。
+inline void put(i64 x) {
+  char buf[24];
+  const auto r = std::to_chars(buf, buf + sizeof buf, x);
+  out_write(buf, static_cast<std::size_t>(r.ptr - buf));
+}
+inline void put(const Str& s) { out_write(s.data(), s.size()); }
+inline void put(const char* s) { out_write(s, std::strlen(s)); }
+inline void put(f64 x) { put(repr_float(x)); }
+inline void put(bool b) { b ? out_write("True", 4) : out_write("False", 5); }
+inline void put(None) { out_write("None", 4); }
+template <class... T>
+void put(const std::tuple<T...>& t) {
+  put(pt::to_str(t));
+}
+}  // namespace detail
+
+// print(*args, sep=sep, end=end)。各引数は str() で表示する。
+template <class... A>
+void print(const Str& sep, const Str& end, const A&... args) {
+  [[maybe_unused]] bool first = true;
+  ((first ? void() : detail::put(sep), first = false, detail::put(args)), ...);
+  detail::put(end);
+}
+
+}  // namespace pt
