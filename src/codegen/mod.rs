@@ -16,6 +16,7 @@ mod expr;
 mod names;
 mod stmt;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::sema::resolve::{Ref, VarId, VarKind};
@@ -52,6 +53,8 @@ pub(super) struct Gen<'a> {
     depth: usize,
     /// 今の関数で作った一時変数の数。
     temps: usize,
+    /// 式の id → その式の中に def した関数の呼び出しがあるか（`calls_user` が覚える）。
+    user_calls: RefCell<HashMap<NodeId, bool>>,
 }
 
 impl<'a> Gen<'a> {
@@ -73,6 +76,7 @@ impl<'a> Gen<'a> {
             out: String::new(),
             depth: 1,
             temps: 0,
+            user_calls: RefCell::new(HashMap::new()),
         }
     }
 
@@ -205,57 +209,57 @@ impl<'a> Gen<'a> {
     }
 
     /// e の中に、def した関数の呼び出しがあるか（モジュールの変数を書き換えうる）。
+    /// 式ごとに結果を覚える。seq は入れ子の式の段ごとに呼ぶので、覚えないと、長い式
+    /// （`1+1+…+1`）で式の大きさの2乗の時間がかかる。
     pub(super) fn calls_user(&self, e: &Expr) -> bool {
-        let mut found = false;
-        walk(e, &mut |x| {
-            if let ExprKind::Call { func, .. } = &x.kind
-                && matches!(self.checked.res.refs.get(&func.id), Some(Ref::Func(_)))
-            {
-                found = true;
-            }
-        });
+        if let Some(&found) = self.user_calls.borrow().get(&e.id) {
+            return found;
+        }
+        let mut found = matches!(&e.kind, ExprKind::Call { func, .. }
+            if matches!(self.checked.res.refs.get(&func.id), Some(Ref::Func(_))));
+        children(e, &mut |x| found |= self.calls_user(x));
+        self.user_calls.borrow_mut().insert(e.id, found);
         found
     }
 }
 
-/// e とその中のすべての式を訪れる。
-pub(super) fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
-    f(e);
+/// e の直下の式を訪れる。
+fn children(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     match &e.kind {
-        ExprKind::Unary(_, x) | ExprKind::Starred(x) | ExprKind::Attribute(x, _) => walk(x, f),
+        ExprKind::Unary(_, x) | ExprKind::Starred(x) | ExprKind::Attribute(x, _) => f(x),
         ExprKind::Binary(_, a, b)
         | ExprKind::And(a, b)
         | ExprKind::Or(a, b)
         | ExprKind::Subscript(a, b) => {
-            walk(a, f);
-            walk(b, f);
+            f(a);
+            f(b);
         }
         ExprKind::Compare(a, rest) => {
-            walk(a, f);
+            f(a);
             for (_, x) in rest {
-                walk(x, f);
+                f(x);
             }
         }
         ExprKind::IfExpr { branches, orelse } => {
             for (c, v) in branches {
-                walk(c, f);
-                walk(v, f);
+                f(c);
+                f(v);
             }
-            walk(orelse, f);
+            f(orelse);
         }
         ExprKind::Call { func, args } => {
-            walk(func, f);
+            f(func);
             for a in args {
                 match a {
                     Arg::Positional(x) | Arg::Keyword(_, x) | Arg::Star(x) | Arg::Inclusive(x) => {
-                        walk(x, f)
+                        f(x)
                     }
                 }
             }
         }
         ExprKind::Tuple(xs) | ExprKind::List(xs) | ExprKind::Set(xs) => {
             for x in xs {
-                walk(x, f);
+                f(x);
             }
         }
         // ほかの式（リスト・内包表記など）は型検査を通らないので、ここには来ない。
