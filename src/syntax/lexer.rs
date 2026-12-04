@@ -216,7 +216,7 @@ impl<'a> Lexer<'a> {
                 return;
             }
         }
-        let kind = match Keyword::from_str(word) {
+        let kind = match Keyword::from_name(word) {
             Some(k) => TokenKind::Kw(k),
             None => TokenKind::Name(word.to_string()),
         };

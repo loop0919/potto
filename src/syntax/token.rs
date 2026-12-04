@@ -41,7 +41,7 @@ macro_rules! keywords {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Keyword { $($v),* }
         impl Keyword {
-            pub fn from_str(s: &str) -> Option<Keyword> {
+            pub fn from_name(s: &str) -> Option<Keyword> {
                 match s { $($s => Some(Keyword::$v),)* _ => None }
             }
             pub fn as_str(self) -> &'static str {
