@@ -671,10 +671,21 @@ impl<'a> Resolver<'a> {
         }
         cx.globals = globals;
         self.cx = cx;
-        for p in &f.params {
-            self.new_var(&p.name.name, p.name.id, p.name.span, VarKind::Param);
-        }
+        self.params(f.params.iter().map(|p| &p.name));
         self.stmts(&f.body.stmts);
+    }
+
+    /// 引数の変数を作る。同じ名前が2回あれば、2つ目からは変数を作らずに診断を出す
+    /// （Python では文法エラー）。
+    fn params(&mut self, names: impl Iterator<Item = &'a Ident>) {
+        let mut seen = HashSet::new();
+        for n in names {
+            if !seen.insert(n.name.as_str()) {
+                self.error(msg::syntax(&msg::detail_duplicate_param(&n.name)), n.span);
+                continue;
+            }
+            self.new_var(&n.name, n.id, n.span, VarKind::Param);
+        }
     }
 
     // ---- 式 ----
@@ -705,9 +716,7 @@ impl<'a> Resolver<'a> {
             }
             ExprKind::Lambda { params, body } => {
                 self.push(ScopeKind::Expr);
-                for p in params {
-                    self.new_var(&p.name, p.id, p.span, VarKind::Param);
-                }
+                self.params(params.iter());
                 self.expr(body);
                 self.pop();
             }
@@ -1363,6 +1372,27 @@ mod tests {
             errs("c = 1\nif c:\n  def g():\n    pass\ng()\n"),
             vec!["入れ子の def にはまだ対応していません"]
         );
+        // 同じ名前の引数（Python では文法エラー）。2つ目からは変数を作らない。
+        assert_eq!(
+            errs("def f(a, a):\n  return a\n"),
+            vec!["書き方が正しくありません：引数 a が2回書かれています"]
+        );
+        assert_eq!(
+            show("def f(a, b, a, a):\n  return a\n"),
+            "f@1:5=func a@1:7=p0 b@1:10=p1 a@2:10=p0"
+        );
+        assert_eq!(
+            errs("def f(a, b, a, a):\n  return a\n"),
+            vec![
+                "書き方が正しくありません：引数 a が2回書かれています",
+                "書き方が正しくありません：引数 a が2回書かれています"
+            ]
+        );
+        assert_eq!(
+            errs("g = (a, a) => a\n"),
+            vec!["書き方が正しくありません：引数 a が2回書かれています"]
+        );
+        assert_eq!(show("g = (a, a) => a\n"), "g@1:1=g1* a@1:6=p0 a@1:15=p0");
         // デコレータは解決しない（型推論で報告する）。
         assert_eq!(errs("@cache\ndef f():\n  pass\n"), Vec::<String>::new());
 

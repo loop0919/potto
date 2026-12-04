@@ -261,6 +261,7 @@ impl<'a> Infer<'a> {
         let info = &self.defs[&def];
         let (f, ret_ann) = (info.f, info.ret_ann.clone());
         let saved = (self.cur, self.ret.replace(ret.clone()));
+        let saved_return = std::mem::replace(&mut self.saw_return, false);
         self.cur = slot;
         self.depth += 1;
         if let Some((t, at)) = ret_ann {
@@ -276,9 +277,23 @@ impl<'a> Infer<'a> {
         self.stmts(&f.body.stmts);
         if self.falls_through(&f.body.stmts) {
             self.fall_off_end(&f.body.stmts, params, ret);
+        } else if !self.saw_return {
+            self.never_returns(&f.body.stmts, ret);
         }
         (self.cur, self.ret) = saved;
+        self.saw_return = saved_return;
         self.depth -= 1;
+    }
+
+    /// 最後まで到達できず return もない関数（`exit()` で終わる、`while True` から出ない）は、
+    /// 値を返さない。戻り値の型が決まっていなければ None にする（Python でも None になる）。
+    /// return がないので、戻り値の型変数に値の型を入れたものはない（使ったのは型注釈と、
+    /// 本体の中の再帰の呼び出しの結果だけ）。
+    fn never_returns(&mut self, body: &[Stmt], ret: &Type) {
+        let at = body.last().map_or_else(Span::default, |s| s.span);
+        if matches!(self.store.resolve(ret), Type::Var(_)) && !self.is_poisoned(ret) {
+            let _ = self.store.unify(ret, &Type::None, at);
+        }
     }
 
     /// 本体の最後まで到達できるなら、戻り値は None でもある。
@@ -309,6 +324,7 @@ impl<'a> Infer<'a> {
         };
         // モジュール直下の return は、名前解決が return_outside を出した。
         let Some(ret) = self.ret.clone() else { return };
+        self.saw_return = true;
         if self.is_poisoned(&ret) {
             return;
         }
@@ -945,6 +961,64 @@ mod tests {
     }
 
     #[test]
+    fn functions_that_never_return() {
+        // 最後まで到達できず return もない関数は、値を返さない（呼び出しの型は None）。
+        let src = "def no():\n  print(\"No\")\n  exit()\nno()\n";
+        assert_eq!(funcs(src), "no() -> None");
+        assert_eq!(
+            funcs("import sys\ndef no():\n  print(\"No\")\n  sys.exit()\nno()\n"),
+            "no() -> None"
+        );
+        assert_eq!(
+            funcs("def no():\n  print(\"No\")\n  quit()\nno()\n"),
+            "no() -> None"
+        );
+        assert_eq!(
+            funcs(
+                "def main():\n  while True:\n    n = int(input())\n    print(n)\n    if n == 0:\n      exit()\nmain()\n"
+            ),
+            "main() -> None"
+        );
+        assert_eq!(types("def no():\n  exit()\nx = no()\n"), "x: None");
+        // 再帰（相互再帰）で呼んでも決まる。
+        assert_eq!(
+            funcs("def no(n):\n  if n > 0:\n    no(n - 1)\n  exit()\nno(3)\n"),
+            "no(int) -> None"
+        );
+        assert_eq!(
+            funcs(
+                "import sys\ndef a(n):\n  b(n)\n  exit()\ndef b(n):\n  a(n)\n  sys.exit(1)\na(1)\n"
+            ),
+            "a(int) -> None\nb(int) -> None"
+        );
+        // 戻り値の型注釈があれば、それを使う。
+        assert_eq!(funcs("def no() -> int:\n  exit()\nno()\n"), "no() -> int");
+        // return を見たかは本体ごと（呼んだ側・呼ばれた側の return を数えない）。
+        assert_eq!(
+            funcs(
+                "def no():\n  exit()\ndef f(x):\n  if x > 0:\n    return 1\n  no()\n  return 2\nprint(f(1))\n"
+            ),
+            "f(int) -> int\nno() -> None"
+        );
+        assert_eq!(
+            funcs("def g():\n  return 1\ndef no():\n  g()\n  exit()\nno()\n"),
+            "no() -> None\ng() -> int"
+        );
+        // return があれば None にしない（戻り値の型は、後で解く制約で決まることがある）。
+        assert_eq!(
+            funcs(
+                "def f(n):\n  if n > 0:\n    return g(n) * 2\n  exit()\ndef g(n):\n  return f(n - 1) // 2\nprint(f(3))\n"
+            ),
+            "f(int) -> int\ng(int) -> int"
+        );
+        // 呼ばれない関数の検査でも。
+        assert_eq!(
+            errs("def no(x):\n  print(x)\n  exit()\ndef f(y):\n  return no(y)\n"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
     fn typical_programs() {
         assert_eq!(
             funcs(
@@ -994,6 +1068,11 @@ mod tests {
                 "f はすでに関数として定義されています",
                 "+ は int と str の組み合わせに使えません"
             ]
+        );
+        // 同じ名前の引数は名前解決が報告する。呼んでも診断を重ねない。
+        assert_eq!(
+            errs("def f(a, a):\n  return a\nprint(f(1, 2))\n"),
+            vec!["書き方が正しくありません：引数 a が2回書かれています"]
         );
         // 関数の外の return の値も検査する。
         assert_eq!(

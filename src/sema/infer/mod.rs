@@ -168,6 +168,8 @@ pub(super) struct Infer<'a> {
     ret: Option<Type>,
     /// 今検査している関数の本体の入れ子の深さ。
     depth: usize,
+    /// 今検査している関数の本体で return を見たか。
+    saw_return: bool,
 }
 
 impl<'a> Infer<'a> {
@@ -185,6 +187,7 @@ impl<'a> Infer<'a> {
             insts: Vec::new(),
             ret: None,
             depth: 0,
+            saw_return: false,
         }
     }
 
