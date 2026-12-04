@@ -1,0 +1,21 @@
+# expect: python
+n = 3
+ans = 0
+for i in range(n):
+    ａｎｓ = i
+print(ans)
+ｎ = 5
+print(n)
+
+
+def ｆ(ａ, ｂ=1):
+    return a * b
+
+
+print(f(2), ｆ(a=3, ｂ=4))
+ｘ１ = 7
+print(x1, ｘ1)
+ﬁve = 5
+print(five)
+ｉｆ = 9
+print(ｉｆ + 1)

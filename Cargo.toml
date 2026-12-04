@@ -8,6 +8,7 @@ license = "CC0-1.0"
 anyhow = "1"
 clap = { version = "4", features = ["derive", "unicode"] }
 sha2 = "0.10"
+unicode-normalization = "0.1"
 unicode-width = "0.2"
 
 [dev-dependencies]

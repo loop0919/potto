@@ -111,6 +111,13 @@ pub fn unterminated_string() -> String {
 pub fn bad_char(ch: char) -> String {
     format!("使えない文字です：{ch}")
 }
+/// NFKC で正規化すると True・False・None になる名前（`Ｔｒｕｅ`）。Python でもエラーになる。
+pub fn constant_lookalike(written: &str, name: &str) -> String {
+    format!("{written} は {name} と同じ名前になるので使えません")
+}
+pub fn constant_lookalike_help(name: &str) -> String {
+    format!("半角で {name} と書いてください")
+}
 pub fn arg_count(func: &str, expected: usize, actual: usize) -> String {
     format!("{func} の引数の数が合いません（{expected} 個のところに {actual} 個）")
 }

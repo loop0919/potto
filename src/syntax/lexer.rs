@@ -1,5 +1,7 @@
 //! 字句解析。壊れた入力でも診断を出しながら、最後まで EOF で終わるトークン列を作る。
 
+use unicode_normalization::UnicodeNormalization;
+
 use crate::diag::Diagnostic;
 use crate::msg;
 use crate::source::{SourceFile, Span};
@@ -37,6 +39,12 @@ fn is_ident_start(c: char) -> bool {
 
 fn is_ident_continue(c: char) -> bool {
     c == '_' || c.is_alphanumeric()
+}
+
+/// 名前として正しいか（1文字目は is_ident_start、残りは is_ident_continue）。
+fn is_name(s: &str) -> bool {
+    let mut cs = s.chars();
+    cs.next().is_some_and(is_ident_start) && cs.all(is_ident_continue)
 }
 
 impl<'a> Lexer<'a> {
@@ -216,11 +224,48 @@ impl<'a> Lexer<'a> {
                 return;
             }
         }
+        // キーワードは書いたままの文字で見分ける（Python と同じく、全角の `ｉｆ` は名前）。
         let kind = match Keyword::from_name(word) {
             Some(k) => TokenKind::Kw(k),
-            None => TokenKind::Name(word.to_string()),
+            None => TokenKind::Name(self.normalize_name(start)),
         };
         self.push(kind, start, self.i);
+    }
+
+    /// start から今の位置までの名前を、Python と同じく NFKC で正規化する（全角の `ａｎｓ` は
+    /// `ans` と同じ名前）。正規化した名前が名前として正しくなければ、その原因の文字に
+    /// bad_char を出す。True・False・None になる名前（`Ｔｒｕｅ`）は、Python と同じくエラーにする。
+    fn normalize_name(&mut self, start: usize) -> String {
+        let word = &self.text[start..self.i];
+        if word.is_ascii() {
+            return word.to_string();
+        }
+        let name: String = word.nfkc().collect();
+        if !is_name(&name) {
+            // 1文字ずつ正規化して、名前を壊す最初の文字を探す。
+            let (at, c) = word
+                .char_indices()
+                .find(|&(k, c)| {
+                    let mut n = std::iter::once(c).nfkc();
+                    let first = n.next().is_some_and(if k == 0 {
+                        is_ident_start
+                    } else {
+                        is_ident_continue
+                    });
+                    !first || !n.all(is_ident_continue)
+                })
+                .unwrap_or_else(|| (0, word.chars().next().unwrap_or(' ')));
+            let at = start + at;
+            self.error(msg::bad_char(c), at, at + c.len_utf8());
+        } else if matches!(name.as_str(), "True" | "False" | "None") {
+            let d = Diagnostic::error(
+                msg::constant_lookalike(word, &name),
+                Span::new(start, self.i),
+            )
+            .help(msg::constant_lookalike_help(&name));
+            self.diags.push(d);
+        }
+        name
     }
 
     fn number(&mut self) {
@@ -689,6 +734,41 @@ mod tests {
         let (m, s) = errs("a $ b");
         assert_eq!(m, vec![msg::bad_char('$')]);
         assert_eq!(s, "$a ERR $b NL EOF");
+    }
+
+    #[test]
+    fn names_are_nfkc_normalized() {
+        // Python と同じく、名前は NFKC で正規化する。位置は書いたままの文字を指す。
+        let text = "ａｎｓ = ﬁ + ｘ１";
+        let f = SourceFile::new("t.potto", text);
+        let (toks, ds) = lex(&f);
+        assert!(ds.is_empty());
+        assert_eq!(toks[0].kind, TokenKind::Name("ans".to_string()));
+        assert_eq!(f.slice(toks[0].span), "ａｎｓ");
+        assert_eq!(f.slice(toks[2].span), "ﬁ");
+        assert_eq!(show(text), "$ans = $fi + $x1 NL EOF");
+        // キーワードは書いたままの文字で見分ける。全角の ｉｆ は if という名前（Python と同じ）。
+        assert_eq!(show("ｉｆ x:"), "$if $x : NL EOF");
+        assert_eq!(show("ｒ\"a\""), "$r \"a\" NL EOF");
+        // True・False・None になる名前はエラー（Python も ValueError で止まる）。
+        let (m, s) = errs("x = Ｔｒｕｅ or Ｎｏｎｅ\n");
+        assert_eq!(
+            m,
+            vec![
+                msg::constant_lookalike("Ｔｒｕｅ", "True"),
+                msg::constant_lookalike("Ｎｏｎｅ", "None")
+            ]
+        );
+        assert_eq!(s, "$x = $True or $None NL EOF");
+        // 正規化すると名前として正しくなくなる文字（U+037A は空白と結合文字になる）。
+        let (m, _) = errs("aͺ = 1\n");
+        assert_eq!(m, vec![msg::bad_char('ͺ')]);
+        let f = SourceFile::new("t.potto", "aͺ = 1\n");
+        let (_, ds) = lex(&f);
+        assert_eq!(f.slice(ds[0].primary_span()), "ͺ");
+        // 名前の始めに来ない文字は、これまでどおり。
+        let (m, _) = errs("①x = 1\n");
+        assert_eq!(m, vec![msg::bad_char('①')]);
     }
 
     #[test]
