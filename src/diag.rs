@@ -27,7 +27,11 @@ impl Diagnostic {
         Diagnostic {
             severity,
             message: message.into(),
-            labels: vec![Label { span, message: String::new(), primary: true }],
+            labels: vec![Label {
+                span,
+                message: String::new(),
+                primary: true,
+            }],
             help: None,
         }
     }
@@ -50,7 +54,11 @@ impl Diagnostic {
 
     /// 副ラベルを足す。
     pub fn label(mut self, span: Span, message: impl Into<String>) -> Diagnostic {
-        self.labels.push(Label { span, message: message.into(), primary: false });
+        self.labels.push(Label {
+            span,
+            message: message.into(),
+            primary: false,
+        });
         self
     }
 
@@ -60,7 +68,10 @@ impl Diagnostic {
     }
 
     pub fn primary_span(&self) -> Span {
-        self.labels.iter().find(|l| l.primary).map_or_else(Span::default, |l| l.span)
+        self.labels
+            .iter()
+            .find(|l| l.primary)
+            .map_or_else(Span::default, |l| l.span)
     }
 }
 
@@ -72,7 +83,11 @@ pub fn has_errors(ds: &[Diagnostic]) -> bool {
 pub fn render_all(ds: &[Diagnostic], src: &SourceFile) -> String {
     let mut sorted: Vec<&Diagnostic> = ds.iter().collect();
     sorted.sort_by_key(|d| d.primary_span().start);
-    sorted.iter().map(|d| render(d, src)).collect::<Vec<_>>().join("\n")
+    sorted
+        .iter()
+        .map(|d| render(d, src))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 struct Placed<'a> {
@@ -85,14 +100,22 @@ struct Placed<'a> {
 fn place<'a>(l: &'a Label, src: &SourceFile) -> Placed<'a> {
     let (line, col) = src.line_col(l.span.start as usize);
     let text = src.line_text(line);
-    let before: &str = &text[..text.char_indices().nth(col - 1).map_or(text.len(), |(i, _)| i)];
+    let before: &str = &text[..text
+        .char_indices()
+        .nth(col - 1)
+        .map_or(text.len(), |(i, _)| i)];
     let rest = &text[before.len()..];
     let len = (l.span.end.saturating_sub(l.span.start)) as usize;
     let mut end = len.min(rest.len());
     while !rest.is_char_boundary(end) {
         end -= 1;
     }
-    Placed { line, indent: before.width(), width: rest[..end].width().max(1), label: l }
+    Placed {
+        line,
+        indent: before.width(),
+        width: rest[..end].width().max(1),
+        label: l,
+    }
 }
 
 pub fn render(d: &Diagnostic, src: &SourceFile) -> String {
@@ -104,7 +127,13 @@ pub fn render(d: &Diagnostic, src: &SourceFile) -> String {
         Severity::Warning => "警告",
     };
     let mut out = format!("{}:{}:{}: {}: {}\n", src.name, hline, hcol, kind, d.message);
-    let g = placed.iter().map(|p| p.line).max().unwrap_or(1).to_string().len();
+    let g = placed
+        .iter()
+        .map(|p| p.line)
+        .max()
+        .unwrap_or(1)
+        .to_string()
+        .len();
     let pad = " ".repeat(g);
     out.push_str(&format!("{pad} |\n"));
     let mut last = 0;
@@ -119,7 +148,11 @@ pub fn render(d: &Diagnostic, src: &SourceFile) -> String {
             last = p.line;
         }
         let mark = if p.label.primary { '^' } else { '-' };
-        let mut row = format!("{pad} | {}{}", " ".repeat(p.indent), mark.to_string().repeat(p.width));
+        let mut row = format!(
+            "{pad} | {}{}",
+            " ".repeat(p.indent),
+            mark.to_string().repeat(p.width)
+        );
         if !p.label.message.is_empty() {
             row.push(' ');
             row.push_str(&p.label.message);
@@ -132,7 +165,6 @@ pub fn render(d: &Diagnostic, src: &SourceFile) -> String {
     }
     out
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -180,7 +212,10 @@ mod tests {
     fn wide_span_width() {
         let src = SourceFile::new("m.pto", "a = \"あい\"\n");
         let d = Diagnostic::error("x", span_of(&src, "あい"));
-        assert_eq!(render(&d, &src), "m.pto:1:6: エラー: x\n  |\n1 | a = \"あい\"\n  |      ^^^^\n");
+        assert_eq!(
+            render(&d, &src),
+            "m.pto:1:6: エラー: x\n  |\n1 | a = \"あい\"\n  |      ^^^^\n"
+        );
     }
 
     #[test]
@@ -189,16 +224,25 @@ mod tests {
         let d = Diagnostic::error("e", span_of(&src, "cd"))
             .primary_label("P")
             .label(span_of(&src, "ab"), "S");
-        assert_eq!(render(&d, &src), "m.pto:1:4: エラー: e\n  |\n1 | ab cd\n  | -- S\n  |    ^^ P\n");
+        assert_eq!(
+            render(&d, &src),
+            "m.pto:1:4: エラー: e\n  |\n1 | ab cd\n  | -- S\n  |    ^^ P\n"
+        );
         let eof = Diagnostic::error("e", Span::new(src.text.len(), src.text.len()));
-        assert_eq!(render(&eof, &src), "m.pto:2:1: エラー: e\n  |\n2 |\n  | ^\n");
+        assert_eq!(
+            render(&eof, &src),
+            "m.pto:2:1: エラー: e\n  |\n2 |\n  | ^\n"
+        );
     }
 
     #[test]
     fn multiline_span_stops_at_line_end() {
         let src = SourceFile::new("m.pto", "ab\ncd\n");
         let d = Diagnostic::error("e", Span::new(1, 5));
-        assert_eq!(render(&d, &src), "m.pto:1:2: エラー: e\n  |\n1 | ab\n  |  ^\n");
+        assert_eq!(
+            render(&d, &src),
+            "m.pto:1:2: エラー: e\n  |\n1 | ab\n  |  ^\n"
+        );
     }
 
     #[test]
@@ -211,10 +255,7 @@ mod tests {
         let a = Diagnostic::error("a", span_of(&src, "l10"));
         let b = Diagnostic::warning("b", span_of(&src, "l2"));
         let out = render_all(&[a.clone(), b.clone()], &src);
-        assert_eq!(
-            out,
-            format!("{}\n{}", render(&b, &src), render(&a, &src))
-        );
+        assert_eq!(out, format!("{}\n{}", render(&b, &src), render(&a, &src)));
         assert!(render(&a, &src).contains("\n   |\n10 | l10\n   | ^^^\n"));
         assert!(has_errors(&[a, b.clone()]));
         assert!(!has_errors(&[b]));

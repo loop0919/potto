@@ -130,15 +130,27 @@ mod tests {
     fn texts() {
         assert_eq!(undefined("x"), "x は定義されていません");
         assert_eq!(out_of_block("i", "for"), "i は for の中でしか使えません");
-        assert_eq!(local_before_assign("n", 3), "n はこの関数の変数です（3行目で代入しています）");
+        assert_eq!(
+            local_before_assign("n", 3),
+            "n はこの関数の変数です（3行目で代入しています）"
+        );
         assert_eq!(type_mismatch("int", "str"), "型が合いません：int と str");
-        assert_eq!(op_types("+", "int", Some("str")), "+ は int と str の組み合わせに使えません");
+        assert_eq!(
+            op_types("+", "int", Some("str")),
+            "+ は int と str の組み合わせに使えません"
+        );
         assert_eq!(op_types("-", "str", None), "- は str に使えません");
-        assert_eq!(arg_count("f", 2, 3), "f の引数の数が合いません（2 個のところに 3 個）");
+        assert_eq!(
+            arg_count("f", 2, 3),
+            "f の引数の数が合いません（2 個のところに 3 個）"
+        );
         assert_eq!(tuple_index(5, 2), "添字 5 は長さ 2 のタプルの範囲外です");
         assert_eq!(unsupported("リスト"), "リスト にはまだ対応していません");
         assert_eq!(no_return_path("int"), "型が合いません：int と None");
         assert_eq!(bad_char('$'), "使えない文字です：$");
-        assert_eq!(inclusive_misplaced(), "= を付けられるのは range の始まりと終わりだけです");
+        assert_eq!(
+            inclusive_misplaced(),
+            "= を付けられるのは range の始まりと終わりだけです"
+        );
     }
 }

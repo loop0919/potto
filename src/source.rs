@@ -7,12 +7,18 @@ pub struct Span {
 
 impl Span {
     pub fn new(start: usize, end: usize) -> Span {
-        Span { start: start as u32, end: end as u32 }
+        Span {
+            start: start as u32,
+            end: end as u32,
+        }
     }
 
     /// 両方を覆う範囲。
     pub fn to(self, other: Span) -> Span {
-        Span { start: self.start.min(other.start), end: self.end.max(other.end) }
+        Span {
+            start: self.start.min(other.start),
+            end: self.end.max(other.end),
+        }
     }
 }
 
@@ -29,7 +35,11 @@ impl SourceFile {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let mut line_starts = vec![0];
         line_starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
-        SourceFile { name: name.to_string(), text, line_starts }
+        SourceFile {
+            name: name.to_string(),
+            text,
+            line_starts,
+        }
     }
 
     /// 1 始まりの (行, 列)。列は文字数で数える。
@@ -43,7 +53,10 @@ impl SourceFile {
     /// 改行を含まない。
     pub fn line_text(&self, line: usize) -> &str {
         let start = self.line_starts[line - 1];
-        let end = self.line_starts.get(line).map_or(self.text.len(), |&e| e - 1);
+        let end = self
+            .line_starts
+            .get(line)
+            .map_or(self.text.len(), |&e| e - 1);
         &self.text[start..end]
     }
 

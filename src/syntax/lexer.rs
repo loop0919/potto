@@ -1,0 +1,625 @@
+//! 字句解析。壊れた入力でも診断を出しながら、最後まで EOF で終わるトークン列を作る。
+
+use crate::diag::Diagnostic;
+use crate::msg;
+use crate::source::{SourceFile, Span};
+use crate::syntax::token::*;
+
+pub fn lex(src: &SourceFile) -> (Vec<Token>, Vec<Diagnostic>) {
+    let mut lx = Lexer {
+        text: &src.text,
+        i: 0,
+        toks: Vec::new(),
+        diags: Vec::new(),
+        indents: vec![0],
+        depth: 0,
+        at_line_start: true,
+        line_has_tokens: false,
+    };
+    lx.run();
+    (lx.toks, lx.diags)
+}
+
+struct Lexer<'a> {
+    text: &'a str,
+    i: usize,
+    toks: Vec<Token>,
+    diags: Vec<Diagnostic>,
+    indents: Vec<usize>,
+    depth: usize,
+    at_line_start: bool,
+    line_has_tokens: bool,
+}
+
+fn is_ident_start(c: char) -> bool {
+    c == '_' || c.is_alphabetic()
+}
+
+fn is_ident_continue(c: char) -> bool {
+    c == '_' || c.is_alphanumeric()
+}
+
+impl<'a> Lexer<'a> {
+    fn peek(&self) -> Option<char> {
+        self.text[self.i..].chars().next()
+    }
+
+    fn peek_at(&self, off: usize) -> Option<char> {
+        self.text.get(self.i + off..)?.chars().next()
+    }
+
+    fn byte(&self, off: usize) -> Option<u8> {
+        self.text.as_bytes().get(self.i + off).copied()
+    }
+
+    fn push(&mut self, kind: TokenKind, start: usize, end: usize) {
+        self.toks.push(Token {
+            kind,
+            span: Span::new(start, end),
+        });
+        self.line_has_tokens = true;
+    }
+
+    fn error(&mut self, message: String, start: usize, end: usize) {
+        self.diags
+            .push(Diagnostic::error(message, Span::new(start, end)));
+    }
+
+    fn run(&mut self) {
+        loop {
+            if self.at_line_start && self.depth == 0 {
+                match self.line_start() {
+                    LineStart::Eof => break,
+                    LineStart::Skipped => continue,
+                    LineStart::Content => {}
+                }
+            }
+            if !self.token() {
+                break;
+            }
+        }
+        let end = self.text.len();
+        if self.line_has_tokens {
+            self.toks.push(Token {
+                kind: TokenKind::Newline,
+                span: Span::new(end, end),
+            });
+        }
+        while self.indents.len() > 1 {
+            self.indents.pop();
+            self.toks.push(Token {
+                kind: TokenKind::Dedent,
+                span: Span::new(end, end),
+            });
+        }
+        self.toks.push(Token {
+            kind: TokenKind::Eof,
+            span: Span::new(end, end),
+        });
+    }
+
+    /// 行頭のインデントを処理する。
+    fn line_start(&mut self) -> LineStart {
+        let start = self.i;
+        let mut width = 0;
+        let mut has_tab = false;
+        while let Some(b) = self.byte(0) {
+            match b {
+                b' ' => width += 1,
+                b'\t' => {
+                    has_tab = true;
+                    width += 1;
+                }
+                _ => break,
+            }
+            self.i += 1;
+        }
+        match self.byte(0) {
+            None => return LineStart::Eof,
+            Some(b'\n') => {
+                self.i += 1;
+                return LineStart::Skipped;
+            }
+            Some(b'#') => {
+                while !matches!(self.byte(0), None | Some(b'\n')) {
+                    self.i += 1;
+                }
+                return LineStart::Skipped;
+            }
+            _ => {}
+        }
+        if has_tab {
+            self.error(msg::tab_indent(), start, self.i);
+        }
+        self.at_line_start = false;
+        let span = Span::new(start, self.i);
+        let top = *self.indents.last().unwrap();
+        if width > top {
+            self.indents.push(width);
+            self.toks.push(Token {
+                kind: TokenKind::Indent,
+                span,
+            });
+        } else if width < top {
+            while *self.indents.last().unwrap() > width {
+                self.indents.pop();
+                self.toks.push(Token {
+                    kind: TokenKind::Dedent,
+                    span,
+                });
+            }
+            if *self.indents.last().unwrap() < width {
+                // どの深さとも合わない。Indent と Dedent の数が合うよう、新しい深さとして開く。
+                self.error(msg::bad_dedent(), start, self.i);
+                self.indents.push(width);
+                self.toks.push(Token {
+                    kind: TokenKind::Indent,
+                    span,
+                });
+            }
+        }
+        LineStart::Content
+    }
+
+    /// 1つ読む。入力が尽きたら false。
+    fn token(&mut self) -> bool {
+        while matches!(self.byte(0), Some(b' ' | b'\t')) {
+            self.i += 1;
+        }
+        let Some(c) = self.peek() else { return false };
+        let start = self.i;
+        match c {
+            '\n' => {
+                self.i += 1;
+                if self.depth == 0 {
+                    if self.line_has_tokens {
+                        self.toks.push(Token {
+                            kind: TokenKind::Newline,
+                            span: Span::new(start, self.i),
+                        });
+                    }
+                    self.line_has_tokens = false;
+                    self.at_line_start = true;
+                }
+            }
+            '#' => {
+                while !matches!(self.byte(0), None | Some(b'\n')) {
+                    self.i += 1;
+                }
+            }
+            '\\' if self.byte(1) == Some(b'\n') => self.i += 2,
+            '0'..='9' => self.number(),
+            '.' if matches!(self.byte(1), Some(b'0'..=b'9')) => self.number(),
+            '\'' | '"' => self.string(start, false, false),
+            c if is_ident_start(c) => self.name(),
+            _ => self.operator(c),
+        }
+        true
+    }
+
+    fn name(&mut self) {
+        let start = self.i;
+        while self.peek().is_some_and(is_ident_continue) {
+            self.i += self.peek().unwrap().len_utf8();
+        }
+        let word = &self.text[start..self.i];
+        if matches!(self.byte(0), Some(b'\'' | b'"')) {
+            let lower = word.to_ascii_lowercase();
+            let (raw, fmt) = match lower.as_str() {
+                "r" => (true, false),
+                "f" => (false, true),
+                "rf" | "fr" => (true, true),
+                _ => (false, false),
+            };
+            if raw || fmt {
+                self.string(start, raw, fmt);
+                return;
+            }
+        }
+        let kind = match Keyword::from_str(word) {
+            Some(k) => TokenKind::Kw(k),
+            None => TokenKind::Name(word.to_string()),
+        };
+        self.push(kind, start, self.i);
+    }
+
+    fn number(&mut self) {
+        let start = self.i;
+        if self.byte(0) == Some(b'0') {
+            let radix = match self.byte(1) {
+                Some(b'x' | b'X') => 16,
+                Some(b'o' | b'O') => 8,
+                Some(b'b' | b'B') => 2,
+                _ => 0,
+            };
+            if radix != 0 && self.peek_at(2).is_some_and(|c| c.is_digit(radix)) {
+                self.i += 2;
+                let ds = self.i;
+                while self.peek().is_some_and(|c| c == '_' || c.is_digit(radix)) {
+                    self.i += 1;
+                }
+                let digits: String = self.text[ds..self.i]
+                    .chars()
+                    .filter(|&c| c != '_')
+                    .collect();
+                let v = u128::from_str_radix(&digits, radix).unwrap_or(u128::MAX);
+                self.push(TokenKind::Int(v), start, self.i);
+                return;
+            }
+        }
+        let digits = |lx: &mut Lexer| {
+            while matches!(lx.byte(0), Some(b'0'..=b'9' | b'_')) {
+                lx.i += 1;
+            }
+        };
+        let mut is_float = false;
+        digits(self);
+        if self.byte(0) == Some(b'.') {
+            is_float = true;
+            self.i += 1;
+            digits(self);
+        }
+        if matches!(self.byte(0), Some(b'e' | b'E')) {
+            let sign = matches!(self.byte(1), Some(b'+' | b'-')) as usize;
+            if matches!(self.byte(1 + sign), Some(b'0'..=b'9')) {
+                is_float = true;
+                self.i += 1 + sign;
+                digits(self);
+            }
+        }
+        let t: String = self.text[start..self.i]
+            .chars()
+            .filter(|&c| c != '_')
+            .collect();
+        let kind = if is_float {
+            TokenKind::Float(t.parse().unwrap_or(0.0))
+        } else {
+            TokenKind::Int(t.parse().unwrap_or(u128::MAX))
+        };
+        self.push(kind, start, self.i);
+    }
+
+    fn operator(&mut self, c: char) {
+        use Op::*;
+        let start = self.i;
+        let rest = &self.text[start..];
+        let table: &[(&str, Op)] = &[
+            ("//=", DoubleSlashAssign),
+            ("**=", DoubleStarAssign),
+            ("<<=", LShiftAssign),
+            (">>=", RShiftAssign),
+            ("//", DoubleSlash),
+            ("**", DoubleStar),
+            ("<<", LShift),
+            (">>", RShift),
+            ("<=", Le),
+            (">=", Ge),
+            ("==", EqEq),
+            ("!=", NotEq),
+            ("+=", PlusAssign),
+            ("-=", MinusAssign),
+            ("*=", StarAssign),
+            ("/=", SlashAssign),
+            ("%=", PercentAssign),
+            ("&=", AmpAssign),
+            ("|=", PipeAssign),
+            ("^=", CaretAssign),
+            ("->", Arrow),
+            ("=>", FatArrow),
+            ("+", Plus),
+            ("-", Minus),
+            ("*", Star),
+            ("/", Slash),
+            ("%", Percent),
+            ("&", Amp),
+            ("|", Pipe),
+            ("^", Caret),
+            ("~", Tilde),
+            ("<", Lt),
+            (">", Gt),
+            ("=", Assign),
+            ("(", LParen),
+            (")", RParen),
+            ("[", LBracket),
+            ("]", RBracket),
+            ("{", LBrace),
+            ("}", RBrace),
+            (",", Comma),
+            (":", Colon),
+            (";", Semicolon),
+            (".", Dot),
+            ("@", At),
+        ];
+        for (s, op) in table {
+            if rest.starts_with(s) {
+                self.i += s.len();
+                match op {
+                    LParen | LBracket | LBrace => self.depth += 1,
+                    RParen | RBracket | RBrace => self.depth = self.depth.saturating_sub(1),
+                    _ => {}
+                }
+                self.push(TokenKind::Op(*op), start, self.i);
+                return;
+            }
+        }
+        self.i += c.len_utf8();
+        self.error(msg::bad_char(c), start, self.i);
+        self.push(TokenKind::Error, start, self.i);
+    }
+
+    /// 文字列の先頭（接頭辞の後ろ、引用符の位置）から読む。`start` は接頭辞の先頭。
+    fn string(&mut self, start: usize, raw: bool, fmt: bool) {
+        let q = self.byte(0).unwrap();
+        let triple = self.byte(1) == Some(q) && self.byte(2) == Some(q);
+        self.i += if triple { 3 } else { 1 };
+        let mut lit = String::new();
+        let mut pieces: Vec<FStringPiece> = Vec::new();
+        loop {
+            let Some(c) = self.peek() else {
+                return self.unterminated(start);
+            };
+            if c as u32 == q as u32
+                && (!triple || (self.byte(1) == Some(q) && self.byte(2) == Some(q)))
+            {
+                self.i += if triple { 3 } else { 1 };
+                break;
+            }
+            if c == '\n' && !triple {
+                return self.unterminated(start);
+            }
+            if c == '\\' {
+                self.escape(raw, &mut lit);
+                continue;
+            }
+            if fmt && c == '{' {
+                if self.byte(1) == Some(b'{') {
+                    lit.push('{');
+                    self.i += 2;
+                    continue;
+                }
+                if !lit.is_empty() {
+                    pieces.push(FStringPiece::Lit(std::mem::take(&mut lit)));
+                }
+                match self.fstring_expr(q, triple) {
+                    Some(p) => pieces.push(p),
+                    None => return self.unterminated(start),
+                }
+                continue;
+            }
+            if fmt && c == '}' && self.byte(1) == Some(b'}') {
+                lit.push('}');
+                self.i += 2;
+                continue;
+            }
+            lit.push(c);
+            self.i += c.len_utf8();
+        }
+        let kind = if fmt {
+            if !lit.is_empty() {
+                pieces.push(FStringPiece::Lit(lit));
+            }
+            TokenKind::FString(pieces)
+        } else {
+            TokenKind::Str(lit)
+        };
+        self.push(kind, start, self.i);
+    }
+
+    fn unterminated(&mut self, start: usize) {
+        self.error(msg::unterminated_string(), start, self.i);
+        self.push(TokenKind::Error, start, self.i);
+    }
+
+    /// バックスラッシュの位置から1つ読む。
+    fn escape(&mut self, raw: bool, out: &mut String) {
+        self.i += 1; // '\\'
+        let Some(c) = self.peek() else {
+            out.push('\\');
+            return;
+        };
+        if raw {
+            out.push('\\');
+            out.push(c);
+            self.i += c.len_utf8();
+            return;
+        }
+        self.i += c.len_utf8();
+        let hex = |lx: &mut Lexer, n: usize| -> Option<char> {
+            let s = lx.text.get(lx.i..lx.i + n)?;
+            if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let ch = char::from_u32(u32::from_str_radix(s, 16).ok()?)?;
+            lx.i += n;
+            Some(ch)
+        };
+        match c {
+            '\\' | '\'' | '"' => out.push(c),
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            '0' => out.push('\0'),
+            '\n' => {}
+            'x' | 'u' => match hex(self, if c == 'x' { 2 } else { 4 }) {
+                Some(ch) => out.push(ch),
+                None => {
+                    out.push('\\');
+                    out.push(c);
+                }
+            },
+            _ => {
+                out.push('\\');
+                out.push(c);
+            }
+        }
+    }
+
+    /// `{` の位置から、対応する `}` の次まで読む。閉じなければ None。
+    fn fstring_expr(&mut self, q: u8, triple: bool) -> Option<FStringPiece> {
+        self.i += 1; // '{'
+        let offset = self.i;
+        let mut depth = 0usize;
+        let mut colon: Option<usize> = None;
+        loop {
+            let c = self.peek()?;
+            match c {
+                '\n' if !triple => return None,
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' => depth = depth.saturating_sub(1),
+                '}' if depth == 0 => break,
+                '}' => depth -= 1,
+                ':' if depth == 0 && colon.is_none() => colon = Some(self.i),
+                '\'' | '"' if colon.is_none() && c as u32 != q as u32 => {
+                    // 式の中の別の引用符の文字列は、閉じるまで読み飛ばす。
+                    self.i += 1;
+                    while let Some(d) = self.peek() {
+                        self.i += d.len_utf8();
+                        if d == c {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                c if c as u32 == q as u32 && !triple => return None,
+                _ => {}
+            }
+            self.i += c.len_utf8();
+        }
+        let end = self.i;
+        self.i += 1; // '}'
+        let (text, spec) = match colon {
+            Some(k) => (
+                &self.text[offset..k],
+                Some(self.text[k + 1..end].to_string()),
+            ),
+            None => (&self.text[offset..end], None),
+        };
+        Some(FStringPiece::Expr {
+            text: text.to_string(),
+            offset: offset as u32,
+            spec,
+        })
+    }
+}
+
+enum LineStart {
+    Eof,
+    Skipped,
+    Content,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::msg;
+
+    fn show(src: &str) -> String {
+        let f = SourceFile::new("t.potto", src);
+        let (toks, _) = lex(&f);
+        toks.iter()
+            .map(|t| t.kind.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn errs(src: &str) -> (Vec<String>, String) {
+        let f = SourceFile::new("t.potto", src);
+        let (toks, ds) = lex(&f);
+        let last = toks.last().map(|t| t.kind.clone());
+        assert_eq!(last, Some(TokenKind::Eof));
+        (ds.into_iter().map(|d| d.message).collect(), show(src))
+    }
+
+    #[test]
+    fn layout() {
+        assert_eq!(
+            show("if a:\n    b\nc\n"),
+            "if $a : NL INDENT $b NL DEDENT $c NL EOF"
+        );
+        assert_eq!(show("f(1,\n  2)\n"), "$f ( 1 , 2 ) NL EOF");
+        assert_eq!(show("x = 1 + \\\n  2\n"), "$x = 1 + 2 NL EOF");
+        assert_eq!(show("a\n\n  # c\nb\n"), "$a NL $b NL EOF");
+        assert_eq!(
+            show("if a:\n  if b:\n    c"),
+            "if $a : NL INDENT if $b : NL INDENT $c NL DEDENT DEDENT EOF"
+        );
+    }
+
+    #[test]
+    fn literals() {
+        assert_eq!(
+            show("1_000 0x1f 0b101 0o17 1.5 .5 1e9 2."),
+            "1000 31 5 15 1.5 0.5 1000000000.0 2.0 NL EOF"
+        );
+        assert_eq!(
+            show("'a' \"b\\n\" '''x\ny''' r\"\\d\""),
+            "\"a\" \"b\\n\" \"x\\ny\" \"\\\\d\" NL EOF"
+        );
+        assert_eq!(
+            show("a //= b ** -c => d -> e"),
+            "$a //= $b ** - $c => $d -> $e NL EOF"
+        );
+        assert_eq!(
+            show("f\"{a} x {b:.2f} {{}}\""),
+            "fstr({a},\" x \",{b:.2f},\" {}\") NL EOF"
+        );
+        assert_eq!(show("変数 = 1"), "$変数 = 1 NL EOF");
+        assert_eq!(
+            show("99999999999999999999999999999999999999999"),
+            format!("{} NL EOF", u128::MAX)
+        );
+        assert_eq!(show("'\\x41\\u3042\\0'"), "\"A\u{3042}\\0\" NL EOF");
+    }
+
+    #[test]
+    fn errors() {
+        let (m, s) = errs("if a:\n\tb\n");
+        assert_eq!(m, vec![msg::tab_indent()]);
+        assert!(s.ends_with("EOF"));
+        let (m, _) = errs("if a:\n    b\n  c\n");
+        assert_eq!(m, vec![msg::bad_dedent()]);
+        let (m, _) = errs("'abc\n");
+        assert_eq!(m, vec![msg::unterminated_string()]);
+        let (m, s) = errs("a $ b");
+        assert_eq!(m, vec![msg::bad_char('$')]);
+        assert_eq!(s, "$a ERR $b NL EOF");
+    }
+
+    #[test]
+    fn fstring_offset() {
+        let text = "x = f\"ab {a} {b:>3}\"";
+        let f = SourceFile::new("t.potto", text);
+        let (toks, ds) = lex(&f);
+        assert!(ds.is_empty());
+        let TokenKind::FString(parts) = &toks[2].kind else {
+            panic!()
+        };
+        let exprs: Vec<_> = parts
+            .iter()
+            .filter_map(|p| match p {
+                FStringPiece::Expr { text, offset, .. } => Some((text.clone(), *offset)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(exprs.len(), 2);
+        for (t, o) in exprs {
+            assert_eq!(&text[o as usize..o as usize + t.len()], t);
+        }
+        assert_eq!(exprs_first(text), text.find("{a}").unwrap() as u32 + 1);
+    }
+
+    fn exprs_first(text: &str) -> u32 {
+        let f = SourceFile::new("t.potto", text);
+        let (toks, _) = lex(&f);
+        let TokenKind::FString(parts) = &toks[2].kind else {
+            panic!()
+        };
+        parts
+            .iter()
+            .find_map(|p| match p {
+                FStringPiece::Expr { offset, .. } => Some(*offset),
+                _ => None,
+            })
+            .unwrap()
+    }
+}
