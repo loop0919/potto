@@ -399,14 +399,19 @@ impl Infer {
             return true;
         }
         for i in 0..self.pending.len() {
-            if in_scope(&self.pending[i]) && self.fill_defaults(i, None) {
+            let d = &self.pending[i];
+            let nothing_known = d
+                .args
+                .iter()
+                .all(|(t, _)| matches!(self.store.resolve(t), Type::Var(_)));
+            if in_scope(d) && nothing_known && self.fill_defaults(i, None) {
                 return true;
             }
         }
         false
     }
 
-    /// i 番目の制約の、決まっていない引数に既定の型を入れる。
+    /// i 番目の制約の、決まっていない引数に既定の型を入れる。1つでも入れられたら true。
     fn fill_defaults(&mut self, i: usize, known: Option<&Type>) -> bool {
         let d = &self.pending[i];
         let span = d.span;
@@ -418,11 +423,11 @@ impl Infer {
                 fills.push((t.clone(), def));
             }
         }
-        let changed = !fills.is_empty();
+        let mut changed = false;
         for (t, def) in fills {
-            // 決まっていない変数との単一化なので、失敗するのは出現検査だけ。そのときは
-            // 何もせず、最後に unresolved になる。
-            let _ = self.store.unify(&t, &def, span);
+            // 決まっていない変数との単一化なので、失敗するのは出現検査（`a + (a,)`）だけ。
+            // そのときは進んだことにしない（解き直しが止まらなくなる）。a は最後に unresolved になる。
+            changed |= self.store.unify(&t, &def, span).is_ok();
         }
         changed
     }

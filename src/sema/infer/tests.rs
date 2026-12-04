@@ -845,6 +845,18 @@ mod deferred {
     }
 
     #[test]
+    fn default_that_cannot_unify_stops() {
+        // a + (a,) の a は「同じ型」にできない（出現検査）。解き直しが止まり、a は決まらない。
+        let mut inf = new();
+        let a = inf.store.fresh();
+        let t = Type::Tuple(vec![a.clone()]);
+        binary(&mut inf, 1, BinOp::Add, &a, &t);
+        inf.solve(None);
+        assert!(matches!(inf.store.resolve(&a), Type::Var(_)));
+        assert_eq!(op(&inf, 1), None);
+    }
+
+    #[test]
     fn solve_one_body_only() {
         let mut inf = new();
         let a = inf.store.fresh();
