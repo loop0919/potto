@@ -151,6 +151,73 @@ pub fn run_timeout(secs: u64) -> String {
     format!("{secs} 秒たっても終わらないので止めました")
 }
 
+// potto コマンド（cli.rs・cache.rs）の文言。
+pub fn gxx_not_found() -> String {
+    "g++ が見つかりません。g++ を入れるか、環境変数 POTTO_CXX で場所を指定してください".to_string()
+}
+/// g++ が失敗した。保存した C++ と g++ の出力のパスを、1行ずつ添える。
+pub fn internal_error(cpp: &str, log: &str) -> String {
+    format!("potto の内部エラーです。生成した C++ と g++ の出力を保存しました。\n  {cpp}\n  {log}")
+}
+pub fn cannot_read(path: &str, error: &str) -> String {
+    format!("{path} を読めません：{error}")
+}
+pub fn cannot_write(path: &str, error: &str) -> String {
+    format!("{path} に書き込めません：{error}")
+}
+/// コンパイルした実行ファイルを起動できない。
+pub fn cannot_run(path: &str, error: &str) -> String {
+    format!("{path} を起動できません：{error}")
+}
+pub fn cannot_write_stdout(error: &str) -> String {
+    format!("標準出力に書き込めません：{error}")
+}
+pub fn no_cache_dir() -> String {
+    "キャッシュの置き場所が決まりません。環境変数 POTTO_CACHE_DIR で指定してください".to_string()
+}
+/// ソースが UTF-8 でない（`cannot_read` の理由）。
+pub fn not_utf8() -> String {
+    "UTF-8 ではありません".to_string()
+}
+/// 入出力のエラーの理由。よくあるものは日本語にし、ほかは OS の文言のまま。
+pub fn io_error(e: &std::io::Error) -> String {
+    use std::io::ErrorKind as K;
+    match e.kind() {
+        K::NotFound => "ファイルがありません".to_string(),
+        K::PermissionDenied => "権限がありません".to_string(),
+        K::IsADirectory => "ディレクトリです".to_string(),
+        K::NotADirectory => "途中にディレクトリでないものがあります".to_string(),
+        K::StorageFull => "ディスクがいっぱいです".to_string(),
+        K::ReadOnlyFilesystem => "読み取り専用のファイルシステムです".to_string(),
+        K::BrokenPipe => "読む側が先に終わりました".to_string(),
+        _ => e.to_string(),
+    }
+}
+/// `potto build` の出力の1行目（`// ` は呼ぶ側が付ける）。
+pub fn build_banner(version: &str) -> String {
+    format!("potto v{version} で変換したコードです: https://github.com/loop0919/potto")
+}
+
+// `potto --help` の説明。
+pub fn help_about() -> String {
+    "Python に似た書き方のプログラムを、AtCoder に提出できる C++ に変換します".to_string()
+}
+pub fn help_run() -> String {
+    "コンパイルして実行します（標準入出力はそのまま通します）".to_string()
+}
+pub fn help_build() -> String {
+    "提出用の C++ を出力します".to_string()
+}
+pub fn help_check() -> String {
+    "エラーと警告だけを表示します".to_string()
+}
+pub fn help_file() -> String {
+    "プログラムのファイル（.pto）".to_string()
+}
+pub fn help_out() -> String {
+    "出力先のファイル（なければ標準出力）".to_string()
+}
+
 // `syntax(detail)` に渡す detail の文言。
 pub fn detail_no_attr_name() -> String {
     "`.` のあとに名前がありません".to_string()

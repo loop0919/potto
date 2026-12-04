@@ -7,6 +7,7 @@
 //!     その内容と一致すること。なければ終了コードが 0 で、標準エラーが空であること。
 //!   - `build::` は `submission` の出力を AtCoder と同じフラグ（警告をエラーにする）でコンパイルして
 //!     実行する。`.err` のあるプログラム（検査で止まるもの）には作らない。
+//!   - g++ はどちらも `$POTTO_CXX`、なければ `g++`。
 //! - `tests/errors/<名前>.pto` ごとに `errors::<名前>` を作り、`compile_program` の診断を
 //!   `render_all` したものが `<名前>.err` と一致することを確かめる。
 //!
@@ -20,7 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use libtest_mimic::{Arguments, Failed, Trial};
 use potto::codegen::Mode;
 use potto::diag::render_all;
-use potto::driver::{RUN_TIMEOUT, RunOutput, compile_program, run_capture, submission};
+use potto::driver::{RUN_TIMEOUT, RunOutput, compile_program, cxx, run_capture, submission};
 use potto::source::SourceFile;
 
 /// AtCoder の C++23 (GCC 15.2.0) に近いフラグ。警告はエラーにする。`-march=native` は
@@ -208,7 +209,7 @@ fn build_test(dir: &Path, name: &str) -> Result<(), Failed> {
     let main = tmp.0.join("main.cpp");
     let exe = tmp.0.join("main");
     std::fs::write(&main, cpp).map_err(|e| e.to_string())?;
-    let gxx = Command::new("g++")
+    let gxx = Command::new(cxx())
         .args(BUILD_FLAGS)
         .arg(&main)
         .arg("-o")

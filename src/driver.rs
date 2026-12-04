@@ -2,7 +2,9 @@
 //!
 //! - `compile_program`：字句解析・構文解析 → 名前解決・型検査 → C++ の生成。構文のエラーが
 //!   あれば、そこで止める（Python の SyntaxError と同じく、型の誤りは見ない）。
-//! - `submission`：提出用の1ファイル（`#define POTTO_CHECKED 0`、ランタイム、プログラム）。
+//! - `submission`：提出用の1ファイル（先頭のコメント、`#define POTTO_CHECKED 0`、ランタイム、
+//!   プログラム）。
+//! - `run_flags`・`run_opt`・`cxx`：`potto run` の g++ とフラグ（cache.rs と `run_capture` が使う）。
 //! - `run_capture`：テスト用。キャッシュを使わずに一時ディレクトリで g++ を呼び、実行する。
 //! - `run_process`：プログラムに標準入力を渡して動かし、出力を集める（時間の上限つき）。
 
@@ -33,8 +35,45 @@ pub const RUNTIME_FILES: &[(&str, &str)] = &[
     ("main.hpp", include_str!("../runtime/main.hpp")),
 ];
 
-/// `potto run` で生成した C++ をコンパイルするフラグ（`-I` は別に足す）。
-pub const RUN_FLAGS: &[&str] = &["-std=gnu++23", "-O1", "-pthread", "-DPOTTO_CHECKED=1"];
+/// `potto run` の既定の最適化の段（`-O1`）。
+pub const DEFAULT_RUN_OPT: u8 = 1;
+
+/// `potto run` で生成した C++ をコンパイルするフラグ（`-I` は別に足す）。事前コンパイルする
+/// ヘッダーも、同じフラグでコンパイルする。
+///
+/// `-ffp-contract=off`：core.hpp の `#pragma GCC optimize("fp-contract=off")` は、事前コンパイルした
+/// ヘッダーを読み込むと、そのあとのプログラムの部分には効かなくなる（g++ 15.2 で確かめた）。
+/// `a * b + c` を FMA にまとめないように（Python と同じ値になるように）、フラグでも指定する。
+pub fn run_flags(opt: u8) -> Vec<String> {
+    [
+        "-std=gnu++23",
+        &format!("-O{opt}"),
+        "-pthread",
+        "-ffp-contract=off",
+        "-DPOTTO_CHECKED=1",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// 最適化の段。環境変数 `POTTO_RUN_OPT`（`0`〜`2`）で上書きできる（測定用）。ほかの値は無視する。
+pub fn run_opt() -> u8 {
+    match std::env::var("POTTO_RUN_OPT").as_deref() {
+        Ok("0") => 0,
+        Ok("1") => 1,
+        Ok("2") => 2,
+        _ => DEFAULT_RUN_OPT,
+    }
+}
+
+/// g++ のコマンド。環境変数 `POTTO_CXX`、なければ `g++`。
+pub fn cxx() -> String {
+    std::env::var("POTTO_CXX")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "g++".to_string())
+}
 
 /// potto.hpp 以外の部品を順につなぐ。`#pragma once` と `#include "..."` の行は除く。
 pub fn runtime_amalgamated() -> String {
@@ -79,14 +118,55 @@ pub fn compile_program(
     Ok((generate(&module, &checked, src, mode), diags))
 }
 
-/// 提出用の C++（先頭のコメントは CLI が付ける）。
+/// 提出用の C++。先頭に potto で変換したことと元のソースをコメントで入れる（`source_comment`）。
 pub fn submission(src: &SourceFile) -> Result<(String, Vec<Diagnostic>), Vec<Diagnostic>> {
     let (program, warnings) = compile_program(src, Mode::Build)?;
     let out = format!(
-        "#define POTTO_CHECKED 0\n{}{program}",
+        "{}#define POTTO_CHECKED 0\n{}{program}",
+        source_comment(src),
         runtime_amalgamated()
     );
     Ok((out, warnings))
+}
+
+/// 提出用の C++ の先頭のコメント。1行目に potto で変換したことと版、続けて元のソースの各行に
+/// `// ` を付けたもの（空行は `//`）、最後に空行。`/* */` は使わない（ソースの `*/` で壊れないように）。
+/// 次の行をコメントに巻き込む行（`continues_line`）には、末尾に `⏎` を足す。
+fn source_comment(src: &SourceFile) -> String {
+    let mut out = format!("// {}\n", msg::build_banner(env!("CARGO_PKG_VERSION")));
+    for line in src.text.lines() {
+        if line.is_empty() {
+            out.push_str("//\n");
+            continue;
+        }
+        out.push_str("// ");
+        for c in line.chars() {
+            if is_bidi_control(c) {
+                out.push_str(&format!("<U+{:04X}>", c as u32));
+            } else {
+                out.push(c);
+            }
+        }
+        if continues_line(line) {
+            out.push('⏎');
+        }
+        out.push('\n');
+    }
+    out.push('\n');
+    out
+}
+
+/// C++ のコメントで、次の行を巻き込む行。行末が `\`（g++ はあとの空白を無視して、次の行と
+/// つなぐ）か `??/`（`\` の3文字表記。g++ は -Wtrigraphs で警告する）のもの。
+fn continues_line(line: &str) -> bool {
+    let t = line.trim_end_matches([' ', '\t', '\x0b', '\x0c']);
+    t.ends_with('\\') || t.ends_with("??/")
+}
+
+/// 文字の向きを変える制御文字。g++ は対になっていないものを -Wbidi-chars で警告するので、
+/// コメントには `<U+202E>` の形で書く（Python はコメントや文字列の中なら受け付ける）。
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 pub struct RunOutput {
@@ -124,7 +204,7 @@ impl Drop for TempDir {
 
 /// `potto run` と同じ C++ を、キャッシュなしでコンパイルして実行する（テスト用）。
 /// 標準入力に `stdin` を渡し、標準出力・標準エラー・終了コードを返す。`RUN_TIMEOUT` を過ぎたら
-/// 止めてエラーにする。g++ は `$POTTO_CXX`、なければ `g++`。
+/// 止めてエラーにする。g++ は `cxx()`、フラグは `run_flags(run_opt())`。
 pub fn run_capture(src: &SourceFile, stdin: &[u8]) -> anyhow::Result<RunOutput> {
     let (program, _) =
         compile_program(src, Mode::Run).map_err(|ds| anyhow!("{}", render_all(&ds, src)))?;
@@ -135,9 +215,9 @@ pub fn run_capture(src: &SourceFile, stdin: &[u8]) -> anyhow::Result<RunOutput> 
     let main = dir.0.join("main.cpp");
     let exe = dir.0.join("main");
     std::fs::write(&main, program)?;
-    let cxx = std::env::var("POTTO_CXX").unwrap_or_else(|_| "g++".to_string());
+    let cxx = cxx();
     let out = Command::new(&cxx)
-        .args(RUN_FLAGS)
+        .args(run_flags(run_opt()))
         .arg(format!("-I{}", dir.0.display()))
         .arg(&main)
         .arg("-o")
@@ -206,8 +286,8 @@ fn read_all(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8
     })
 }
 
-/// シグナルで終わったときは 128 + シグナルの番号（シェルと同じ）。
-fn exit_code(status: &std::process::ExitStatus) -> i32 {
+/// 終了コード。シグナルで終わったときは 128 + シグナルの番号（シェルと同じ）。
+pub fn exit_code(status: &std::process::ExitStatus) -> i32 {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
@@ -249,6 +329,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn source_comment_lines() {
+        let src = SourceFile::new(
+            "a.pto",
+            "a \\\n\nb ??/ \t\nc \\x\nd ??/x\ne \u{2066}f\u{2069}\n",
+        );
+        let banner = format!("// {}", msg::build_banner(env!("CARGO_PKG_VERSION")));
+        let expected = [
+            banner.as_str(),
+            "// a \\⏎",
+            "//",
+            "// b ??/ \t⏎",
+            "// c \\x",
+            "// d ??/x",
+            "// e <U+2066>f<U+2069>",
+            "",
+        ];
+        assert_eq!(source_comment(&src), expected.join("\n") + "\n");
+        assert!(source_comment(&SourceFile::new("a.pto", "")).ends_with("potto\n\n"));
     }
 
     #[test]

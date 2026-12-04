@@ -1,3 +1,5 @@
+pub mod cache;
+pub mod cli;
 pub mod codegen;
 pub mod diag;
 pub mod driver;
