@@ -515,9 +515,12 @@ impl<'a> Resolver<'a> {
                     self.target(t);
                 }
             }
-            StmtKind::AnnAssign { target, value, .. } => {
+            StmtKind::AnnAssign { target, ann, value } => {
                 if let Some(v) = value {
                     self.expr(v);
+                }
+                if value.is_none() {
+                    self.bare_ann(s.span, target, ann);
                 }
                 self.target(target);
             }
@@ -584,6 +587,22 @@ impl<'a> Resolver<'a> {
                 }
             }
             StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Error => {}
+        }
+    }
+
+    /// 値のない型注釈 `x: T`。ループ（同じ関数かモジュールの for・while）の中では書けない。
+    /// C++ ではそこで変数を宣言し直すので、くり返しのたびに値が消えてしまう（Python では残る）。
+    /// 名前でない代入先（`a[i]: T`）は型推論が unsupported にするので、ここでは見ない。
+    fn bare_ann(&mut self, span: Span, target: &Expr, ann: &TypeExpr) {
+        let in_loop = self
+            .cx
+            .scopes
+            .iter()
+            .any(|s| matches!(s.kind, ScopeKind::For | ScopeKind::While));
+        if let (true, ExprKind::Name(name), Some(ann)) = (in_loop, &target.kind, ann.text()) {
+            let d = Diagnostic::error(msg::bare_ann_in_loop(), span)
+                .help(msg::bare_ann_in_loop_help(name, &ann));
+            self.diags.push(d);
         }
     }
 
@@ -1330,6 +1349,32 @@ mod tests {
         assert_eq!(
             errs("for i in range(3):\n  pass\ndef f():\n  return i\n"),
             vec!["i は for の中でしか使えません"]
+        );
+    }
+
+    #[test]
+    fn bare_annotation_in_loop() {
+        const E: &str = "ループの中では、値のない型注釈は書けません";
+        // ループの外（モジュール直下、関数の先頭、ループの外の if）と、値のある注釈はよい。
+        assert!(errs("x: int\nfor i in range(3):\n  x = i\nprint(x)\n").is_empty());
+        assert!(errs("def f():\n  x: int\n  x = 1\n  return x\n").is_empty());
+        assert!(errs("if True:\n  x: int\n  x = 1\n  print(x)\n").is_empty());
+        assert!(errs("for i in range(3):\n  x: int = i\n  print(x)\n").is_empty());
+        assert!(errs("for i in range(3):\n  input:\n    n: int\n  print(n)\n").is_empty());
+        // ループの中の if の中でも、while でも、関数の中のループでも、エラー。
+        assert_eq!(errs("for i in range(3):\n  if i:\n    x: int\n"), vec![E]);
+        assert_eq!(errs("while True:\n  x: str\n  break\n"), vec![E]);
+        assert_eq!(
+            errs("def f():\n  for i in range(3):\n    x: int\n"),
+            vec![E]
+        );
+        // モジュールのループの中に def は書けないので、def の本体はモジュールのループを見ない。
+        assert!(errs("for i in range(3):\n  pass\ndef f():\n  x: int\n").is_empty());
+        let (file, _, _, ds) = run("for i in range(3):\n  t: tuple[int, str]\n");
+        assert_eq!(file.slice(ds[0].primary_span()), "t: tuple[int, str]");
+        assert_eq!(
+            ds[0].help.as_deref(),
+            Some("`t: tuple[int, str] = …` のように値を書くか、ループの前に書いてください")
         );
     }
 

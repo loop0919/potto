@@ -122,6 +122,20 @@ pub enum TypeExpr {
     Error(Span),
 }
 
+impl TypeExpr {
+    /// 診断に使う型注釈の文字列（`tuple[int, int]` の形）。構文のエラーを含めば None。
+    pub fn text(&self) -> Option<String> {
+        match self {
+            TypeExpr::Name(n) => Some(n.name.clone()),
+            TypeExpr::Generic(n, args) => {
+                let args: Option<Vec<String>> = args.iter().map(TypeExpr::text).collect();
+                Some(format!("{}[{}]", n.name, args?.join(", ")))
+            }
+            TypeExpr::Error(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expr {
     pub id: NodeId,

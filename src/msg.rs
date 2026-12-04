@@ -123,6 +123,13 @@ pub fn tuple_index(i: i64, n: usize) -> String {
 pub fn bad_input_type(name: &str) -> String {
     format!("input: に書ける型ではありません：{name}")
 }
+/// ループの中の、値のない型注釈（毎回のくり返しで値が消えるので、書けなくしている）。
+pub fn bare_ann_in_loop() -> String {
+    "ループの中では、値のない型注釈は書けません".to_string()
+}
+pub fn bare_ann_in_loop_help(name: &str, ann: &str) -> String {
+    format!("`{name}: {ann} = …` のように値を書くか、ループの前に書いてください")
+}
 pub fn return_outside() -> String {
     "関数の外では return は使えません".to_string()
 }
@@ -389,6 +396,10 @@ mod tests {
         assert_eq!(not_allowed("try"), "try は使えません");
         assert_eq!(no_return_path("int"), "型が合いません：int と None");
         assert_eq!(bad_char('$'), "使えない文字です：$");
+        assert_eq!(
+            bare_ann_in_loop_help("x", "int"),
+            "`x: int = …` のように値を書くか、ループの前に書いてください"
+        );
         assert_eq!(
             inclusive_misplaced(),
             "= を付けられるのは range の始まりと終わりだけです"

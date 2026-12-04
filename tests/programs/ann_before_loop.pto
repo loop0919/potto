@@ -1,0 +1,37 @@
+# expect: python
+x: int
+for i in range(3):
+    if i == 0:
+        x = 5
+    print(x)
+
+
+def f(n):
+    best: int
+    total = 0
+    for i in range(n):
+        if i == 0:
+            best = 100
+        total += best
+    return total
+
+
+print(f(3))
+
+count: int
+k = 0
+while k < 3:
+    if k == 0:
+        count = 1
+    else:
+        count = count * 2
+    k += 1
+print(count)
+
+if k > 0:
+    y: str
+    for c in "abc":
+        if c == "a":
+            y = c
+        y = y + c
+    print(y)

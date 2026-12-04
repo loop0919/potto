@@ -1,0 +1,19 @@
+input:
+    t: int
+for _ in range(t):
+    input:
+        n: int
+        s: str
+    total = 0
+    for i in range(n):
+        input:
+            a: int
+        total += a
+    print(s, total)
+k = 0
+while k < 2:
+    if k == 1:
+        input:
+            w: str
+        print(w)
+    k += 1

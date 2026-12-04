@@ -1,0 +1,19 @@
+for i in range(3):
+    x: int
+    if i == 0:
+        x = 5
+    print(x)
+
+
+def f(n):
+    total = 0
+    while n > 0:
+        if n % 2 == 0:
+            best: tuple[int, int]
+            best = (n, n)
+            total += best[0]
+        n -= 1
+    return total
+
+
+print(f(4))
