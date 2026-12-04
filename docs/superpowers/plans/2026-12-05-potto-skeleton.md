@@ -18,7 +18,7 @@
 | --- | --- |
 | 1. 骨組み（この計画） | 字句解析から C++ 生成までの全段、CLI（`run`・`build`・`check`）、ランタイムの土台、テストの仕組み。値は `int`・`float`・`bool`・`str`・`None`・タプル。構文解析器だけは第1段階の構文をすべて読む |
 | 2. コンテナ | リスト・辞書・集合、内包表記、スライス、無名関数、`sorted`、f 文字列、文字列のメソッド、`input:` の配列とタプル、入れ子の `def` と `nonlocal`、参照の共有 |
-| 3. ライブラリと INF | `collections`・`Heap`・`bisect`・`math`・`itertools`・`functools.cache`・`random`・`string`、`INF`、ランタイムの部品選び、残りの実行時検査と Python の手癖への案内 |
+| 3. ライブラリと INF | `collections`・`Heap`・`bisect`・`math`・`itertools`・`functools.cache`・`random`・`string`、`INF`（`range(INF)` の終わりのないループを含む）、ランタイムの部品選び、残りの実行時検査と Python の手癖への案内 |
 | 4. VSCode | ハイライト、`potto lsp` による赤線 |
 | 5. 受け入れ | ABC の A〜D 40問、コンパイル時間の測り直しと調整 |
 
