@@ -125,7 +125,7 @@ impl Parser {
         if self.eat_op(op) {
             return true;
         }
-        self.error_here(&format!("`{}` がありません", op.as_str()));
+        self.error_here(&msg::detail_missing(op.as_str()));
         false
     }
 
@@ -133,21 +133,13 @@ impl Parser {
         if self.eat_kw(kw) {
             return true;
         }
-        self.error_here(&format!("`{}` がありません", kw.as_str()));
+        self.error_here(&msg::detail_missing(kw.as_str()));
         false
     }
 
     fn parse_module(&mut self) -> Module {
         let mut body = Vec::new();
-        loop {
-            match self.peek() {
-                TokenKind::Eof => break,
-                TokenKind::Newline => {
-                    self.bump();
-                }
-                _ => body.push(self.parse_stmt()),
-            }
-        }
+        self.parse_body_stmts(&mut body, true);
         Module { body }
     }
 }

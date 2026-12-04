@@ -122,6 +122,44 @@ pub fn inclusive_misplaced() -> String {
     "= を付けられるのは range の始まりと終わりだけです".to_string()
 }
 
+// `syntax(detail)` に渡す detail の文言。
+pub fn detail_no_attr_name() -> String {
+    "`.` のあとに名前がありません".to_string()
+}
+pub fn detail_no_expr() -> String {
+    "式がありません".to_string()
+}
+pub fn detail_trailing() -> String {
+    "式のあとに読めないものがあります".to_string()
+}
+pub fn detail_missing(token: &str) -> String {
+    format!("`{token}` がありません")
+}
+pub fn detail_bad_target() -> String {
+    "代入できない式です".to_string()
+}
+pub fn detail_no_name() -> String {
+    "名前がありません".to_string()
+}
+pub fn detail_no_type() -> String {
+    "型がありません".to_string()
+}
+pub fn detail_compound_in_line() -> String {
+    "同じ行のあとに複合文は書けません".to_string()
+}
+pub fn detail_unexpected_indent() -> String {
+    "ここにインデントは置けません".to_string()
+}
+pub fn detail_bad_param() -> String {
+    "引数の書き方が正しくありません".to_string()
+}
+pub fn detail_no_decorated_def() -> String {
+    "デコレータのあとに def がありません".to_string()
+}
+pub fn detail_bad_input_line() -> String {
+    "input: の各行は 名前, 名前: 型 の形で書きます".to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

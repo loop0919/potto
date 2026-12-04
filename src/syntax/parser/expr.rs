@@ -338,7 +338,7 @@ impl Parser {
                         let span = e.span.to(name.span);
                         e = self.mk(span, ExprKind::Attribute(Box::new(e), name));
                     } else {
-                        self.error_here("`.` のあとに名前がありません");
+                        self.error_here(&msg::detail_no_attr_name());
                         return e;
                     }
                 }
@@ -474,7 +474,7 @@ impl Parser {
     }
 
     /// 集まりの要素。`*x` を含む。
-    fn parse_item(&mut self) -> Expr {
+    pub(crate) fn parse_item(&mut self) -> Expr {
         if self.at_op(Op::Star) {
             let start = self.bump().span;
             let x = self.parse_or();
@@ -536,7 +536,7 @@ impl Parser {
             TokenKind::Op(Op::LBracket) => self.parse_list(),
             TokenKind::Op(Op::LBrace) => self.parse_brace(),
             _ => {
-                self.error_here("式がありません");
+                self.error_here(&msg::detail_no_expr());
                 self.mk(
                     Span::new(span.start as usize, span.start as usize),
                     ExprKind::Error,
@@ -685,7 +685,7 @@ impl Parser {
         let saved_pos = std::mem::replace(&mut self.pos, 0);
         let e = self.parse_expr();
         if !self.at_end_of_line() {
-            self.error_here("式のあとに読めないものがあります");
+            self.error_here(&msg::detail_trailing());
         }
         self.toks = saved_toks;
         self.pos = saved_pos;

@@ -289,12 +289,133 @@ pub fn dump_module(m: &Module) -> String {
     m.body.iter().map(dump_stmt).collect::<Vec<_>>().join("\n")
 }
 
+fn dump_block(b: &Block) -> String {
+    let items: Vec<String> = b.stmts.iter().map(dump_stmt).collect();
+    format!("[{}]", items.join(" "))
+}
+
+fn dump_type(t: &TypeExpr) -> String {
+    match t {
+        TypeExpr::Name(n) => n.name.clone(),
+        TypeExpr::Generic(n, args) => {
+            let args: Vec<String> = args.iter().map(dump_type).collect();
+            format!("{}[{}]", n.name, args.join(", "))
+        }
+        TypeExpr::Error(_) => "<error>".to_string(),
+    }
+}
+
+fn dump_input_type(t: &InputType) -> String {
+    match t {
+        InputType::Int => "int".to_string(),
+        InputType::Int1 => "int1".to_string(),
+        InputType::Float => "float".to_string(),
+        InputType::Str => "str".to_string(),
+        InputType::Array(t, n) => format!("[{}; {}]", dump_input_type(t), dump_expr(n)),
+        InputType::Tuple(ts) => {
+            let ts: Vec<String> = ts.iter().map(dump_input_type).collect();
+            format!("({})", ts.join(", "))
+        }
+        InputType::Error => "<error>".to_string(),
+    }
+}
+
+fn dump_param(p: &Param) -> String {
+    let mut out = p.name.name.clone();
+    if let Some(a) = &p.ann {
+        out.push(':');
+        out.push_str(&dump_type(a));
+    }
+    if let Some(d) = &p.default {
+        out.push('=');
+        out.push_str(&dump_expr(d));
+    }
+    out
+}
+
+fn dump_names(names: &[Ident]) -> Vec<String> {
+    names.iter().map(|n| n.name.clone()).collect()
+}
+
 fn dump_stmt(s: &Stmt) -> String {
     match &s.kind {
         StmtKind::Expr(e) => dump_expr(e),
+        StmtKind::Assign { targets, value } => {
+            let mut items = dump_exprs(targets);
+            items.push(dump_expr(value));
+            dump_list("assign", &items)
+        }
+        StmtKind::AnnAssign { target, ann, value } => {
+            let mut items = vec![dump_expr(target), dump_type(ann)];
+            items.extend(value.iter().map(dump_expr));
+            dump_list("annassign", &items)
+        }
+        StmtKind::AugAssign { target, op, value } => dump_list(
+            "augassign",
+            &[op.symbol().to_string(), dump_expr(target), dump_expr(value)],
+        ),
+        StmtKind::If { branches, orelse } => {
+            let mut items = Vec::new();
+            for (i, (c, b)) in branches.iter().enumerate() {
+                if i > 0 {
+                    items.push("elif".to_string());
+                }
+                items.push(dump_expr(c));
+                items.push(dump_block(b));
+            }
+            if let Some(b) = orelse {
+                items.push("else".to_string());
+                items.push(dump_block(b));
+            }
+            dump_list("if", &items)
+        }
+        StmtKind::While { cond, body } => dump_list("while", &[dump_expr(cond), dump_block(body)]),
+        StmtKind::For { target, iter, body } => dump_list(
+            "for",
+            &[dump_expr(target), dump_expr(iter), dump_block(body)],
+        ),
+        StmtKind::Break => "(break)".to_string(),
+        StmtKind::Continue => "(continue)".to_string(),
+        StmtKind::Pass => "(pass)".to_string(),
+        StmtKind::Return(v) => dump_list("return", &v.iter().map(dump_expr).collect::<Vec<_>>()),
+        StmtKind::Def(f) => {
+            let mut items: Vec<String> = f
+                .decorators
+                .iter()
+                .map(|d| format!("@{}", dump_expr(d)))
+                .collect();
+            items.push(f.name.name.clone());
+            let params: Vec<String> = f.params.iter().map(dump_param).collect();
+            items.push(format!("({})", params.join(" ")));
+            if let Some(r) = &f.ret {
+                items.push("->".to_string());
+                items.push(dump_type(r));
+            }
+            items.push(dump_block(&f.body));
+            dump_list("def", &items)
+        }
+        StmtKind::Global(names) => dump_list("global", &dump_names(names)),
+        StmtKind::Nonlocal(names) => dump_list("nonlocal", &dump_names(names)),
+        StmtKind::Import { modules } => dump_list("import", &dump_names(modules)),
+        StmtKind::Assert { test, msg } => {
+            let mut items = vec![dump_expr(test)];
+            items.extend(msg.iter().map(dump_expr));
+            dump_list("assert", &items)
+        }
+        StmtKind::Input(decls) => {
+            let items: Vec<String> = decls
+                .iter()
+                .map(|d| {
+                    format!(
+                        "({}: {})",
+                        dump_names(&d.names).join(" "),
+                        dump_input_type(&d.ty)
+                    )
+                })
+                .collect();
+            dump_list("input", &items)
+        }
         StmtKind::Error => "<error>".to_string(),
-        // 残りの文の表記は、構文解析を足す Task で決める。
-        _ => "<stmt>".to_string(),
     }
 }
 
