@@ -59,10 +59,18 @@ pub fn ternary_habit_help() -> String {
     "if c: a else: b のように書きます".to_string()
 }
 pub fn unsupported(what: &str) -> String {
-    format!("{what} にはまだ対応していません")
+    format!("{}にはまだ対応していません", word(what))
 }
 pub fn not_allowed(what: &str) -> String {
-    format!("{what} は使えません")
+    format!("{}は使えません", word(what))
+}
+/// 助詞の前の語。ASCII の文字で終わる語（`class`、`while の else`）だけ、あとに空白を入れる。
+fn word(what: &str) -> String {
+    if what.chars().last().is_some_and(|c| c.is_ascii()) {
+        format!("{what} ")
+    } else {
+        what.to_string()
+    }
 }
 pub fn unknown_module(name: &str) -> String {
     format!("{name} は使えません")
@@ -187,7 +195,21 @@ mod tests {
             "f の引数の数が合いません（2 個のところに 3 個）"
         );
         assert_eq!(tuple_index(5, 2), "添字 5 は長さ 2 のタプルの範囲外です");
-        assert_eq!(unsupported("リスト"), "リスト にはまだ対応していません");
+        // what が ASCII の文字で終わるときだけ、あとに空白を入れる。
+        assert_eq!(unsupported("リスト"), "リストにはまだ対応していません");
+        assert_eq!(unsupported("f 文字列"), "f 文字列にはまだ対応していません");
+        assert_eq!(
+            unsupported("* による展開"),
+            "* による展開にはまだ対応していません"
+        );
+        assert_eq!(unsupported("class"), "class にはまだ対応していません");
+        assert_eq!(
+            unsupported("入れ子の def"),
+            "入れ子の def にはまだ対応していません"
+        );
+        assert_eq!(unsupported("is"), "is にはまだ対応していません");
+        assert_eq!(not_allowed("while の else"), "while の else は使えません");
+        assert_eq!(not_allowed("try"), "try は使えません");
         assert_eq!(no_return_path("int"), "型が合いません：int と None");
         assert_eq!(bad_char('$'), "使えない文字です：$");
         assert_eq!(

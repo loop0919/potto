@@ -2,6 +2,7 @@
 
 use super::check;
 use crate::diag::{Diagnostic, has_errors};
+use crate::msg;
 use crate::sema::checked::Checked;
 use crate::sema::resolve::VarId;
 use crate::sema::types::{Type, TypeStore};
@@ -15,11 +16,12 @@ pub(super) fn run(src: &str) -> (SourceFile, Module, Option<Checked>, Vec<Diagno
     let (m, mut ds) = parse(&file);
     let (c, more) = check(&m, &file);
     // check が見るのは名前解決と型推論の診断だけ（構文の診断は呼ぶ側がまとめる）。
-    assert_eq!(
-        c.is_none(),
-        has_errors(&more),
-        "Checked の有無と診断が合わない"
-    );
+    // 構文の診断があれば、check は診断を足さずに None を返すことがある。
+    if has_errors(&more) {
+        assert!(c.is_none(), "エラーがあるのに Checked を返した");
+    } else if c.is_none() {
+        assert!(has_errors(&ds), "診断がないのに Checked がない");
+    }
     ds.extend(more);
     (file, m, c, ds)
 }
@@ -270,12 +272,7 @@ fn for_and_range() {
 
 #[test]
 fn unsupported_list() {
-    // 計画の文言は「リストには…」だが、msg::unsupported は `{what} にはまだ対応していません`
-    // （what のあとに空白）で、msg.rs のテストもその形を確かめている。msg.rs に合わせる。
-    assert_eq!(
-        errs("a = [1, 2]\n"),
-        vec!["リスト にはまだ対応していません"]
-    );
+    assert_eq!(errs("a = [1, 2]\n"), vec!["リストにはまだ対応していません"]);
 }
 
 #[test]
@@ -358,8 +355,8 @@ fn builtin_calls() {
         vec!["型が合いません：str と int"]
     );
     assert_eq!(
-        errs("print(1, flush=True)\n"),
-        vec!["print に flush という引数はありません"]
+        errs("print(1, file=1)\n"),
+        vec!["print に file という引数はありません"]
     );
     let src = "n = int(\"10\", 2)\n";
     assert_eq!(op_of(src, "int(\"10\", 2)"), "Builtin(IntFromStrBase)");
@@ -413,11 +410,11 @@ fn sys_calls_and_exit() {
     assert_eq!(op_of(src, "quit(1)"), "Builtin(Exit)");
     assert_eq!(
         errs("import sys\nsys.stdin.readline()\n"),
-        vec!["このメソッド にはまだ対応していません"]
+        vec!["このメソッドにはまだ対応していません"]
     );
     assert_eq!(
         errs("s = \"a\"\nt = s.upper()\nprint(t)\n"),
-        vec!["このメソッド にはまだ対応していません"]
+        vec!["このメソッドにはまだ対応していません"]
     );
 }
 
@@ -439,7 +436,7 @@ fn range_arguments() {
     );
     assert_eq!(
         errs("r = range(3)\n"),
-        vec!["リスト にはまだ対応していません"]
+        vec!["リストにはまだ対応していません"]
     );
     assert_eq!(
         errs("for a, b in \"ab\":\n  pass\n"),
@@ -544,7 +541,7 @@ fn checking_goes_on_after_unsupported() {
     assert_eq!(
         errs("a = [1, 2]\nb = 1 + \"x\"\n"),
         vec![
-            "リスト にはまだ対応していません",
+            "リストにはまだ対応していません",
             "+ は int と str の組み合わせに使えません"
         ]
     );
@@ -552,7 +549,7 @@ fn checking_goes_on_after_unsupported() {
     assert_eq!(
         errs("a = [1, 2]\nprint(a)\nb = a + 1\nx = 1\nx = 2.5\n"),
         vec![
-            "リスト にはまだ対応していません",
+            "リストにはまだ対応していません",
             "x は int の変数なので、float は入れられません"
         ]
     );
@@ -565,11 +562,7 @@ fn checking_goes_on_after_unsupported() {
 #[test]
 fn unsupported_constructs() {
     let one = |src: &str, what: &str| {
-        assert_eq!(
-            errs(src),
-            vec![format!("{what} にはまだ対応していません")],
-            "{src}"
-        );
+        assert_eq!(errs(src), vec![msg::unsupported(what)], "{src}");
     };
     one("d = {1: 2}\n", "辞書");
     one("s = {1, 2}\n", "集合");
@@ -969,4 +962,70 @@ fn defs_are_left_for_task_9() {
     let (c, ds) = check(&m, &file);
     assert!(c.is_none());
     assert!(ds.is_empty());
+}
+
+#[test]
+fn parse_error_poison_is_quiet() {
+    // 構文解析が診断を出した式は毒になる。check は unresolved を足さない。
+    let ds = errs("print(1 +)\n");
+    assert_eq!(ds.len(), 1, "{ds:?}");
+    assert!(ds[0].starts_with("書き方が正しくありません"), "{ds:?}");
+    assert_eq!(
+        errs("*a, b = (1, 2)\n"),
+        vec!["* による展開にはまだ対応していません"]
+    );
+    assert_eq!(
+        errs("x = 1\nprint(x +)\nx = 2.5\n"),
+        vec![
+            "書き方が正しくありません：式がありません",
+            "x は int の変数なので、float は入れられません"
+        ]
+    );
+}
+
+#[test]
+fn print_flush_and_int_base_keyword() {
+    let src = "print(1, flush=True)\n";
+    assert_eq!(op_of(src, src.trim_end()), "Builtin(Print)");
+    assert_eq!(
+        errs("print(1, flush=1)\n"),
+        vec!["型が合いません：bool と int"]
+    );
+    let src = "n = int(\"10\", base=2)\n";
+    assert_eq!(op_of(src, "int(\"10\", base=2)"), "Builtin(IntFromStrBase)");
+    assert_eq!(types(src), "n: int");
+    assert_eq!(
+        errs("n = int(1.5, base=2)\n"),
+        vec!["int は float と int の組み合わせに使えません"]
+    );
+    assert_eq!(
+        errs("n = int(\"10\", 2, base=2)\n"),
+        vec!["int の引数の数が合いません（2 個のところに 3 個）"]
+    );
+    assert_eq!(
+        errs("n = int(base=2)\n"),
+        vec!["int の引数の数が合いません（1 個のところに 0 個）"]
+    );
+}
+
+#[test]
+fn keyword_values_are_checked() {
+    assert_eq!(
+        errs("y = 1\nprint(y, flush=1 + \"a\")\n"),
+        vec!["+ は int と str の組み合わせに使えません"]
+    );
+    assert_eq!(
+        errs("print(1, zz=1 + \"a\")\n"),
+        vec![
+            "print に zz という引数はありません",
+            "+ は int と str の組み合わせに使えません"
+        ]
+    );
+    assert_eq!(
+        errs("print(1, sep=\",\", sep=1 + \"a\")\n"),
+        vec![
+            "書き方が正しくありません：`sep=` を2回以上書いています",
+            "+ は int と str の組み合わせに使えません"
+        ]
+    );
 }

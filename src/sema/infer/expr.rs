@@ -214,7 +214,8 @@ impl Infer {
     }
 
     /// 関数の呼び出し。**Task 9 がここを書き換える**（インスタンスを作り、`OpImpl::Call` を書く）。
-    /// 今は引数の式だけをたどり、診断を出さずに毒を返す。
+    /// 今は引数の式だけをたどり、診断を出さずに毒を返す（毒があるので check は Checked を
+    /// 作らない）。
     pub(super) fn infer_user_call(&mut self, _e: &Expr, _def: NodeId, args: &[Arg]) -> Type {
         for a in args {
             match a {
@@ -223,7 +224,6 @@ impl Infer {
                 }
             }
         }
-        self.incomplete = true;
         self.poison()
     }
 
@@ -298,12 +298,13 @@ impl Infer {
                     out.pos.push((self.expr(x), x.span));
                 }
                 Arg::Keyword(k, x) => {
+                    // 受け付けない引数の値も、中の誤りを見つけるためにたどる。
+                    let t = self.expr(x);
                     if !kws.contains(&k.name.as_str()) {
                         self.error(msg::unknown_kw(fname, &k.name), k.span);
                     } else if out.kw.iter().any(|(n, _, _)| *n == k.name) {
                         self.error(msg::syntax(&msg::detail_repeated_kw(&k.name)), k.span);
                     } else {
-                        let t = self.expr(x);
                         out.kw.push((k.name.clone(), t, x.span));
                     }
                 }
@@ -354,10 +355,10 @@ impl Infer {
             // for の反復対象の range は stmt.rs が扱う。ほかの場所ではリストになる。
             return self.unsupported("リスト", e.span);
         }
-        let kws: &[&str] = if b == Builtin::Print {
-            &["sep", "end"]
-        } else {
-            &[]
+        let kws: &[&str] = match b {
+            Builtin::Print => &["sep", "end", "flush"],
+            Builtin::Int => &["base"],
+            _ => &[],
         };
         let Some(CallArgs { pos, kw }) = self.call_args(name, args, kws, false) else {
             return self.poison();
@@ -367,8 +368,10 @@ impl Infer {
         }
         let (call, t) = match b {
             Builtin::Print => {
-                for (_, t, span) in &kw {
-                    self.expect_str_kw(t, *span);
+                for (k, t, span) in &kw {
+                    // flush= は型だけを確かめる（入力を読む前と終わりに必ず出力を流す）。
+                    let want = if k == "flush" { Type::Bool } else { Type::Str };
+                    self.expect_kw(t, *span, &want);
                 }
                 (BuiltinCall::Print, Type::None)
             }
@@ -389,6 +392,16 @@ impl Infer {
                 }
                 (BuiltinCall::Exit, Type::None)
             }
+            Builtin::Int if !kw.is_empty() => {
+                // int(s, base=b)。位置引数でも base を渡していれば、引数が多すぎる。
+                if pos.len() == 2 {
+                    self.error(msg::arg_count(name, 2, 3), e.span);
+                    return self.poison();
+                }
+                let base = (kw[0].1.clone(), kw[0].2);
+                self.int_with_base(e, &[pos[0].clone(), base]);
+                (BuiltinCall::IntFromStrBase, Type::Int)
+            }
             Builtin::Int if pos.len() == 2 => {
                 self.int_with_base(e, &pos);
                 (BuiltinCall::IntFromStrBase, Type::Int)
@@ -406,12 +419,12 @@ impl Infer {
         t
     }
 
-    /// print の `sep=`・`end=` は str。
-    fn expect_str_kw(&mut self, t: &Type, span: Span) {
+    /// print の `sep=`・`end=` は str、`flush=` は bool。
+    fn expect_kw(&mut self, t: &Type, span: Span, want: &Type) {
         if self.is_poisoned(t) {
             return;
         }
-        if let Err(err) = self.store.unify(&Type::Str, t, span) {
+        if let Err(err) = self.store.unify(want, t, span) {
             self.mismatch(&err.left, &err.right, span, None);
         }
     }

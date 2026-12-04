@@ -5,6 +5,9 @@
 //!   `range(...)` の呼び出しとその `range` である（値を持たないので型がない）。
 //! - `Body::ops` の鍵は、単項・二項演算子、`and`・`or`、比較、呼び出し、添字の式の id。
 //!   `x += v` は文の id（`Stmt::id`）を鍵にする。
+//! - `print` の名前つき引数は `sep=`・`end=`・`flush=`。`flush=` は型（bool）を確かめただけで、
+//!   生成するコードでは飛ばす（ランタイムは入力を読む前と終わりに必ず出力を流す）。
+//! - `BuiltinCall::IntFromStrBase` の base は、2番目の位置引数か、名前つき引数 `base=` のどちらか。
 
 use std::collections::HashMap;
 

@@ -24,6 +24,11 @@ use crate::source::{SourceFile, Span};
 use crate::syntax::ast::{BinOp, CmpOp, Module, NodeId, UnaryOp};
 
 /// 名前解決と型推論をする。エラーがあれば None。診断は主ラベルの位置の順に並べる。
+///
+/// 返す診断は名前解決と型推論のものだけで、構文解析の診断は含まない。構文の診断がある構文木
+/// でも、型推論が困らなければ Some(Checked) を返すことがある（`a if c else b` の習慣の注意など）。
+/// 呼ぶ側は、構文の診断にエラーがあれば Checked を使わないこと。構文のエラーで壊れた式
+/// （`ExprKind::Error` など）が残っていれば None を返し、診断は足さない。
 pub fn check(module: &Module, src: &SourceFile) -> (Option<Checked>, Vec<Diagnostic>) {
     let (res, mut diags) = resolve(module, src);
     let mut inf = Infer::new(res);
@@ -32,7 +37,9 @@ pub fn check(module: &Module, src: &SourceFile) -> (Option<Checked>, Vec<Diagnos
     inf.report_unresolved();
     diags.append(&mut inf.diags);
     let mut checked = None;
-    if !has_errors(&diags) && !inf.incomplete {
+    // 毒は、どこかで診断を出した式にだけ作る。構文の診断は diags に入らないので、毒が
+    // あれば構文のエラーがある。そのときは unresolved を足さずに None を返す。
+    if !has_errors(&diags) && inf.poison.is_empty() {
         match inf.into_checked() {
             Ok(c) => checked = Some(c),
             Err(span) => diags.push(Diagnostic::error(msg::unresolved(), span)),
@@ -133,10 +140,9 @@ pub(super) struct Infer {
     /// 今たどっているコードの slots の番号。
     pub(super) cur: usize,
     pending: Vec<Deferred>,
-    /// 毒の型変数。代表が決まっていなければ、その代表も毒とみなす。
+    /// 毒の型変数。代表が決まっていなければ、その代表も毒とみなす。1つでもあれば
+    /// Checked を作らない。
     poison: Vec<TyVar>,
-    /// Task 8 だけ：関数の呼び出しを検査できないので、Checked を作らない（Task 9 で消す）。
-    pub(super) incomplete: bool,
 }
 
 impl Infer {
@@ -150,7 +156,6 @@ impl Infer {
             cur: 0,
             pending: Vec::new(),
             poison: Vec::new(),
-            incomplete: false,
         }
     }
 
