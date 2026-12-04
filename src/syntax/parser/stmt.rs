@@ -84,6 +84,7 @@ impl Parser {
     }
 
     fn diag_at(&mut self, message: String, span: Span) {
+        self.syntax_errors += 1;
         self.diags.push(Diagnostic::error(message, span));
     }
 
@@ -129,6 +130,16 @@ impl Parser {
     /// ヘッダが読めなかった複合文を、ブロックごと読み飛ばして Error にする。
     fn recover_compound(&mut self, start: Span) -> Stmt {
         self.skip_stmt_rest();
+        self.error_stmt(start)
+    }
+
+    /// if・while・for のヘッダが読めなかったとき。続く elif・else も読み飛ばす。
+    fn recover_with_clauses(&mut self, start: Span, elif: bool) -> Stmt {
+        self.skip_stmt_rest();
+        while self.at_kw(Keyword::Else) || (elif && self.at_kw(Keyword::Elif)) {
+            self.bump();
+            self.skip_stmt_rest();
+        }
         self.error_stmt(start)
     }
 
@@ -187,10 +198,7 @@ impl Parser {
             self.diag_at(msg::expected_block(), start);
         } else if self.at_compound_start() {
             self.error_here(&msg::detail_compound_in_line());
-            self.skip_line();
-            if self.peek() == &TokenKind::Newline {
-                self.bump();
-            }
+            self.skip_stmt_rest();
             let s = self.error_stmt(start);
             stmts.push(s);
         } else {
@@ -207,11 +215,11 @@ impl Parser {
         let mut branches = Vec::new();
         loop {
             self.bump(); // if か elif
-            let n = self.diags.len();
+            let n = self.syntax_errors;
             let cond = self.parse_expr();
             self.expect_op(Op::Colon);
-            if self.diags.len() > n {
-                return self.recover_compound(start);
+            if self.syntax_errors > n {
+                return self.recover_with_clauses(start, true);
             }
             let body = self.parse_suite();
             branches.push((cond, body));
@@ -222,10 +230,10 @@ impl Parser {
         let mut orelse = None;
         if self.at_kw(Keyword::Else) {
             self.bump();
-            let n = self.diags.len();
+            let n = self.syntax_errors;
             self.expect_op(Op::Colon);
-            if self.diags.len() > n {
-                return self.recover_compound(start);
+            if self.syntax_errors > n {
+                return self.recover_with_clauses(start, true);
             }
             orelse = Some(self.parse_suite());
         }
@@ -245,11 +253,11 @@ impl Parser {
     fn parse_while(&mut self) -> Stmt {
         let start = self.span();
         self.bump();
-        let n = self.diags.len();
+        let n = self.syntax_errors;
         let cond = self.parse_expr();
         self.expect_op(Op::Colon);
-        if self.diags.len() > n {
-            return self.recover_compound(start);
+        if self.syntax_errors > n {
+            return self.recover_with_clauses(start, false);
         }
         let body = self.parse_suite();
         // else は診断して読み飛ばし、ループそのものは残す。
@@ -260,14 +268,14 @@ impl Parser {
     fn parse_for(&mut self) -> Stmt {
         let start = self.span();
         self.bump();
-        let n = self.diags.len();
+        let n = self.syntax_errors;
         let target = self.parse_target_list();
         self.check_target(&target, true);
         self.expect_kw(Keyword::In);
         let iter = self.parse_exprlist();
         self.expect_op(Op::Colon);
-        if self.diags.len() > n {
-            return self.recover_compound(start);
+        if self.syntax_errors > n {
+            return self.recover_with_clauses(start, false);
         }
         let body = self.parse_suite();
         self.skip_loop_else("for の else");
@@ -296,7 +304,7 @@ impl Parser {
 
     fn parse_def(&mut self, start: Span, decorators: Vec<Expr>) -> Stmt {
         self.bump(); // def
-        let n = self.diags.len();
+        let n = self.syntax_errors;
         let Some(name) = self.take_name() else {
             return self.recover_compound(start);
         };
@@ -323,7 +331,7 @@ impl Parser {
         }
         let ret = self.eat_op(Op::Arrow).then(|| self.parse_type());
         self.expect_op(Op::Colon);
-        if self.diags.len() > n {
+        if self.syntax_errors > n {
             return self.recover_compound(start);
         }
         let body = self.parse_suite();
@@ -379,9 +387,9 @@ impl Parser {
     fn parse_simple_line(&mut self, out: &mut Vec<Stmt>) {
         loop {
             let start = self.span();
-            let n = self.diags.len();
+            let n = self.syntax_errors;
             let kind = self.parse_simple();
-            let mut ok = self.diags.len() == n;
+            let mut ok = self.syntax_errors == n;
             if ok && !self.at_stmt_end() {
                 self.error_here(&msg::detail_trailing());
                 ok = false;
@@ -957,5 +965,73 @@ mod tests {
         let (d, ds) = md("if a b:\n  x = 1\ny = 2");
         assert_eq!(d, "<error>\n(assign y 2)");
         assert_eq!(ds.len(), 1, "{ds:?}");
+    }
+
+    #[test]
+    fn habits_do_not_break_statements() {
+        assert_eq!(
+            md("x = lambda y: y\nprint(x)"),
+            (
+                "(assign x (lambda (y) y))\n(call print x)".into(),
+                vec!["lambda は使えません".into()]
+            )
+        );
+        assert_eq!(
+            md("y = a if c else b"),
+            (
+                "(assign y (if c a else b))".into(),
+                vec!["a if c else b の形は使えません".into()]
+            )
+        );
+        let (d, ds) = md("if (a if c else b):\n  z = 1\n");
+        assert_eq!(d, "(if (if c a else b) [(assign z 1)])");
+        assert_eq!(ds.len(), 1, "{ds:?}");
+        let (d, ds) = md("while (a if c else b):\n  z = 1\n");
+        assert_eq!(d, "(while (if c a else b) [(assign z 1)])");
+        assert_eq!(ds.len(), 1, "{ds:?}");
+        let (d, ds) = md("for i in (a if c else b):\n  z = 1\n");
+        assert_eq!(d, "(for i (if c a else b) [(assign z 1)])");
+        assert_eq!(ds.len(), 1, "{ds:?}");
+        let (d, ds) = md("def f(a=(x if c else y)):\n  z = 1\n");
+        assert_eq!(d, "(def f (a=(if c x else y)) [(assign z 1)])");
+        assert_eq!(ds.len(), 1, "{ds:?}");
+    }
+
+    #[test]
+    fn one_diagnostic_per_failure() {
+        let (d, ds) = md("if a: for i in b:\n  x\ny = 1\n");
+        assert_eq!(d, "(if a [<error>])\n(assign y 1)");
+        assert_eq!(ds.len(), 1, "{ds:?}");
+        let (d, ds) = md("if a b:\n  x\nelse:\n  y\nz = 1\n");
+        assert_eq!(d, "<error>\n(assign z 1)");
+        assert_eq!(ds.len(), 1, "{ds:?}");
+        let (d, ds) = md("if a:\n  x\nelif b c:\n  y\nelse:\n  w\nz = 1\n");
+        assert_eq!(d, "<error>\n(assign z 1)");
+        assert_eq!(ds.len(), 1, "{ds:?}");
+        let (d, ds) = md("while a b:\n  x\nelse:\n  y\nz = 1\n");
+        assert_eq!(d, "<error>\n(assign z 1)");
+        assert_eq!(ds.len(), 1, "{ds:?}");
+        let (d, ds) = md("for i in a b:\n  x\nelse:\n  y\nz = 1\n");
+        assert_eq!(d, "<error>\n(assign z 1)");
+        assert_eq!(ds.len(), 1, "{ds:?}");
+        assert_eq!(md("if a: raise E\nz = 1").1.len(), 1);
+        assert_eq!(md("if a: del x\nz = 1").1.len(), 1);
+        assert_eq!(
+            md("if a: raise E\nz = 1").0,
+            "(if a [<error>])\n(assign z 1)"
+        );
+    }
+
+    #[test]
+    fn eof_in_unfinished_constructs() {
+        assert_eq!(md("if a:\n  x").0, "(if a [x])");
+        assert!(md("if a:\n  x").1.is_empty());
+        assert_eq!(
+            md("def f():").1,
+            vec!["インデントされたブロックがありません".to_string()]
+        );
+        assert_eq!(md("@cache").1.len(), 1);
+        assert_eq!(md("@").1.len(), 2);
+        assert_eq!(md("@cache\nx = 1").1.len(), 1);
     }
 }

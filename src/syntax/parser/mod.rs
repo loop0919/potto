@@ -24,6 +24,8 @@ pub(crate) struct Parser {
     pos: usize,
     diags: Vec<Diagnostic>,
     next_id: u32,
+    /// 読めなかった箇所の数。習慣の注意（lambda など）は数えない。
+    syntax_errors: usize,
 }
 
 impl Parser {
@@ -40,6 +42,7 @@ impl Parser {
             pos: 0,
             diags: Vec::new(),
             next_id: 0,
+            syntax_errors: 0,
         }
     }
 
@@ -117,6 +120,7 @@ impl Parser {
 
     pub(crate) fn error_here(&mut self, detail: &str) {
         let span = self.span();
+        self.syntax_errors += 1;
         self.diags
             .push(Diagnostic::error(msg::syntax(detail), span));
     }
