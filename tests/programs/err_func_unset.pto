@@ -1,0 +1,7 @@
+def g():
+    return f(1)
+
+
+print("start")
+print(g())
+f = x => x

@@ -30,6 +30,8 @@ pub enum Builtin {
     Enumerate,
     Zip,
     Reversed,
+    Map,
+    Filter,
 }
 
 impl Builtin {
@@ -61,6 +63,9 @@ impl Builtin {
             // 始まりの番号は、位置でも start= でもよい。
             Builtin::Enumerate => (1, Some(2)),
             Builtin::Zip => (1, None),
+            // 関数と、繰り返し1つ以上（map）か1つ（filter）。
+            Builtin::Map => (2, None),
+            Builtin::Filter => (2, Some(2)),
         }
     }
 
@@ -95,6 +100,8 @@ impl Builtin {
             Builtin::Enumerate => "enumerate",
             Builtin::Zip => "zip",
             Builtin::Reversed => "reversed",
+            Builtin::Map => "map",
+            Builtin::Filter => "filter",
         }
     }
 }
@@ -130,6 +137,8 @@ pub fn builtin_by_name(name: &str) -> Option<Builtin> {
         "enumerate" => Builtin::Enumerate,
         "zip" => Builtin::Zip,
         "reversed" => Builtin::Reversed,
+        "map" => Builtin::Map,
+        "filter" => Builtin::Filter,
         _ => return None,
     })
 }
@@ -169,7 +178,9 @@ mod tests {
         assert_eq!(builtin_by_name("dict"), Some(Builtin::Dict));
         assert_eq!(builtin_by_name("sum"), Some(Builtin::Sum));
         assert_eq!(builtin_by_name("sorted"), Some(Builtin::Sorted));
-        assert_eq!(builtin_by_name("map"), None);
+        assert_eq!(builtin_by_name("map"), Some(Builtin::Map));
+        assert_eq!(builtin_by_name("filter"), Some(Builtin::Filter));
+        assert_eq!(builtin_by_name("lambda"), None);
         assert_eq!(builtin_by_name("sys"), None);
     }
 }

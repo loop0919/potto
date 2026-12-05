@@ -3,10 +3,10 @@
 //! - `collect_defs` が、モジュール直下の def ごとに、引数の型と戻り値の型を作る（新しい型変数で、
 //!   型注釈があればその型と単一化する）。既定値の定数の型は、渡されたかどうかにかかわらず、引数の
 //!   型と単一化する（`def f(a, k=0)` の k は int）。
-//! - 使う関数は、モジュール直下のコードから、呼び出しをたどって届く def。def の本体ごとに呼び出す
-//!   名前（`Ref::Func`）を集め、幅優先でたどる。def ごとにコード（slot）を1つ作る。使わない
-//!   関数の slot は `report_unresolved` が false で、診断は出すが、既定の型を入れず、unresolved も
-//!   出さず、Checked にも入れない。
+//! - 使う関数は、モジュール直下のコードから、def を指す名前をたどって届く def。def の本体ごとに
+//!   呼び出す名前と値として使う名前（`Ref::Func`）を集め、幅優先でたどる。def ごとにコード（slot）を
+//!   1つ作る。使わない関数の slot は `report_unresolved` が false で、診断は出すが、既定の型を入れず、
+//!   unresolved も出さず、Checked にも入れない。
 //! - def の本体は1回だけ、def 文の位置（`def_stmt`）で、その def の slot で検査する。最後まで
 //!   到達できる使う関数の戻り値が None でもよいかは、呼び出しで型が決まってから確かめる
 //!   （`fall_off_end`、mod.rs の `fall_off_round`）。
@@ -147,15 +147,13 @@ impl<'a> Infer<'a> {
         used
     }
 
-    /// 文の並びの中で呼び出す def（呼び出しの関数の位置にある、def を指す名前 `Ref::Func`）を
-    /// out に足す。def 文の中には入らない（モジュール直下の def の本体は `used_defs` がたどり、
-    /// 入れ子の def は名前解決が報告した）。値として使う名前（`g = f`、`print(f)`）は、まだ
-    /// 対応していないので数えない。Task 11 で値としての参照を足す。
+    /// 文の並びの中で def を指す名前（`Ref::Func`）を out に足す。呼び出しの関数の位置の名前も、
+    /// 値として使う名前（`g = f`、`map(f, a)`）も数える。def 文の中には入らない（モジュール直下の
+    /// def の本体は `used_defs` がたどり、入れ子の def は名前解決が報告した）。
     fn func_refs(&self, ss: &[Stmt], out: &mut VecDeque<NodeId>) {
         each_expr_in(ss, &mut |e| {
-            if let ExprKind::Call { func, .. } = &e.kind
-                && let ExprKind::Name(_) = func.kind
-                && let Some(Ref::Func(d)) = self.res.refs.get(&func.id)
+            if let ExprKind::Name(_) = e.kind
+                && let Some(Ref::Func(d)) = self.res.refs.get(&e.id)
             {
                 out.push_back(*d);
             }
@@ -190,6 +188,12 @@ impl<'a> Infer<'a> {
         let (ret, func) = (info.ret.clone(), info.func);
         let name = f.name.name.as_str();
         let names: Vec<&str> = f.params.iter().map(|p| p.name.name.as_str()).collect();
+        // 引数には、関数の値を置ける（value.rs）。
+        for a in args {
+            if let Arg::Positional(x) | Arg::Keyword(_, x) = a {
+                self.allow_func(x);
+            }
+        }
         let Some(CallArgs { pos, kw, bad }) = self.call_args(name, args, &names, Allow::Plain)
         else {
             return self.bad_call(&params);
@@ -717,18 +721,29 @@ mod tests {
 
     #[test]
     fn function_as_value() {
-        let want = vec!["関数を値として使うことにはまだ対応していません"];
-        assert_eq!(errs("def f():\n  return 1\ng = f\n"), want);
-        assert_eq!(errs("def f():\n  return 1\nprint(f)\n"), want);
-        assert_eq!(errs("def f(x):\n  return x\nprint(f(f))\n"), want);
-        // 関数の本体の中でも。
+        // def の名前は値として使える。値として使う def も使う関数（Checked::functions に入る）。
+        assert_eq!(
+            funcs("def f(x):\n  return x + 1\ng = f\nprint(g(1))\n"),
+            "f(int) -> int"
+        );
+        assert_eq!(
+            funcs("def f(x):\n  return x + 1\ndef h():\n  return list(map(f, [1]))\nprint(h())\n"),
+            "f(int) -> int\nh() -> list[int]"
+        );
+        // 値を置けない場所（print の引数など）では、関数の値の誤り。関数の本体の中でも。
+        let escape = vec!["関数の値をここには入れられません"];
+        assert_eq!(errs("def f():\n  return 1\nprint(f)\n"), escape);
         assert_eq!(
             errs("def f():\n  return 1\ndef g(x):\n  print(f)\ng(1)\ng(2)\n"),
-            want
+            escape
         );
-        // 値として使うだけの関数は使う関数ではない。引数の型が決まらなくても、診断を重ねない。
-        assert_eq!(errs("def f(x):\n    return x\n\n\nprint(f)\n"), want);
-        assert_eq!(errs("def f(x):\n    return x\n\n\ng = f\n"), want);
+        // 誤りの値として使った関数の引数の型が決まらなくても、診断を重ねない。
+        assert_eq!(errs("def f(x):\n    return x\n\n\nprint(f)\n"), escape);
+        // 呼ばずに値として使うだけなら、引数の型が決まらない。
+        assert_eq!(
+            errs("def f(x):\n    return x\n\n\ng = f\n"),
+            vec!["型が決まりません"]
+        );
     }
 
     #[test]

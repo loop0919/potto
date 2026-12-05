@@ -157,6 +157,12 @@ pub fn iter_value(what: &str) -> String {
 pub fn iter_value_help() -> String {
     "何度も使うなら list(...) で包んでください".to_string()
 }
+pub fn func_escape() -> String {
+    "関数の値をここには入れられません".to_string()
+}
+pub fn func_escape_help() -> String {
+    "関数の値は、引数に渡すか、一度だけ代入する変数に入れて使います".to_string()
+}
 pub fn tuple_index(i: i64, n: usize) -> String {
     format!("添字 {i} は長さ {n} のタプルの範囲外です")
 }
@@ -440,6 +446,7 @@ mod tests {
             iter_value("ジェネレータ式"),
             "ジェネレータ式の値は、for や sum などにそのまま渡してください"
         );
+        assert_eq!(func_escape(), "関数の値をここには入れられません");
         // what が ASCII の文字で終わるときだけ、あとに空白を入れる。
         assert_eq!(unsupported("リスト"), "リストにはまだ対応していません");
         assert_eq!(unsupported("f 文字列"), "f 文字列にはまだ対応していません");

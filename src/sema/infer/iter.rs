@@ -2,13 +2,14 @@
 //! 繰り返しの値の置き場所の検査。
 //!
 //! - 繰り返しの値（型が `Iterator` の値。`d.keys()`、`for` の外の `range(...)`、`enumerate`・`zip`・
-//!   `reversed` の結果）は、それをそのまま受け取る場所にだけ置ける（判断1）：`for` の反復対象、`in` の
-//!   右辺、`print(*x)` の x、分解の右辺、繰り返しを受け取る引数（`a.extend(x)`、`a += x`、`list(x)`・
-//!   `sorted(x)`・`sum(x)` など、`enumerate(x)`、`zip(x, y)`）。式をたどるときに、その場所の式を
-//!   `consume` で覚える。
+//!   `reversed`・`map`・`filter` の結果）は、それをそのまま受け取る場所にだけ置ける（判断1）：`for` の
+//!   反復対象、`in` の右辺、`print(*x)` の x、分解の右辺、繰り返しを受け取る引数（`a.extend(x)`、
+//!   `a += x`、`list(x)`・`sorted(x)`・`sum(x)` など、`enumerate(x)`、`zip(x, y)`、`map(f, x, y)`・
+//!   `filter(f, x)` の x と y）。式をたどるときに、その場所の式を `consume` で覚える。
 //! - 繰り返しを受け取る組み込み関数は、要素の型を `elem_of` で決め、結果の型をすぐに返す。要素の型で
 //!   決まること（sum の結果が int か float か、sorted・min・max の要素を並べられるか）は、要素の型が
-//!   決まるまで待つ規則にする（`Rule::Call(Builtin::Sum)`、`Rule::Orderable`）。`reversed(x)` と
+//!   決まるまで待つ規則にする（`Rule::Call(Builtin::Sum)`、`Rule::Orderable`）。`key=` があれば、
+//!   並べられるかを確かめるのは key の戻り値の型（value.rs の `key_arg`）。`reversed(x)` と
 //!   `dict(x)` は、x の型の先頭が決まるまで待つ（`reversed` はリスト・文字列・可変長タプルだけ、`dict` は
 //!   辞書なら複製）。
 //! - 繰り返しの値を作るかもしれない式（`d.keys()` などの呼び出し）は `note_iter_value` で覚える。
@@ -132,8 +133,8 @@ impl Infer<'_> {
     }
 
     /// 繰り返しを受け取る組み込み関数（`list`・`tuple`・`set`・`dict`・`sorted`・`sum`・繰り返し1つの
-    /// `min`・`max`・`any`・`all`・`enumerate`・`zip`・`reversed`）の呼び出し e。`pos`・`kw` はたどった
-    /// 引数（数は確かめた）。
+    /// `min`・`max`・`any`・`all`・`enumerate`・`zip`・`reversed`・`map`・`filter`）の呼び出し e。
+    /// `pos`・`kw` はたどった引数（数は確かめた）。
     pub(super) fn iter_builtin(
         &mut self,
         e: &Expr,
@@ -143,15 +144,22 @@ impl Infer<'_> {
         kw: &[(String, Type, Span)],
     ) -> Type {
         use BuiltinCall as C;
-        // 繰り返すものを受け取る引数（zip はすべての位置引数、ほかは最初）には、繰り返しの値を
-        // そのまま置ける。
-        let n = if b == Builtin::Zip { pos.len() } else { 1 };
+        // 繰り返すものを受け取る引数（zip はすべての位置引数、map・filter は関数の後のすべての位置
+        // 引数、ほかは最初）には、繰り返しの値をそのまま置ける。
+        let (skip, n) = match b {
+            Builtin::Zip => (0, pos.len()),
+            Builtin::Map | Builtin::Filter => (1, pos.len()),
+            _ => (0, 1),
+        };
         let positional = args.iter().filter_map(|a| match a {
             Arg::Positional(x) => Some(x),
             _ => None,
         });
-        for x in positional.take(n) {
+        for x in positional.take(n).skip(skip) {
             self.consume(x);
+        }
+        if matches!(b, Builtin::Map | Builtin::Filter) {
+            return self.map_filter(e, b, pos);
         }
         let Some((x, span)) = pos.first().cloned() else {
             return self.empty_container(e, b);
@@ -182,18 +190,18 @@ impl Infer<'_> {
                         (C::Set, Type::set(elem))
                     }
                     Builtin::Sorted => {
-                        if let Some((_, t, span)) = kw.first()
+                        if let Some((_, t, span)) = kw.iter().find(|(k, _, _)| k == "reverse")
                             && !self.is_poisoned(t)
                             && let Err(d) = self.bool_arg(&(t.clone(), *span))
                         {
                             self.diags.push(d);
                         }
-                        self.rule_at(None, e.span, Rule::Orderable(b), both);
+                        self.orderable_or_key(b, both, kw, e.span);
                         (C::Sorted, Type::list(elem))
                     }
                     Builtin::Sum => (C::Sum, self.rule(e.id, e.span, Rule::Call(b), both)),
                     Builtin::Min | Builtin::Max => {
-                        self.rule_at(None, e.span, Rule::Orderable(b), both);
+                        self.orderable_or_key(b, both, kw, e.span);
                         let c = if b == Builtin::Min {
                             C::MinIter
                         } else {
@@ -221,6 +229,42 @@ impl Infer<'_> {
             }
         };
         self.put_op(e.id, OpImpl::Builtin(call));
+        t
+    }
+
+    /// sorted と繰り返し1つの min・max。`key=` があれば key の戻り値の型を、なければ要素の型を
+    /// 並べられるか確かめる。`both` は繰り返すものと要素の型。
+    fn orderable_or_key(
+        &mut self,
+        b: Builtin,
+        both: Vec<(Type, Span)>,
+        kw: &[(String, Type, Span)],
+        span: Span,
+    ) {
+        match kw.iter().find(|(k, _, _)| k == "key") {
+            Some((_, t, at)) => self.key_arg(b, &both[1].0, &(t.clone(), *at)),
+            None => {
+                self.rule_at(None, span, Rule::Orderable(b), both);
+            }
+        }
+    }
+
+    /// `map(f, x, ...)` と `filter(f, x)`。f は、要素の型を受け取る関数。map は f の戻り値の、filter は
+    /// x の要素の繰り返しの値を作る。
+    fn map_filter(&mut self, e: &Expr, b: Builtin, pos: &[(Type, Span)]) -> Type {
+        let elems: Vec<Type> = pos[1..]
+            .iter()
+            .map(|(t, span)| self.elem_of(t, *span))
+            .collect();
+        let Some(ret) = self.func_arg(elems.clone(), &pos[0]) else {
+            return self.poison();
+        };
+        let (call, t, what) = match b {
+            Builtin::Map => (BuiltinCall::Map, Type::iter(ret), "map"),
+            _ => (BuiltinCall::Filter, Type::iter(elems[0].clone()), "filter"),
+        };
+        self.put_op(e.id, OpImpl::Builtin(call));
+        self.note_iter_value(e, what);
         t
     }
 

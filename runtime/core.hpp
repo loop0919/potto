@@ -47,6 +47,7 @@ inline constexpr std::string_view pow_no_inverse = "pow の逆元がありませ
 inline constexpr std::string_view negative_float_pow = "負の数を小数で累乗できません";
 inline constexpr std::string_view float_overflow = "小数があふれました";
 inline constexpr std::string_view out_of_memory = "メモリが足りません";
+inline constexpr std::string_view func_unset = "関数を入れる前の変数を呼びました";
 
 inline constexpr std::string_view pop_empty = "空のリストから取り出せません";
 
@@ -71,6 +72,10 @@ inline constexpr std::string_view set_changed_in_iteration = "繰り返しの途
 inline Str empty_min_max(std::string_view f) { return Str(f) + " に空の並びを渡しました"; }
 inline Str unpack_count(i64 expected, i64 actual) {
   return "値の数が合いません（" + std::to_string(expected) + " 個のところに " + std::to_string(actual) + " 個）";
+}
+// 繰り返しの値の分解で、要素が expected 個より多い（数えるのは expected + 1 個まで。Python と同じく残りは取り出さない）。
+inline Str unpack_too_many(i64 expected) {
+  return "値の数が合いません（" + std::to_string(expected) + " 個のところに " + std::to_string(expected + 1) + " 個以上）";
 }
 inline Str bad_int(std::string_view s) { return "\"" + Str(s) + "\" は整数として読めません"; }
 inline Str bad_float(std::string_view s) { return "\"" + Str(s) + "\" は小数として読めません"; }
@@ -135,6 +140,21 @@ struct LineGuard {
   int saved = cur_line;
   ~LineGuard() { cur_line = saved; }
 };
+
+// 関数の値を入れるモジュールの変数（std::function）の初めの値。代入より前に def の中から呼ぶと（Python の
+// NameError）、空の std::function の例外の代わりに、呼んだ行で止まる。
+template <class F>
+struct UnsetFunc;
+template <class R, class... P>
+struct UnsetFunc<std::function<R(P...)>> {
+  static std::function<R(P...)> make() {
+    return [](P...) -> R { fail(msg::func_unset); };
+  }
+};
+template <class F>
+F unset_func() {
+  return UnsetFunc<F>::make();
+}
 
 }  // namespace pt
 

@@ -1,0 +1,106 @@
+# 無名関数と、関数を値として渡すこと。
+k = 10
+add_k = x => x + k
+print(add_k(1))
+k = 20
+# 取り込んだ変数は、呼んだときの値を読む（Python と同じ）。
+print(add_k(1))
+
+
+def apply(f, x):
+    return f(x)
+
+
+def sq(x):
+    return x * x
+
+
+# 同じ型 (int) => int の無名関数と def の名前。
+print(apply(x => x + 1, 2), apply(sq, 5))
+
+
+def apply_len(f, a):
+    return f(a)
+
+
+print(apply_len(len, "abc"), apply_len(len, "hello"))
+print((x => x + 1)(2))
+add = (a, b) => a * 10 + b
+print(add(3, 4))
+seven = () => 7
+print(seven())
+print(list(map((a, b) => a + b, [1, 2, 3], [10, 20])))
+print(list(map(x => x * 2, range(4))))
+print(list(filter(x => x % 3 == 0, range(10))))
+print(list(map(str, [1, 2])), list(map(int, ["7", "8"])), list(map(float, ["1.5"])))
+print(sum(map(abs, [-1, 2, -3])), list(map(len, ["", "ab"])), list(map(bool, [0, 3])))
+print(list(map(sorted, ["cba", "fed"])), list(map(max, [[1, 5], [7, 2]])), list(map(sum, [[1.5, 2.0]])))
+print(list(map(list, ["ab"])), list(map(tuple, [[1, 2]])), list(map(set, [[3, 3]])))
+print(list(map(ord, "AB")), list(map(chr, [97, 98])), list(map(min, [(4, 2)])))
+
+
+# 関数の中で、引数の関数を呼ぶ再帰。
+def rec(f, n):
+    if n == 0:
+        return 0
+    return f(n) + rec(f, n - 1)
+
+
+print(rec(x => x * x, 4))
+
+
+# 引数を取り込む無名関数。
+def outer(n):
+    g = x => x * n
+    return list(map(g, [1, 2, 3]))
+
+
+print(outer(3))
+for i in range(3):
+    h = x => x + i
+    print(h(100))
+
+
+# map と filter は、取り出すたびに関数を呼ぶ。
+def show(x):
+    print("map", x)
+    return x * 2
+
+
+for v in map(show, [1, 2]):
+    print("got", v)
+for v in filter(x => show(x) > 2, [1, 2, 3]):
+    print("kept", v)
+
+count = [0]
+
+
+def tick(x):
+    count[0] += 1
+    return x
+
+
+print(sum(map(tick, [1, 2, 3])), count[0])
+print(*map(x => x * x, [1, 2, 3]))
+print(" ".join(map(str, [4, 5])))
+print(3 in map(x => x + 1, [1, 2]), 9 in map(x => x + 1, [1, 2]))
+n, m = map(int, "6 7".split())
+print(n * m)
+
+# 関数の値の呼び出しは、利用者の関数の呼び出しと同じに扱う（先に読んだ要素はコピーして持つ）。
+grid = [[1, 2], [3, 4]]
+popper = x => grid.pop()
+print(grid[1][0] + popper(0)[0], grid)
+words = ["ab", "cd"]
+cut = x => words.pop()
+print(words[1][0] + cut(0), words)
+
+
+def total(xs, f):
+    s = 0
+    for x in xs:
+        s += f(x)
+    return s
+
+
+print(total([1, 2, 3], x => x * 10), total([1, 2], sq))

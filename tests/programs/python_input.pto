@@ -1,0 +1,8 @@
+# expect: python
+n, m = map(int, input().split())
+a = list(map(int, input().split()))
+x, y = input().split()
+print(n + m, x + y)
+print(" ".join(map(str, a)))
+print(*a)
+print(sum(a), max(a), min(a), sorted(a, reverse=True))

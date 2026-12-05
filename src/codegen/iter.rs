@@ -1,7 +1,7 @@
 //! 繰り返しの生成。`each` は、繰り返すもの1つを回す C++ のループを書く唯一の場所である
 //! （`for`、`print(*x)`、リストへの `+=`、繰り返しの値の `in`）。繰り返しを作る・受け取る組み込み関数
-//! （`list`・`sorted`・`sum`・`enumerate`・`zip` など、`iter_builtin`）は、ループを書かずに、
-//! runtime/iter.hpp の関数に繰り返し（`source`）を渡す。
+//! （`list`・`sorted`・`sum`・`enumerate`・`zip`・`map`・`filter` など、`iter_builtin`）は、ループを
+//! 書かずに、runtime/iter.hpp の関数に繰り返し（`source`）を渡す。`key=` は名前で探す。
 //!
 //! - `range(...)` は計画1のループ（`range_for`）にする。
 //! - リスト・可変長タプル・文字列・辞書（キー）・集合は `pt::iter` の `next(out)` で回す。リストの
@@ -16,6 +16,7 @@
 
 use super::expr::{Use, arg_expr, as_int, range_args, wrap};
 use super::names::{cpp_type, int_lit, str_lit};
+use super::value::one_arg;
 use super::{Gen, Mode};
 use crate::sema::checked::BuiltinCall;
 use crate::sema::types::Type;
@@ -47,8 +48,9 @@ pub(super) fn source(code: &str, ty: &Type, elem: &Type) -> String {
 }
 
 /// 繰り返しを受け取る関数 b の i 番目の引数の要素の型を、結果の型 ty から決める（`source` の `elem`）。
-/// 要素の型が結果に出ない関数（any・all）は int（要素はないので、何でもよい）。
-fn elem_from_result(b: BuiltinCall, ty: &Type, i: usize) -> Type {
+/// 要素の型が結果に出ない関数（any・all）は int（要素はないので、何でもよい）。map・filter は、
+/// 関数の引数の型から決める（呼ぶ側）。
+pub(super) fn elem_from_result(b: BuiltinCall, ty: &Type, i: usize) -> Type {
     use BuiltinCall as C;
     let item = |t: &Type, k: usize| match t {
         Type::Tuple(items) => items[k].clone(),
@@ -89,28 +91,45 @@ impl<'a> Gen<'a> {
         let items: Vec<(&Expr, Use)> = xs.iter().map(|x| (*x, Use::Once)).collect();
         let (pre, c) = self.seq(&items);
         let (x, xt) = (&c[0], self.ty(xs[0]));
-        let src = |i: usize| source(&c[i], self.ty(xs[i]), &elem_from_result(b, ty, i));
+        // 名前つき引数の値を読む式。
+        let kw = |name: &str| {
+            args.iter()
+                .position(|a| matches!(a, Arg::Keyword(k, _) if k.name == name))
+                .map(|i| (c[i].clone(), self.ty(xs[i])))
+        };
+        let (key, reverse) = (kw("key"), kw("reverse"));
+        let reverse = match reverse {
+            Some((r, Type::Bool)) => r,
+            Some((r, _)) => format!("pt::truthy({r})"),
+            None => "false".to_string(),
+        };
+        // map・filter の繰り返しの要素の型は、関数の引数の型。
+        let elems: Vec<Type> = match (b, xt) {
+            (C::Map | C::Filter, Type::Func(ps, _)) => std::iter::once(Type::Int)
+                .chain(ps.iter().cloned())
+                .collect(),
+            _ => (0..xs.len()).map(|i| elem_from_result(b, ty, i)).collect(),
+        };
+        let src = |i: usize| source(&c[i], self.ty(xs[i]), &elems[i]);
         let code = match b {
-            C::List if matches!(xt, Type::List(_)) => format!("{x}.copy()"),
-            C::List => format!("pt::to_list({})", src(0)),
-            C::Tuple if matches!(xt, Type::List(_)) => format!("pt::to_vtuple({x})"),
-            C::Tuple => format!("pt::to_vtuple({})", src(0)),
-            C::Set => format!("pt::to_set({})", src(0)),
+            C::List | C::Tuple | C::Set | C::Sum => one_arg(b, x.clone(), xt, ty),
+            C::MinIter | C::MaxIter if key.is_none() => one_arg(b, x.clone(), xt, ty),
             C::Dict if matches!(xt, Type::Dict(..)) => format!("{x}.copy()"),
             C::Dict => format!("pt::to_dict({})", src(0)),
-            C::Sorted => {
-                // 名前つき引数は reverse= だけ。
-                let reverse = match xs.get(1) {
-                    Some(r) if *self.ty(r) == Type::Bool => c[1].clone(),
-                    Some(_) => format!("pt::truthy({})", c[1]),
-                    None => "false".to_string(),
-                };
-                format!("pt::sorted({}, {reverse})", src(0))
+            C::Sorted => match key {
+                Some((k, _)) => format!("pt::sorted_by({}, {k}, {reverse})", src(0)),
+                None => format!("pt::sorted({}, {reverse})", src(0)),
+            },
+            C::MinIter | C::MaxIter => {
+                let f = if b == C::MinIter { "min_by" } else { "max_by" };
+                let (k, _) = key.expect("key= は上で扱った");
+                format!("pt::{f}({}, {k})", src(0))
             }
-            C::Sum if *ty == Type::Float => format!("pt::sum_float({})", src(0)),
-            C::Sum => format!("pt::sum_int({})", src(0)),
-            C::MinIter => format!("pt::min_of({})", src(0)),
-            C::MaxIter => format!("pt::max_of({})", src(0)),
+            C::Map => {
+                let srcs: Vec<String> = (1..xs.len()).map(src).collect();
+                format!("pt::map_iter({x}, {})", srcs.join(", "))
+            }
+            C::Filter => format!("pt::filter_iter({x}, {})", src(1)),
             C::Any => format!("pt::any({})", src(0)),
             C::All => format!("pt::all({})", src(0)),
             C::Enumerate => {

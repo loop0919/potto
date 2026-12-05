@@ -118,6 +118,27 @@ class List {
     else
       std::stable_sort(v().begin(), v().end(), [](const detail::Slot<T>& a, const detail::Slot<T>& b) { return a.v < b.v; });
   }
+  // key で安定に並べ替える（iter.hpp の sort_by）。key は要素ごとに先頭から1回ずつ、並べる前に呼ぶ。key を呼ぶ間、
+  // リストは空に見える（Python と同じ。要素は取り出して持つので、key がリストを変えても要素は無事）。key の
+  // 間にリストに入れたものは、並べた要素で置き換える。reverse は比較を逆にする（等しい要素は元の順のまま）。
+  template <class F>
+  void sort_by(F& key, bool reverse) const {
+    std::vector<detail::Slot<T>> items = std::exchange(v(), {});
+    using K = std::decay_t<std::invoke_result_t<F&, const T&>>;
+    std::vector<K> keys;
+    keys.reserve(items.size());
+    for (const auto& s : items) keys.push_back(key(s.v));
+    std::vector<std::size_t> order(items.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    if (reverse)
+      std::stable_sort(order.begin(), order.end(), [&keys](std::size_t a, std::size_t b) { return keys[b] < keys[a]; });
+    else
+      std::stable_sort(order.begin(), order.end(), [&keys](std::size_t a, std::size_t b) { return keys[a] < keys[b]; });
+    std::vector<detail::Slot<T>> sorted;
+    sorted.reserve(items.size());
+    for (std::size_t i : order) sorted.push_back(std::move(items[i]));
+    v() = std::move(sorted);
+  }
   void clear() const { v().clear(); }
   List copy() const {
     List r;

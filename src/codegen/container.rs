@@ -253,14 +253,22 @@ impl<'a> Gen<'a> {
             L::Remove => format!("{r}.remove({})", c[1]),
             L::Index => format!("{r}.index({})", c[1]),
             L::Count => format!("{r}.count({})", c[1]),
-            // 名前つき引数は reverse= だけ。
+            // 名前つき引数は key= と reverse=（名前で探す）。
             L::Sort => {
-                let reverse = match xs.first() {
-                    Some(x) if *self.ty(x) == Type::Bool => c[1].clone(),
-                    Some(_) => format!("pt::truthy({})", c[1]),
+                let kw = |name: &str| {
+                    args.iter()
+                        .position(|a| matches!(a, Arg::Keyword(k, _) if k.name == name))
+                        .map(|i| (c[i + 1].clone(), self.ty(xs[i])))
+                };
+                let reverse = match kw("reverse") {
+                    Some((r, Type::Bool)) => r,
+                    Some((r, _)) => format!("pt::truthy({r})"),
                     None => "false".to_string(),
                 };
-                format!("{r}.sort({reverse})")
+                match kw("key") {
+                    Some((key, _)) => format!("pt::sort_by({r}, {key}, {reverse})"),
+                    None => format!("{r}.sort({reverse})"),
+                }
             }
             L::Reverse => format!("{r}.reverse()"),
             L::Copy => format!("{r}.copy()"),
@@ -422,8 +430,8 @@ impl<'a> Gen<'a> {
     ///   持ったまま呼んでよい。
     ///
     /// これで `s[i][j + 1]`（s は `list[str]`）は行の文字列をコピーしない。持たないときのコピーは、
-    /// 多くは int かリストのハンドルで安い。関数の値と無名関数の呼び出し（Task 11）、内包表記
-    /// （Task 12）を足すときは、`calls_user` とこの判定を広げること。
+    /// 多くは int かリストのハンドルで安い。関数の値の呼び出しと関数の値を渡す呼び出しは、
+    /// `calls_user` が数える。内包表記（Task 12）を足すときは、`calls_user` とこの判定を広げること。
     pub(super) fn can_hold_element_ref(&self, e: &Expr, code: &str, later: &[&Expr]) -> bool {
         let ExprKind::Subscript(base, _) = &e.kind else {
             return false;

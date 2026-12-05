@@ -421,6 +421,80 @@ static void iter_consumers() {
   CHECK(p == 2 && q == 1);
 }
 
+// 関数を受け取る部品（map・filter・key=）。
+static void function_parts() {
+  // map は繰り返しから順に1つずつ取り出して f に渡す。どれかが終わったら、その後の繰り返しは進めずに終わる。
+  CHECK(joined(pt::map_iter([](i64 a, Str b) { return pt::to_str(a) + b; }, pt::range_iter(0, 3, 1), pt::iter(Str("xy")))) ==
+        "0x 1y");
+  i64 calls = 0;
+  CHECK(joined(pt::map_iter([](i64 a, i64 b) { return a * 10 + b; }, pt::range_iter(1, 2, 1), Counting{5, &calls})) == "10");
+  CHECK(calls == 1);
+  // map と filter は、取り出すたびに f を呼ぶ（先に全部は呼ばない）。
+  std::vector<i64> seen;
+  auto m = pt::map_iter(
+      [&seen](i64 x) {
+        seen.push_back(x);
+        return x * x;
+      },
+      pt::iter(pt::List<i64>{1, 2, 3}));
+  i64 x = 0;
+  CHECK(m.next(x) && x == 1 && seen == std::vector<i64>{1});
+  CHECK(m.next(x) && x == 4 && seen == (std::vector<i64>{1, 2}));
+  CHECK(joined(pt::filter_iter([](i64 v) { return v % 2; }, pt::range_iter(0, 6, 1))) == "1 3 5");
+  CHECK(joined(pt::filter_iter([](const Str& v) { return v; }, pt::iter(pt::List<Str>{"", "a", "", "b"}))) == "a b");
+  // key は要素ごとに先頭から1回ずつ呼んでから並べる。同じ key の要素は元の順（reverse でも）。
+  seen.clear();
+  pt::List<i64> a{3, 1, 2, 1, 0};
+  pt::sort_by(
+      a,
+      [&seen](i64 v) {
+        seen.push_back(v);
+        return v % 2;
+      },
+      false);
+  CHECK(seen == (std::vector<i64>{3, 1, 2, 1, 0}));
+  CHECK(pt::to_str(a) == "[2, 0, 3, 1, 1]");
+  seen.clear();
+  pt::List<i64> b{3, 1, 2, 1, 0};
+  pt::sort_by(
+      b,
+      [&seen](i64 v) {
+        seen.push_back(v);
+        return v % 2;
+      },
+      true);
+  CHECK(seen.size() == 5 && pt::to_str(b) == "[3, 1, 1, 2, 0]");
+  // key を呼ぶ間、リストは空に見える（Python と同じ）。
+  pt::List<i64> c{3, 1, 2};
+  std::vector<i64> lens;
+  pt::sort_by(
+      c,
+      [&](i64 v) {
+        lens.push_back(c.len());
+        return v;
+      },
+      false);
+  CHECK(pt::to_str(c) == "[1, 2, 3]" && lens == (std::vector<i64>{0, 0, 0}));
+  CHECK(pt::to_str(pt::sorted_by(pt::iter(Str("bca")), [](Str s) { return s; }, true)) == "['c', 'b', 'a']");
+  using P = std::tuple<i64, Str>;
+  CHECK(pt::to_str(pt::sorted_by(pt::iter(pt::List<P>{{2, "a"}, {1, "b"}, {2, "c"}}), [](P p) { return std::get<0>(p); },
+                                 false)) == "[(1, 'b'), (2, 'a'), (2, 'c')]");
+  // min・max の key は、同じ値なら最初のもの。key は1回ずつ。
+  seen.clear();
+  auto key = [&seen](i64 v) {
+    seen.push_back(v);
+    return pt::iabs(v);
+  };
+  CHECK(pt::min_by(pt::iter(pt::List<i64>{3, -1, 1, -3}), key) == -1);
+  CHECK(seen == (std::vector<i64>{3, -1, 1, -3}));
+  CHECK(pt::max_by(pt::iter(pt::List<i64>{3, -1, 1, -3}), key) == 3);
+  CHECK(pt::max_by(pt::ArrayIter<i64, 2>(std::array<i64, 2>{-2, 2}), key) == -2);
+  // 分解は、数を確かめるのに要素を1つ多く取り出すだけ（残りは取り出さない）。
+  calls = 0;
+  auto [p, q] = pt::unpack_iter<2>(Counting{2, &calls});
+  CHECK(p == 0 && q == 1 && calls == 3);
+}
+
 // 可変長タプルを辞書のキーと集合の要素にする。
 static void vtuple_keys() {
   pt::Dict<pt::VTuple<i64>, i64> d;
@@ -573,6 +647,7 @@ int main() {
   ranges();
   iter_parts();
   iter_consumers();
+  function_parts();
   vtuple_keys();
   slices();
   str_methods();

@@ -4,6 +4,7 @@
 
 use super::Gen;
 use super::names::{cpp_type, float_lit, func_name, int_lit, str_lit};
+use super::value::one_arg;
 use crate::sema::checked::{
     ArithOp, BitOp, BuiltinCall, CmpImpl, DictMethod, MethodCall, OpImpl, SetOp,
 };
@@ -32,7 +33,7 @@ pub(super) fn as_int(code: String, t: &Type) -> String {
 }
 
 /// float として使う値。int と bool は double にする。
-fn as_float(code: String, t: &Type) -> String {
+pub(super) fn as_float(code: String, t: &Type) -> String {
     if *t == Type::Float {
         code
     } else {
@@ -106,7 +107,12 @@ impl<'a> Gen<'a> {
             ExprKind::Str(s) => str_lit(s),
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::None => "pt::None{}".to_string(),
-            ExprKind::Name(_) => self.var_code(self.var_of(e.id)),
+            ExprKind::Name(_) => match self.body.ops.get(&e.id) {
+                Some(OpImpl::FuncRef { func }) => self.func_ref(e, *func),
+                Some(OpImpl::BuiltinRef(b)) => self.builtin_ref(e, *b),
+                _ => self.var_code(self.var_of(e.id)),
+            },
+            ExprKind::Lambda { params, body } => self.lambda(e, params, body),
             ExprKind::Unary(_, x) => self.unary(e, x),
             ExprKind::Binary(_, a, b) => {
                 let imp = self.op(e.id);
@@ -163,7 +169,13 @@ impl<'a> Gen<'a> {
             ExprKind::Unary(UnaryOp::Neg, x) => {
                 matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_))
             }
-            ExprKind::Name(_) => allow_global || !self.is_global(self.var_of(e.id)),
+            // def と組み込み関数の名前（関数の値）は、何も読まない。
+            ExprKind::Name(_) => match self.checked.res.refs.get(&e.id) {
+                Some(Ref::Var(v)) => allow_global || !self.is_global(*v),
+                _ => true,
+            },
+            // 無名関数を作るだけでは、何も読まない（取り込んだ変数は、呼んだときに読む）。
+            ExprKind::Lambda { .. } => true,
             ExprKind::Tuple(xs) => xs.iter().all(|x| self.is_simple(x, allow_global)),
             _ => false,
         }
@@ -401,6 +413,12 @@ impl<'a> Gen<'a> {
             OpImpl::Builtin(b) => self.builtin(e, *b, args),
             OpImpl::Call { func } => self.user_call(*func, args),
             OpImpl::Method(m) => self.method_call(*m, method_receiver(e), args),
+            OpImpl::CallValue => {
+                let ExprKind::Call { func, .. } = &e.kind else {
+                    panic!("呼び出しでない");
+                };
+                self.call_value(func, args)
+            }
             op => panic!("呼び出しの解決が合わない: {op:?}"),
         }
     }
@@ -483,8 +501,21 @@ impl<'a> Gen<'a> {
             | C::Zip
             | C::Reversed
             | C::ReversedRange
-            | C::Range => self.iter_builtin(e, b, args),
-            C::IntFromStr => format!("pt::int_from_str({})", self.expr(xs[0])),
+            | C::Range
+            | C::Map
+            | C::Filter => self.iter_builtin(e, b, args),
+            C::IntFromStr
+            | C::IntFromFloat
+            | C::IntFromInt
+            | C::FloatFromStr
+            | C::FloatFromNum
+            | C::StrOf
+            | C::AbsInt
+            | C::AbsFloat
+            | C::LenStr
+            | C::Len
+            | C::Ord
+            | C::Chr => one_arg(b, self.expr(xs[0]), self.ty(xs[0]), self.ty(e)),
             C::IntFromStrBase => {
                 let (pre, c) = self.seq(&once);
                 let code = format!(
@@ -494,14 +525,27 @@ impl<'a> Gen<'a> {
                 );
                 wrap(pre, code)
             }
-            C::IntFromFloat => format!("pt::int_from_float({})", self.expr(xs[0])),
-            C::IntFromInt => as_int(self.expr(xs[0]), self.ty(xs[0])),
-            C::FloatFromStr => format!("pt::float_from_str({})", self.expr(xs[0])),
-            C::FloatFromNum => as_float(self.expr(xs[0]), self.ty(xs[0])),
-            C::StrOf => format!("pt::to_str({})", self.expr(xs[0])),
             C::BoolOf => self.cond(xs[0]),
-            C::AbsInt => format!("pt::iabs({})", as_int(self.expr(xs[0]), self.ty(xs[0]))),
-            C::AbsFloat => format!("std::fabs({})", self.expr(xs[0])),
+            C::Min | C::Max if args.iter().any(|a| matches!(a, Arg::Keyword(..))) => {
+                // key= があれば、値を書いた順に評価して配列にし、key で比べる。
+                let (pre, c) = self.seq(&once);
+                let f = if b == C::Min { "min_by" } else { "max_by" };
+                let t = cpp_type(self.ty(e));
+                let mut values = Vec::new();
+                let mut key = String::new();
+                for (a, code) in args.iter().zip(c) {
+                    match a {
+                        Arg::Keyword(..) => key = code,
+                        _ => values.push(code),
+                    }
+                }
+                let n = values.len();
+                let code = format!(
+                    "pt::{f}(pt::ArrayIter<{t}, {n}>(std::array<{t}, {n}>{{{}}}), {key})",
+                    values.join(", ")
+                );
+                wrap(pre, code)
+            }
             C::Min | C::Max => {
                 // 波かっこの初期化は左から右に評価する。std::min・max は最初の最小・最大を返す。
                 let f = if b == C::Min { "min" } else { "max" };
@@ -557,8 +601,6 @@ impl<'a> Gen<'a> {
                 };
                 wrap(pre, code)
             }
-            C::LenStr => format!("pt::i64({}.size())", self.expr(xs[0])),
-            C::Len => format!("{}.len()", self.expr(xs[0])),
             C::LenTuple => {
                 let Type::Tuple(items) = self.ty(xs[0]) else {
                     panic!("len のタプルの型が合わない");
@@ -570,8 +612,6 @@ impl<'a> Gen<'a> {
                     format!("((void)({}), {n})", self.expr(xs[0]))
                 }
             }
-            C::Ord => format!("pt::ord({})", self.expr(xs[0])),
-            C::Chr => format!("pt::chr({})", as_int(self.expr(xs[0]), self.ty(xs[0]))),
             C::Bin => format!("pt::bin({})", as_int(self.expr(xs[0]), self.ty(xs[0]))),
             C::Print | C::Exit => unreachable!("void_call で扱った"),
         }

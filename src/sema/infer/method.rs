@@ -8,11 +8,11 @@
 //!   `maxsplit` や `count` の `start`・`end` は使えない）。`join` の引数は繰り返しで、要素は str。
 //! - 受け手の要素の型を決める引数（`append(x)` の x、`d.get(k, v)` の k と v）は、要素（キー・値）の
 //!   型と単一化する。int の引数（`pop(i)`・`insert(i, x)` の i）と `sort` の `reverse=` は、
-//!   決まっていなければ int・bool にする。
+//!   決まっていなければ int・bool にする。`sort` の `key=` は、要素の型を受け取る関数。
 //! - 辞書の `keys`・`values`・`items` は繰り返しの値（Iterator）を返す。置き場所は iter.rs が確かめる。
 //!   既定値のない `get` は使えない（判断7）。
-//! - `extend` は引数の型の先頭が決まるまで待つ。`sort` の値（None）はすぐに決め、要素を並べられるか
-//!   だけを、要素の型がすべて決まるまで待つ（`Rule::Sortable`）。
+//! - `extend` は引数の型の先頭が決まるまで待つ。`sort` の値（None）はすぐに決め、要素（`key=` が
+//!   あれば key の戻り値）を並べられるかだけを、その型がすべて決まるまで待つ（`Rule::Sortable`）。
 
 use super::expr::{Allow, CallArgs, int_like, orderable};
 use super::{Impl, Infer, Outcome, Rule, has_var};
@@ -49,6 +49,16 @@ impl Infer<'_> {
             // a.extend(x) と s.join(x) の x には、繰り返しの値をそのまま置ける。
             self.consume(x);
         }
+        if attr.name == "sort" {
+            // a.sort(key=f) の f には、関数の値を置ける。
+            for a in args {
+                if let Arg::Keyword(k, x) = a
+                    && k.name == "key"
+                {
+                    self.allow_func(x);
+                }
+            }
+        }
         // どの名前つき引数を受け付けるかは受け手の型で決まるので、ここでは書いた名前をすべて通す。
         let names: Vec<&str> = args
             .iter()
@@ -68,7 +78,11 @@ impl Infer<'_> {
         let mut all = vec![(recv.clone(), base.span)];
         all.extend(pos);
         let mut kws = Vec::new();
+        let mut key = None;
         for (k, t, span) in kw {
+            if k == "key" {
+                key = Some((t.clone(), span));
+            }
             kws.push(k);
             all.push((t, span));
         }
@@ -87,25 +101,31 @@ impl Infer<'_> {
             // 要素の型は、後の append か、空のリテラルの既定の int で決まることがある
             // （`a = []; a.sort()`）。メソッドの呼び出しが毒なら（受け手が sort のない型、引数の
             // 誤り）、何もしない。
-            let args = vec![(recv, base.span), (t.clone(), e.span)];
+            let mut args = vec![(recv, base.span), (t.clone(), e.span)];
+            args.extend(key);
             self.rule_at(None, e.span, Rule::Sortable, args);
         }
         t
     }
 
-    /// `Rule::Sortable`。recv は受け手の型の先頭。sort の値が決まったので、受け手はリスト（ほかの
-    /// 型の sort は、メソッドの呼び出しが診断を出し、毒になる）。
-    pub(super) fn sortable_rule(&mut self, recv: &Type, span: Span) -> Outcome {
-        let Type::List(elem) = recv else {
-            return Outcome::Done(Type::None, Impl::None);
+    /// `Rule::Sortable`。heads は受け手、sort の値、（あれば）key の関数の型の先頭。sort の値が
+    /// 決まったので、受け手はリスト（ほかの型の sort は、メソッドの呼び出しが診断を出し、毒になる）、
+    /// key は関数（メソッドの呼び出しが要素の型を受け取る関数と単一化した）。key があれば、要素の
+    /// 代わりに key の戻り値の型を並べられるか確かめる。
+    pub(super) fn sortable_rule(&mut self, heads: &[Type], span: Span) -> Outcome {
+        let recv = &heads[0];
+        let (shown, ordered) = match (recv, heads.get(2)) {
+            (Type::List(_), Some(key @ Type::Func(_, k))) => (key, (**k).clone()),
+            (Type::List(elem), None) => (recv, (**elem).clone()),
+            _ => return Outcome::Done(Type::None, Impl::None),
         };
-        let elem = self.store.zonk(elem);
-        if has_var(&elem) {
+        let ordered = self.store.zonk(&ordered);
+        if has_var(&ordered) {
             Outcome::Wait
-        } else if orderable(&elem) {
+        } else if orderable(&ordered) {
             Outcome::Done(Type::None, Impl::None)
         } else {
-            let shown = self.display(recv);
+            let shown = self.display(shown);
             Outcome::Fail(Diagnostic::error(msg::op_types("sort", &shown, None), span))
         }
     }
@@ -173,8 +193,7 @@ impl Infer<'_> {
             "remove" => (L::Remove, (1, 1), &[]),
             "index" => (L::Index, (1, 1), &[]),
             "count" => (L::Count, (1, 1), &[]),
-            // key= は Task 11 で入れる。
-            "sort" => (L::Sort, (0, 0), &["reverse"]),
+            "sort" => (L::Sort, (0, 0), &["key", "reverse"]),
             "reverse" => (L::Reverse, (0, 0), &[]),
             "copy" => (L::Copy, (0, 0), &[]),
             "clear" => (L::Clear, (0, 0), &[]),
@@ -401,13 +420,30 @@ impl Infer<'_> {
                 };
                 self.elem_arg(elem, &(x, *span))
             }
-            // 要素を並べられるかは `Rule::Sortable` が確かめる。
-            L::Sort => match call.kw.first() {
-                Some((_, reverse)) => self.bool_arg(reverse),
-                None => Ok(()),
-            },
+            // 要素（key の戻り値）を並べられるかは `Rule::Sortable` が確かめる。
+            L::Sort => {
+                for (k, arg) in &call.kw {
+                    match *k {
+                        "key" => self.key_fn(elem, arg)?,
+                        _ => self.bool_arg(arg)?,
+                    }
+                }
+                Ok(())
+            }
             L::Reverse | L::Copy | L::Clear => Ok(()),
         }
+    }
+
+    /// `sort` の `key=`。要素の型を受け取る関数。合わなければ、関数の型の決まっていない部分を毒に
+    /// する（無名関数の引数に unresolved を重ねない）。
+    fn key_fn(&mut self, elem: &Type, (t, span): &(Type, Span)) -> Result<(), Diagnostic> {
+        let shape = Type::Func(vec![elem.clone()], Box::new(self.store.fresh()));
+        let Err(err) = self.store.unify(&shape, t, *span) else {
+            return Ok(());
+        };
+        let d = self.mismatch_diag(&err.left, &err.right, *span, None);
+        self.mark_poison(t);
+        Err(d)
     }
 
     /// 要素の型と単一化する。

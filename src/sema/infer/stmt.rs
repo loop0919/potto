@@ -31,6 +31,10 @@ impl Infer<'_> {
                     // 分解の右辺には、繰り返しの値をそのまま置ける。
                     self.consume(value);
                 }
+                if targets.iter().all(|t| matches!(t.kind, ExprKind::Name(_))) {
+                    // 名前だけを左辺にした代入の右辺には、関数の値を置ける（value.rs）。
+                    self.allow_func(value);
+                }
                 let t = self.expr(value);
                 for target in targets {
                     self.assign(target, &t, Some(value), value.span);
@@ -111,8 +115,10 @@ impl Infer<'_> {
         }
     }
 
-    /// 変数に型 t の値を入れる。変数の型が決まっていて合わなければ type_change。
+    /// 変数に型 t の値を入れる。変数の型が決まっていて合わなければ type_change。代入は、関数の値の
+    /// 変数への代入の数を数えるために覚える（value.rs）。
     pub(super) fn store_var(&mut self, v: VarId, vt: &Type, t: &Type, at: Span) {
+        self.note_store(v, vt, t, at);
         let quiet = self.is_poisoned(vt) || self.is_poisoned(t);
         let Err(err) = self.store.unify(vt, t, at) else {
             return;

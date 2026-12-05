@@ -1,0 +1,43 @@
+# 並べ替えの key= と reverse=。同じ key の要素は元の順のまま（reverse=True でも）。
+a = [(1, "b"), (0, "a"), (1, "a"), (0, "c"), (2, "x")]
+print(sorted(a, key=x => x[0]))
+print(sorted(a, key=x => x[0], reverse=True))
+print(sorted(a, reverse=True))
+
+
+# key は要素ごとに、先頭から1回ずつ呼ぶ。
+def k(x):
+    print("key", x)
+    return -x
+
+
+b = [3, 1, 2, 1]
+print(sorted(b, key=k))
+b.sort(key=k, reverse=True)
+print(b)
+
+# タプルのリストとリストのリストは辞書順。
+c = [(2, "b"), (1, "z"), (2, "a"), (1, "a")]
+c.sort()
+print(c)
+d = [[3, 1], [1], [3], [1, 2], []]
+d.sort()
+print(d)
+d.sort(key=len)
+print(d)
+s = "potto"
+print(sorted(s, key=ch => ord(ch) % 3))
+print(sorted({"b": 2, "a": 3, "c": 2}.items(), key=kv => kv[1]))
+
+# min・max の key は、同じ値が複数あれば最初のもの。
+words = ["bb", "a", "ccc", "dd", "e", "fff"]
+print(min(words, key=len), max(words, key=len))
+words.sort(key=len, reverse=True)
+print(words)
+print(min(3, -4, key=abs), max(-3, 2, 3, key=abs), min(-2, 2, key=abs))
+nums = [5, -2, 8, -9, 0, 2]
+nums.sort(key=x => abs(x), reverse=True)
+print(nums)
+print(sorted([2.5, -1.0, 0.5, 1.0], key=abs))
+print(max([(1, "a"), (1, "b")], key=p => p[0]))
+print(sorted(range(6), key=x => (x % 3, -x)))

@@ -150,6 +150,7 @@ fn walk_expr(e: &Expr, out: &mut Vec<(NodeId, Span)>) {
         }
         ExprKind::Attribute(a, _) => walk_expr(a, out),
         ExprKind::Tuple(xs) | ExprKind::List(xs) => xs.iter().for_each(|x| walk_expr(x, out)),
+        ExprKind::Lambda { body, .. } => walk_expr(body, out),
         _ => {}
     }
 }
@@ -743,7 +744,6 @@ fn unsupported_constructs() {
     one("s = {*\"ab\"}\n", "* による展開");
     one("a = [c for c in \"ab\"]\n", "内包表記");
     one("g = (c for c in \"ab\")\n", "内包表記");
-    one("f = x => x + 1\n", "無名関数");
     one("a = [1]\na[0:1] = [2]\n", "スライスへの代入");
     one("a = [1]\ndel a[0:1]\n", "この del");
     one("t = (1, 2)\nu = t[:1]\n", "この添字");
@@ -755,7 +755,7 @@ fn unsupported_constructs() {
     one("x: Callable = 1\n", "この型注釈");
     one("input:\n  a: [int; 3]\n", "リスト");
     one("input:\n  p: (int, int)\n", "この型注釈");
-    one("f = print\n", "関数を値として使うこと");
+    one("f = print\n", "この関数を値として使うこと");
 }
 
 #[test]
@@ -1355,7 +1355,7 @@ fn list_method_errors() {
     );
     one(
         "a = [1]\na.sort(key=1)\n",
-        "sort に key という引数はありません",
+        "型が合いません：(int) => ? と int",
     );
     one(
         "a = [1]\na.sort(reverse=\"x\")\n",
@@ -2111,7 +2111,7 @@ fn iter_builtin_errors() {
     );
     one(
         "print(max([1], key=1))\n",
-        "max に key という引数はありません",
+        "型が合いません：(int) => ? と int",
     );
     // 作った繰り返しの値は、そのまま渡す。
     one(
@@ -2295,5 +2295,304 @@ fn str_method_optional_arguments() {
     assert_eq!(
         errs("x = \"a\".replace(\"a\", count=1)\n"),
         vec!["replace の引数の数が合いません（2 個のところに 1 個）"]
+    );
+}
+
+// ---- 無名関数と関数の値（計画の Step 1 のテスト） ----
+
+#[test]
+fn function_values() {
+    has_types("f = x => x * 2\ny = f(3)\n", &["f: (int) => int", "y: int"]);
+    has_types(
+        "a = [\"bb\", \"a\"]\nb = sorted(a, key=len)\nc = list(map(int, a))\nd = list(filter(x => x != \"a\", a))\n",
+        &[
+            "a: list[str]",
+            "b: list[str]",
+            "c: list[int]",
+            "d: list[str]",
+        ],
+    );
+    assert_eq!(
+        types("def sq(x):\n    return x * x\nb = list(map(sq, [1, 2]))\n"),
+        "b: list[int]"
+    );
+    assert_eq!(
+        errs("fs = [x => x]\n"),
+        vec!["関数の値をここには入れられません"]
+    );
+    assert_eq!(
+        errs("def g():\n    return x => x\ng()\n"),
+        vec!["関数の値をここには入れられません"]
+    );
+    assert_eq!(
+        errs("f = x => x\nf = x => x + 1\n"),
+        vec!["関数の値をここには入れられません"]
+    );
+    assert_eq!(
+        errs("m = map(int, [\"1\"])\n"),
+        vec!["map の値は、for や sum などにそのまま渡してください"]
+    );
+    assert_eq!(
+        errs("b = sorted([\"a\"], key=str.lower)\n"),
+        vec!["メソッドを値として使うことにはまだ対応していません"]
+    );
+    assert_eq!(
+        errs("for x in map(print, [1]):\n    pass\n"),
+        vec!["この関数を値として使うことにはまだ対応していません"]
+    );
+}
+
+// ---- 無名関数と関数の値（計画の外のテスト） ----
+
+#[test]
+fn lambda_and_call_value_types() {
+    has_types(
+        "add = (a, b) => a + b\nz = () => 0\nu = add(1.5, 2)\nv = z()\nw = (x => x + 1)(2)\n",
+        &[
+            "add: (float, int) => float",
+            "z: () => int",
+            "u: float",
+            "v: int",
+            "w: int",
+        ],
+    );
+    let src = "f = x => x * 2\ny = f(3)\n";
+    assert_eq!(op_of(src, "f(3)"), "CallValue");
+    assert_eq!(type_of(src, "x => x * 2"), "(int) => int");
+    // 変数を取り込む無名関数。本体は書いたコードで検査する。
+    has_types(
+        "k = 10\ng = x => x + k\nh = g(1)\n",
+        &["g: (int) => int", "h: int"],
+    );
+    // 関数ごとに型は1つ（無名関数も）。
+    assert_eq!(
+        errs("f = x => x\na = f(1)\nb = f(\"s\")\n"),
+        vec!["型が合いません：int と str"]
+    );
+    // 引数の数が違う、関数でない値の呼び出し、名前つき引数。
+    assert_eq!(
+        errs("f = x => x\nb = f(1, 2)\n"),
+        vec!["型が合いません：(?) => ? と (int, int) => ?"]
+    );
+    assert_eq!(errs("n = 1\nb = n(2)\n"), vec!["() は int に使えません"]);
+    assert_eq!(
+        errs("f = x => x\nb = f(x=1)\n"),
+        vec!["f に x という引数はありません"]
+    );
+}
+
+#[test]
+fn def_and_builtin_names_as_values() {
+    // def の名前の型は、その def の型（引数の型と戻り値の型）。
+    let src = "def sq(x):\n    return x * x\ng = sq\nb = g(3)\n";
+    has_types(src, &["g: (int) => int", "b: int"]);
+    assert_eq!(op_of(src, "sq"), "FuncRef { func: 0 }");
+    // 値として使うだけの def も、使う関数（Checked::functions に入る）。
+    let src = "def inc(x):\n    return x + 1\nb = list(map(inc, [1]))\n";
+    assert_eq!(op_of(src, "inc"), "FuncRef { func: 0 }");
+    // 組み込み関数の名前は、1引数の呼び出しと同じ規則で戻り値の型を決める。
+    let src = "a = [\"1\"]\nb = list(map(int, a))\nc = list(map(len, a))\nd = list(map(float, [1]))\ne = list(map(sorted, a))\nf = list(map(sum, [[1.5]]))\ng = list(map(max, [(1, 2)]))\n";
+    has_types(
+        src,
+        &[
+            "b: list[int]",
+            "c: list[int]",
+            "d: list[float]",
+            "e: list[list[str]]",
+            "f: list[float]",
+            "g: list[int]",
+        ],
+    );
+    assert_eq!(op_of(src, "int"), "BuiltinRef(IntFromStr)");
+    assert_eq!(op_of(src, "len"), "BuiltinRef(LenStr)");
+    assert_eq!(op_of(src, "sorted"), "BuiltinRef(Sorted)");
+    has_types(
+        "a = list(map(str, [1]))\nb = list(map(bool, [0]))\nc = list(map(abs, [-1.5]))\nd = list(map(ord, \"a\"))\ne = list(map(chr, [97]))\nf = list(map(list, [\"ab\"]))\ng = list(map(tuple, [[1]]))\nh = list(map(set, [[1]]))\ni = list(map(min, [\"ab\"]))\n",
+        &[
+            "a: list[str]",
+            "b: list[bool]",
+            "c: list[float]",
+            "d: list[int]",
+            "e: list[str]",
+            "f: list[list[str]]",
+            "g: list[tuple[int, ...]]",
+            "h: list[set[int]]",
+            "i: list[str]",
+        ],
+    );
+    // 1引数の呼び出しと同じ誤り。
+    assert_eq!(
+        errs("b = list(map(len, [1]))\n"),
+        vec!["len は int に使えません"]
+    );
+    assert_eq!(
+        errs("b = list(map(sorted, [[None]]))\n"),
+        vec!["sorted は list[None] に使えません"]
+    );
+    // 関数の値を、値として使う str・bool に渡す（関数の値の引数として渡したので、置き場所の誤りには
+    // ならない）。
+    let apply = "def apply(g, x):\n    return g(x)\nf = x => x + 1\n";
+    assert_eq!(
+        errs(&format!("{apply}print(apply(str, f))\n")),
+        vec!["str は (int) => int に使えません"]
+    );
+    assert_eq!(
+        errs(&format!("{apply}print(apply(bool, f))\n")),
+        vec!["bool は (int) => int に使えません"]
+    );
+    // 値として使えない組み込み関数とメソッド。
+    let func = vec![msg::unsupported("この関数を値として使うこと")];
+    assert_eq!(errs("f = print\n"), func);
+    assert_eq!(errs("f = range\n"), func);
+    assert_eq!(errs("b = list(map(input, [1]))\n"), func);
+    let method = vec![msg::unsupported("メソッドを値として使うこと")];
+    assert_eq!(errs("f = \"a\".upper\n"), method);
+    assert_eq!(errs("a = [1]\nf = a.append\n"), method);
+    assert_eq!(errs("x = str.lower(\"A\")\n"), method);
+}
+
+#[test]
+fn map_and_filter() {
+    has_types(
+        "a = [1, 2]\nb = list(map(x => x * 0.5, a))\nc = list(map((x, y) => x + y, \"ab\", \"cd\"))\nd = list(filter(x => x % 2, a))\ne = sum(map(x => x * x, a))\n",
+        &["b: list[float]", "c: list[str]", "d: list[int]", "e: int"],
+    );
+    // 分解の右辺にそのまま置ける。
+    has_types("n, m = map(int, \"1 2\".split())\n", &["n: int", "m: int"]);
+    assert_eq!(
+        errs("b = list(map(x => x))\n"),
+        vec!["map の引数の数が合いません（2 個のところに 1 個）"]
+    );
+    assert_eq!(
+        errs("b = list(filter(x => x, [1], [2]))\n"),
+        vec!["filter の引数の数が合いません（2 個のところに 3 個）"]
+    );
+    assert_eq!(
+        errs("b = list(map(x => x, 5))\n"),
+        vec!["int は繰り返しに使えません"]
+    );
+    assert_eq!(
+        errs("b = list(map(x => x, [1], [2]))\n"),
+        vec!["型が合いません：(int, int) => ? と (?) => ?"]
+    );
+    assert_eq!(
+        errs("b = list(map(1, [1]))\n"),
+        vec!["型が合いません：(int) => ? と int"]
+    );
+    assert_eq!(
+        errs("x = filter(x => x, [1])\n"),
+        vec!["filter の値は、for や sum などにそのまま渡してください"]
+    );
+}
+
+#[test]
+fn key_arguments() {
+    has_types(
+        "a = [3, -1]\nb = sorted(a, key=x => -x, reverse=True)\nc = min(a, key=abs)\nd = max(\"ab\", \"c\", key=len)\ne = min(1, -2, key=abs)\n",
+        &["b: list[int]", "c: int", "d: str", "e: int"],
+    );
+    // key があれば、要素は並べられなくてよい（並べるのは key の値）。
+    has_types(
+        "a = [None]\na.sort(key=x => 0, reverse=True)\nb = sorted(a, key=x => 0)\nc = max(a, key=x => 0)\n",
+        &["a: list[None]", "b: list[None]", "c: None"],
+    );
+    // 要素の型が後で決まっても、key の引数の型と合わせる。
+    has_types(
+        "a = []\na.sort(key=x => x[0])\na.append(\"s\")\n",
+        &["a: list[str]"],
+    );
+    assert_eq!(
+        errs("b = sorted([1], key=x => None)\n"),
+        vec!["sorted は (int) => None に使えません"]
+    );
+    assert_eq!(
+        errs("a = [1]\na.sort(key=x => {x})\n"),
+        vec!["sort は (int) => set[int] に使えません"]
+    );
+    assert_eq!(
+        errs("b = max([1], key=x => [None])\n"),
+        vec!["max は (int) => list[None] に使えません"]
+    );
+    // 合わない key の無名関数の引数に、unresolved を重ねない。
+    assert_eq!(
+        errs("a = [1]\na.sort(key=(x, y) => x)\n"),
+        vec!["型が合いません：(int) => ? と (?, ?) => ?"]
+    );
+    assert_eq!(
+        errs("b = sorted([1], key=(x, y) => x)\n"),
+        vec!["型が合いません：(int) => ? と (?, ?) => ?"]
+    );
+    assert_eq!(
+        errs("b = sorted([1], key=1)\n"),
+        vec!["型が合いません：(int) => ? と int"]
+    );
+    assert_eq!(
+        errs("b = sorted([1], key=x => x, reverse=\"x\")\n"),
+        vec!["型が合いません：bool と str"]
+    );
+    assert_eq!(
+        errs("b = min(1, 2.5, key=abs)\n"),
+        vec!["min と max には int と float を混ぜて渡せません"]
+    );
+    assert_eq!(
+        errs("b = sorted([\"a\"], key=len, cmp=1)\n"),
+        vec!["sorted に cmp という引数はありません"]
+    );
+}
+
+#[test]
+fn function_value_positions() {
+    let escape = vec!["関数の値をここには入れられません"];
+    // 引数に渡すか、一度だけ代入する変数に入れて使う。ほかの場所には置けない。
+    for src in [
+        "f = x => x\nprint(f)\n",
+        "f = x => x\nt = (f, 1)\n",
+        "a = []\na.append(x => x)\n",
+        "d = {}\nd[1] = x => x\n",
+        "f = x => x\ng = x => f\n",
+        "def h(f):\n    return f\nh(x => x)\n",
+        "f = x => x\nif f:\n    pass\n",
+        "f = x => x\nb = str(f)\n",
+        "f = x => x\ndef g():\n    global f\n    f = x => x + 1\ng()\nprint(f(1))\n",
+        "def g():\n    global f\n    f = x => x + 1\nf = x => x\ng()\nprint(f(1))\n",
+        "def h(f):\n    f = x => x\n    return f(1)\nh(x => x)\n",
+        "def h():\n    f = x => x\n    f = x => x + 1\n    return f(1)\nh()\n",
+        "f = x => x\nx, y = f, 1\n",
+        // 関数の値を作らずに、型だけがコンテナの要素の関数になったもの（要素を呼んだ）。
+        "a = []\nfor x in a:\n    print(x(1) + 1)\n",
+        "d = {}\nprint(d[1](2) + 1)\n",
+    ] {
+        assert_eq!(errs(src), escape, "{src}");
+    }
+    // 一度だけ代入する変数は、モジュール直下でも関数の中でもよい。関数の中の変数も、引数も。
+    for src in [
+        "f = x => x + 1\nb = f(1)\n",
+        "def h(n):\n    f = x => x + n\n    return f(1)\nprint(h(2))\n",
+        "def apply(f, x):\n    return f(x)\nprint(apply(x => x + 1, 2))\n",
+        "a = b = x => x * 2\nprint(a(1), b(2))\n",
+        "f = x => x + 1\ndef g():\n    return f(1)\nprint(g())\n",
+        "for i in range(3):\n    f = x => x + i\n    print(f(1))\n",
+    ] {
+        assert_eq!(errs(src), Vec::<String>::new(), "{src}");
+    }
+    // 引数の関数を呼ぶ再帰。
+    assert_eq!(
+        errs(
+            "def rec(f, n):\n    if n == 0:\n        return 0\n    return f(n) + rec(f, n - 1)\nprint(rec(x => x * x, 3))\n"
+        ),
+        Vec::<String>::new()
+    );
+    // 関数の型が合わなければ、ほかの引数と同じく型の食い違い（関数ごとに型は1つ）。無名関数の
+    // 戻り値の型（x + 1）は、まだ決まっていない（本体の演算は、たどり終えた後に解く）。
+    let apply = "def apply(f, x):\n    return f(x)\nprint(apply(x => x + 1, 2))\n";
+    assert_eq!(
+        errs(&format!(
+            "{apply}def up(s: str) -> str:\n    return s.upper()\nprint(apply(up, 3))\n"
+        )),
+        vec!["型が合いません：(int) => ? と (str) => str"]
+    );
+    assert_eq!(
+        errs(&format!("{apply}print(apply(x => x * 0.5, 3))\n")),
+        vec!["型が合いません：int と float"]
     );
 }

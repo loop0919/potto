@@ -3,25 +3,33 @@
 //! - `Body::expr_types` には、たどった式の型がすべて入る。入らないのは、呼び出しの
 //!   関数の位置の式（`print`、`sys.exit` とその `sys`、def した関数の名前）と、`for` の反復対象と
 //!   `reversed(...)` の引数に直接書いた `range(...)` の呼び出しとその `range` である（値を持たないので
-//!   型がない）。
+//!   型がない）。関数の値を呼ぶ `f(x)` の `f`（変数・無名関数・値として使う名前）には型が入る。
 //! - def の既定値の式（定数）の型は `main.expr_types` に入る。呼び出しで既定値を使うときは、
 //!   その式を呼び出しの位置で書けばよい（型は `Function::params` と同じ）。
-//! - 関数の型は def ごとに1つ。使う def（モジュール直下のコードから呼び出しをたどって届く def）
-//!   だけが `Checked::functions` に入る。本体の式の型と ops は `Function::body` に、その def の
-//!   Param と Local の型は `Function::body.var_types` に入る。モジュールの変数（`global x` と
+//! - 関数の型は def ごとに1つ。使う def（モジュール直下のコードから、呼び出しと値としての参照を
+//!   たどって届く def）だけが `Checked::functions` に入る。本体の式の型と ops は `Function::body` に、
+//!   その def の Param と Local の型は `Function::body.var_types` に入る。モジュールの変数（`global x` と
 //!   書いたものを含む）は、どの関数からも `Checked::globals` の型。使わない def は生成しない。
 //! - メソッドの呼び出し `a.append(x)` は、受け手 `a` と引数の式に型が入る（関数の位置の
 //!   `a.append` には入らない）。`OpImpl::Method` は呼び出しの式の id に入る。引数は位置引数と、
-//!   `sort` の `reverse=` だけ。値を返さないメソッドの呼び出しの型は None。
-//! - `d.keys()`・`d.values()`・`d.items()`、`range(...)`（`for` の外）・`enumerate`・`zip`・`reversed` の
-//!   呼び出しの型は `Iterator[...]`。型が Iterator の式は、`for` の反復対象、`in` の右辺、`print(*x)` の
-//!   x、`a.extend(x)` と `a += x` の x（a はリスト）、分解の右辺、繰り返しを受け取る組み込み関数
-//!   （`list`・`tuple`・`set`・`dict`・`sorted`・`sum`・繰り返し1つの `min`・`max`・`any`・`all`・
-//!   `enumerate`・`zip`）の引数にだけある（型検査が確かめた）。`in` の右辺の `d.keys()` は、`d` の `in` と
+//!   `sort` の `key=`・`reverse=` だけ。値を返さないメソッドの呼び出しの型は None。
+//! - `d.keys()`・`d.values()`・`d.items()`、`range(...)`（`for` の外）・`enumerate`・`zip`・`reversed`・
+//!   `map`・`filter` の呼び出しの型は `Iterator[...]`。型が Iterator の式は、`for` の反復対象、`in` の
+//!   右辺、`print(*x)` の x、`a.extend(x)` と `a += x` の x（a はリスト）、分解の右辺、繰り返しを受け取る
+//!   組み込み関数（`list`・`tuple`・`set`・`dict`・`sorted`・`sum`・繰り返し1つの `min`・`max`・`any`・
+//!   `all`・`enumerate`・`zip`、`map`・`filter` の2番目からの引数）の引数にだけある（型検査が確かめた）。`in` の右辺の `d.keys()` は、`d` の `in` と
 //!   同じに生成してよい。
 //! - 繰り返しを受け取る組み込み関数の引数の型は、繰り返せる型（`elem_of` が要素の型を決めた）。
 //!   `reversed` の引数はリスト・文字列・可変長タプル。`enumerate` の start は、2番目の位置引数か、
-//!   名前つき引数 `start=` のどちらか（なければ 0）。`sorted` の名前つき引数は `reverse=` だけ。
+//!   名前つき引数 `start=` のどちらか（なければ 0）。`sorted` の名前つき引数は `key=` と `reverse=`、
+//!   `min`・`max` は `key=`、`a.sort` は `key=` と `reverse=`。名前つき引数は、名前で探す。
+//! - 関数の値（型が `Func`）：無名関数 `x => e`、`OpImpl::FuncRef` か `OpImpl::BuiltinRef` を入れた名前、
+//!   `Func` の型の変数と引数。関数の値の式は、呼び出しの関数の位置、def の呼び出しと関数の値の呼び出しの
+//!   引数、`map`・`filter` の最初の引数、`key=` の値、名前だけを左辺にした代入の右辺にだけある（型検査が
+//!   確かめた）。コンテナの要素の型と、`Func`・def の戻り値の型に `Func` はない（`Func` の引数の型には
+//!   ある）。`Func` の型の変数への代入は1か所だけで、引数には本体で代入しない。モジュールの変数
+//!   への代入はモジュール直下のコードにだけある。無名関数の引数は、無名関数を書いたコードの Param
+//!   （そのコードの `var_types` に型が入る）。
 //! - `Body::ops` の鍵は、単項・二項演算子、`and`・`or`、比較、呼び出し（メソッドの呼び出しを含む）、
 //!   添字の式の id。
 //!   代入の左辺と `del` の添字（`a[i] = v`、`a[i] += v`、`del a[i]`、`del d[k]`）も、その添字の式の
@@ -147,6 +155,15 @@ pub enum OpImpl {
     Call {
         func: usize,
     },
+    /// 値として使う def の名前（名前の式の id）。型はその def の `Func`。
+    FuncRef {
+        func: usize,
+    },
+    /// 値として使う組み込み関数の名前（名前の式の id）。中身は、その名前を値の型の引数1つで
+    /// 呼んだときの `BuiltinCall`（`IntFromStr`・`LenStr`・`Sorted` など）。
+    BuiltinRef(BuiltinCall),
+    /// 関数の値の呼び出し `f(x, ...)`（呼び出しの式の id）。f の型は `Func`。名前つき引数はない。
+    CallValue,
     SysSetRecursionLimit,
     SysExit,
     /// メソッドの呼び出し。呼び出しの式の id に入れる。
@@ -329,11 +346,12 @@ pub enum BuiltinCall {
     Set,
     /// `dict(x)`（x は2要素のタプルの繰り返しか、辞書）。引数がなければ空の辞書。
     Dict,
-    /// `sorted(x)` と `sorted(x, reverse=b)`。
+    /// `sorted(x)`。名前つき引数 `key=`・`reverse=` を付けられる。
     Sorted,
     /// `sum(x)`。要素は int・bool（結果は int）か float（結果は float）。
     Sum,
-    /// 繰り返し1つの `min(x)`・`max(x)`（値を2つ以上並べた形は `Min`・`Max`）。
+    /// 繰り返し1つの `min(x)`・`max(x)`（値を2つ以上並べた形は `Min`・`Max`）。どちらの形も
+    /// `key=` を付けられる。
     MinIter,
     MaxIter,
     Any,
@@ -348,4 +366,8 @@ pub enum BuiltinCall {
     ReversedRange,
     /// `for` の外の `range(...)`（`Iterator[int]`）。引数の書き方は `for` と同じ（`=` も付けられる）。
     Range,
+    /// `map(f, x, ...)`（繰り返し1つ以上）。`Iterator`。
+    Map,
+    /// `filter(f, x)`。`Iterator`。
+    Filter,
 }

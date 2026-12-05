@@ -74,12 +74,14 @@ impl Infer<'_> {
             ExprKind::Attribute(..) => {
                 if self.root_unresolved(e) {
                     self.poison()
-                } else {
+                } else if self.root_module(e) {
                     self.unsupported("このメソッド", e.span)
+                } else {
+                    self.unsupported("メソッドを値として使うこと", e.span)
                 }
             }
             ExprKind::FString(_) => self.unsupported("f 文字列", e.span),
-            ExprKind::Lambda { .. } => self.unsupported("無名関数", e.span),
+            ExprKind::Lambda { params, body } => self.lambda(e, params, body),
             ExprKind::Slice { .. } => self.unsupported("スライス", e.span),
             ExprKind::List(xs) => self.list_literal(xs, e.span),
             ExprKind::Set(xs) => self.set_literal(xs, e.span),
@@ -93,15 +95,27 @@ impl Infer<'_> {
         }
     }
 
-    /// 名前の参照がない（名前解決がエラーを出した）ときは毒にする。
+    /// 名前の参照がない（名前解決がエラーを出した）ときは毒にする。def と組み込み関数の名前は
+    /// 関数の値（value.rs）。
     fn name(&mut self, e: &Expr) -> Type {
         match self.res.refs.get(&e.id).copied() {
             None => self.poison(),
-            Some(Ref::Var(v)) => self.var_type(v),
-            Some(Ref::Func(_) | Ref::Builtin(_)) => {
-                self.unsupported("関数を値として使うこと", e.span)
+            Some(Ref::Var(v)) => {
+                self.note_func_expr(e);
+                self.var_type(v)
             }
+            Some(Ref::Func(def)) => self.def_value(e, def),
+            Some(Ref::Builtin(b)) => self.builtin_value(e, b),
             Some(Ref::Module(_)) => self.unsupported("このメソッド", e.span),
+        }
+    }
+
+    /// `a.b.c` の根元の名前がモジュール（`sys` など）か。
+    fn root_module(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Attribute(base, _) => self.root_module(base),
+            ExprKind::Name(_) => matches!(self.res.refs.get(&e.id), Some(Ref::Module(_))),
+            _ => false,
         }
     }
 
@@ -229,21 +243,11 @@ impl Infer<'_> {
                 Some(Ref::Builtin(b)) => self.builtin_call(e, b, name, args),
                 Some(Ref::Func(def)) => self.infer_user_call(e, def, args),
                 Some(Ref::Module(_)) => self.unsupported("このメソッド", func.span),
-                Some(Ref::Var(_)) => self.call_value(e, func),
+                Some(Ref::Var(_)) => self.call_value(e, func, args),
             },
             ExprKind::Attribute(base, attr) => self.method_call(e, base, attr, args),
-            _ => self.call_value(e, func),
+            _ => self.call_value(e, func, args),
         }
-    }
-
-    /// 関数でない値の呼び出し（`x()` など）。
-    fn call_value(&mut self, e: &Expr, func: &Expr) -> Type {
-        let t = self.expr(func);
-        if !self.is_poisoned(&t) {
-            let shown = self.display(&t);
-            self.error(msg::op_types("()", &shown, None), e.span);
-        }
-        self.poison()
     }
 
     /// `sys.setrecursionlimit(n)` と `sys.exit(c)`。ほかは値のメソッド（method.rs）。
@@ -258,6 +262,13 @@ impl Infer<'_> {
             ),
             "exit" if is_sys => ("sys.exit", (0, Some(1)), OpImpl::SysExit),
             _ if self.root_unresolved(base) => return self.poison(),
+            // `str.lower(s)` など。組み込み関数の名前の属性は、型のメソッドを値として取り出すこと。
+            _ if matches!(base.kind, ExprKind::Name(_))
+                && matches!(self.res.refs.get(&base.id), Some(Ref::Builtin(_))) =>
+            {
+                let span = base.span.to(attr.span);
+                return self.unsupported("メソッドを値として使うこと", span);
+            }
             _ => return self.value_method_call(e, base, attr, args),
         };
         let Some(CallArgs { pos, .. }) = self.call_args(name, args, &[], Allow::Plain) else {
@@ -378,10 +389,21 @@ impl Infer<'_> {
         let kws: &[&str] = match b {
             Builtin::Print => &["sep", "end", "flush"],
             Builtin::Int => &["base"],
-            Builtin::Sorted => &["reverse"],
+            Builtin::Sorted => &["key", "reverse"],
+            Builtin::Min | Builtin::Max => &["key"],
             Builtin::Enumerate => &["start"],
             _ => &[],
         };
+        // 関数の値を置ける引数：map・filter の最初の引数と、key=。
+        for (i, a) in args.iter().enumerate() {
+            match a {
+                Arg::Positional(x) if i == 0 && matches!(b, Builtin::Map | Builtin::Filter) => {
+                    self.allow_func(x);
+                }
+                Arg::Keyword(k, x) if k.name == "key" && kws.contains(&"key") => self.allow_func(x),
+                _ => {}
+            }
+        }
         let allow = if b == Builtin::Print {
             Allow::Star
         } else {
@@ -391,6 +413,14 @@ impl Infer<'_> {
             return self.poison();
         };
         if !self.arity_ok(name, b.arity(), pos.len(), e.span) {
+            // 引数の型を決められないので、決まっていない部分を毒にする（無名関数の引数などに
+            // unresolved を重ねない）。
+            for (t, _) in &pos {
+                self.mark_poison(t);
+            }
+            for (_, t, _) in &kw {
+                self.mark_poison(t);
+            }
             return self.poison();
         }
         let (call, t) = match b {
@@ -413,7 +443,9 @@ impl Infer<'_> {
             | Builtin::All
             | Builtin::Enumerate
             | Builtin::Zip
-            | Builtin::Reversed => return self.iter_builtin(e, b, args, &pos, &kw),
+            | Builtin::Reversed
+            | Builtin::Map
+            | Builtin::Filter => return self.iter_builtin(e, b, args, &pos, &kw),
             Builtin::Min | Builtin::Max if pos.len() == 1 => {
                 return self.iter_builtin(e, b, args, &pos, &kw);
             }
@@ -451,7 +483,7 @@ impl Infer<'_> {
                 self.int_with_base(e, &pos);
                 (BuiltinCall::IntFromStrBase, Type::Int)
             }
-            Builtin::Min | Builtin::Max => return self.min_max(e, b, pos),
+            Builtin::Min | Builtin::Max => return self.min_max(e, b, pos, kw.first()),
             Builtin::Int
             | Builtin::Float
             | Builtin::Abs
@@ -494,10 +526,24 @@ impl Infer<'_> {
         }
     }
 
-    /// min と max。引数はすべて同じ型（int と float の混在は mixed_minmax）。
-    fn min_max(&mut self, e: &Expr, b: Builtin, pos: Vec<(Type, Span)>) -> Type {
+    /// 値を2つ以上並べた min と max。引数はすべて同じ型（int と float の混在は mixed_minmax）。
+    /// `key=` があれば、値を並べられなくてよい（並べるのは key の戻り値）。
+    fn min_max(
+        &mut self,
+        e: &Expr,
+        b: Builtin,
+        pos: Vec<(Type, Span)>,
+        key: Option<&(String, Type, Span)>,
+    ) -> Type {
+        let key = key.map(|(_, t, span)| (t.clone(), *span));
+        let fail = |inf: &mut Self| {
+            if let Some((k, _)) = &key {
+                inf.mark_poison(k);
+            }
+            inf.poison()
+        };
         if pos.iter().any(|(t, _)| self.is_poisoned(t)) {
-            return self.poison();
+            return fail(self);
         }
         let first = pos[0].clone();
         for (t, span) in &pos[1..] {
@@ -507,15 +553,25 @@ impl Infer<'_> {
                 (Type::Int, Type::Float) | (Type::Float, Type::Int)
             ) {
                 self.error(msg::mixed_minmax(), *span);
-                return self.poison();
+                return fail(self);
             }
             if let Err(err) = self.store.unify(&first.0, t, *span) {
                 let (l, r) = (self.display(&err.left), self.display(&err.right));
                 self.error(msg::op_types(b.name(), &l, Some(&r)), e.span);
-                return self.poison();
+                return fail(self);
             }
         }
-        self.rule(e.id, e.span, Rule::Call(b), vec![first])
+        let Some(key) = key else {
+            return self.rule(e.id, e.span, Rule::Call(b), vec![first]);
+        };
+        self.key_arg(b, &first.0, &key);
+        let c = if b == Builtin::Min {
+            BuiltinCall::Min
+        } else {
+            BuiltinCall::Max
+        };
+        self.put_op(e.id, OpImpl::Builtin(c));
+        first.0
     }
 
     // ---- 規則 ----
@@ -550,7 +606,8 @@ impl Infer<'_> {
             Rule::Index(lit, access) => self.index_rule(*lit, *access, args, &heads, span),
             Rule::Slice(id) => self.slice_rule(*id, &heads, span),
             Rule::Call(b) => self.builtin_rule(*b, &heads, span),
-            Rule::Sortable => self.sortable_rule(&heads[0], span),
+            Rule::Sortable => self.sortable_rule(&heads, span),
+            Rule::BuiltinRef(b) => self.builtin_ref_rule(*b, &heads[0], span),
             Rule::Orderable(b) => self.orderable_rule(*b, args, &heads[0], span),
             Rule::Hashable => self.hashable_rule(&args[0].0, span),
             // 合わない型（要素数の違うタプルも）はそのまま返し、結果のタプルとの単一化で診断を出す。
@@ -701,7 +758,7 @@ impl Infer<'_> {
     }
 
     /// 引数の型で中身を選ぶ組み込み関数。
-    fn builtin_rule(&mut self, b: Builtin, heads: &[Type], span: Span) -> Outcome {
+    pub(super) fn builtin_rule(&mut self, b: Builtin, heads: &[Type], span: Span) -> Outcome {
         use BuiltinCall as C;
         let done = |t: Type, c: C| Outcome::Done(t, Impl::Op(OpImpl::Builtin(c)));
         let a = &heads[0];

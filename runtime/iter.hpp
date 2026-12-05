@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 // potto.hpp から読み込む部品で、単独では完結しない（ほかの部品を potto.hpp の順に前提とする）。
-// 繰り返しの部品（range・enumerate・zip・reversed）と、それを受け取る関数（list()・sorted()・sum() など）。
+// 繰り返しの部品（range・enumerate・zip・reversed・map・filter）と、それを受け取る関数（list()・sorted()・sum() など）。
 #pragma once
 #include "dict.hpp"
 
@@ -168,6 +168,53 @@ auto zip_iter(Its&&... its) {
   return ZipIter<std::remove_cvref_t<Its>...>(std::forward<Its>(its)...);
 }
 
+// map(f, its...)。取り出すたびに、前の繰り返しから順に1つずつ取り出して f に渡す。どれかが終わったら、その後の
+// 繰り返しは進めずに終わる（Python と同じ）。f は値で持つ（生成するコードは、繰り返しをその文の中で使い終える）。
+template <class F, class... Its>
+class MapIter {
+ public:
+  using value_type = std::decay_t<std::invoke_result_t<F&, iter_value_t<Its>&...>>;
+  explicit MapIter(F f, Its... its) : f_(std::move(f)), its_(std::move(its)...) {}
+  bool next(value_type& out) { return next_each(out, std::index_sequence_for<Its...>()); }
+
+ private:
+  F f_;
+  std::tuple<Its...> its_;
+  std::tuple<iter_value_t<Its>...> args_;
+
+  template <std::size_t... I>
+  bool next_each(value_type& out, std::index_sequence<I...>) {
+    if (!(std::get<I>(its_).next(std::get<I>(args_)) && ...)) return false;
+    out = f_(std::get<I>(args_)...);
+    return true;
+  }
+};
+template <class F, Iterator... Its>
+auto map_iter(F&& f, Its&&... its) {
+  return MapIter<std::decay_t<F>, std::remove_cvref_t<Its>...>(std::forward<F>(f), std::forward<Its>(its)...);
+}
+
+// filter(f, it)。f の値が真（bool(x) と同じ）の要素だけを出す。
+template <class F, class It>
+class FilterIter {
+ public:
+  using value_type = iter_value_t<It>;
+  FilterIter(F f, It it) : f_(std::move(f)), it_(std::move(it)) {}
+  bool next(value_type& out) {
+    while (it_.next(out))
+      if (detail::is_truthy(f_(std::as_const(out)))) return true;
+    return false;
+  }
+
+ private:
+  F f_;
+  It it_;
+};
+template <class F, Iterator It>
+auto filter_iter(F&& f, It&& it) {
+  return FilterIter<std::decay_t<F>, std::remove_cvref_t<It>>(std::forward<F>(f), std::forward<It>(it));
+}
+
 // reversed(a)（リストと可変長タプル）。ハンドルのコピーを持ち、Python と同じく、毎回いまの長さを見ながら後ろから読む。
 // 回している途中に足した要素は出さず、短くなって位置が範囲の外になれば終わる。
 template <class T, class C>
@@ -264,6 +311,20 @@ List<iter_value_t<S>> sorted(S&& src, bool reverse) {
   return r;
 }
 
+// a.sort(key=, reverse=)。key は要素ごとに先頭から1回ずつ、並べる前に呼ぶ（list.hpp の List::sort_by）。
+template <class T, class F>
+void sort_by(const List<T>& a, F key, bool reverse) {
+  a.sort_by(key, reverse);
+}
+
+// sorted(x, key=, reverse=)。要素をすべて取り出してから、key を呼んで並べる（Python と同じ）。
+template <Iterator S, class F>
+List<iter_value_t<S>> sorted_by(S&& src, F key, bool reverse) {
+  List<iter_value_t<S>> r = to_list(src);
+  r.sort_by(key, reverse);
+  return r;
+}
+
 // sum(x)（要素は int か bool）。run では桁あふれを検査する。
 template <Iterator S>
 i64 sum_int(S&& src) {
@@ -349,7 +410,41 @@ iter_value_t<S> max_of(S&& src) {
   return detail::min_max<false>(src);
 }
 
-// a, b = x（x は繰り返しの値）。数が違えば（build でも）止まる。多すぎるときは、残りもすべて数えて文言に入れる。
+namespace detail {
+// key つきの min（Less が true）と max。key は要素ごとに先頭から1回ずつ呼ぶ。key の値がより小さい（大きい）ときだけ
+// 取り替えるので、同じ値なら最初のもの。空なら（build でも）止まる。
+template <bool Less, class S, class F>
+iter_value_t<S> min_max_by(S&& src, F& key) {
+  using K = std::decay_t<std::invoke_result_t<F&, const iter_value_t<S>&>>;
+  iter_value_t<S> best{};
+  K best_key{};
+  bool found = false;
+  for_each(src, [&](const iter_value_t<S>& x) {
+    K k = key(x);
+    if (!found || (Less ? k < best_key : k > best_key)) {
+      best = x;
+      best_key = std::move(k);
+      found = true;
+    }
+    return true;
+  });
+  if (!found) [[unlikely]]
+    fail(msg::empty_min_max(Less ? "min" : "max"));
+  return best;
+}
+}  // namespace detail
+
+template <Iterator S, class F>
+iter_value_t<S> min_by(S&& src, F key) {
+  return detail::min_max_by<true>(src, key);
+}
+template <Iterator S, class F>
+iter_value_t<S> max_by(S&& src, F key) {
+  return detail::min_max_by<false>(src, key);
+}
+
+// a, b = x（x は繰り返しの値）。数が違えば（build でも）止まる。Python と同じく、多いとわかるまで（N + 1 個まで）
+// しか取り出さない（map の関数を余分に呼ばない）。少ないときは数を、多いときは「N + 1 個以上」を文言に入れる。
 template <std::size_t N, Iterator S>
 std::array<iter_value_t<S>, N> unpack_iter(S&& src) {
   std::array<iter_value_t<S>, N> out{};
@@ -357,8 +452,10 @@ std::array<iter_value_t<S>, N> unpack_iter(S&& src) {
   for_each(src, [&](const iter_value_t<S>& x) {
     if (n < N) out[n] = x;
     ++n;
-    return true;
+    return n <= N;
   });
+  if (n > N) [[unlikely]]
+    fail(msg::unpack_too_many(static_cast<i64>(N)));
   if (n != N) [[unlikely]]
     fail(msg::unpack_count(static_cast<i64>(N), static_cast<i64>(n)));
   return out;

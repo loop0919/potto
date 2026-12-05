@@ -1,6 +1,7 @@
 //! 型推論。式は expr.rs、文は stmt.rs、関数（def ごとに1つの型）は func.rs、
 //! コンテナのリテラル・添字・代入の左辺は container.rs、メソッドは method.rs、繰り返しの要素の型、
-//! 繰り返しを作る・受け取る組み込み関数と、繰り返しの値の置き場所は iter.rs。
+//! 繰り返しを作る・受け取る組み込み関数と、繰り返しの値の置き場所は iter.rs、無名関数と関数の値と、
+//! その置き場所は value.rs。
 //!
 //! モジュールを上から順にたどり、式ごとに型を決めて、今たどっているコードの `Body` に書く。
 //! 演算子や組み込み関数の引数の型がその時点でまだ変数なら、制約（`Deferred`）として保留し、
@@ -8,7 +9,8 @@
 //!
 //! 順番：def の引数と戻り値の型、使う関数 → モジュール直下（def の本体は def 文の位置で1回だけ
 //! 検査する）→ `solve`（既定の型を入れ、空のリテラルの要素を int にする。どちらも使う関数と
-//! モジュール直下のコードだけ）→ 繰り返しの値の置き場所（`check_iter_positions`）→ unresolved。
+//! モジュール直下のコードだけ）→ 繰り返しの値の置き場所（`check_iter_positions`）→ 関数の値の
+//! 置き場所（`check_func_values`）→ unresolved。
 //!
 //! 診断を出した式の型は「毒」の型変数にする。毒の型を使う演算は診断を重ねず、毒の型が
 //! 最後まで決まらなくても `unresolved` を出さない（1つの誤りに診断は1つ）。
@@ -21,6 +23,7 @@ mod method;
 mod stmt;
 #[cfg(test)]
 mod tests;
+mod value;
 
 use std::collections::{HashMap, HashSet};
 
@@ -46,6 +49,7 @@ pub fn check(module: &Module, src: &SourceFile) -> (Option<Checked>, Vec<Diagnos
     inf.stmts(&module.body);
     inf.solve(None);
     inf.check_iter_positions();
+    inf.check_func_values();
     inf.report_unresolved();
     diags.append(&mut inf.diags);
     let mut checked = None;
@@ -117,8 +121,12 @@ pub(super) enum Rule {
     /// （引数は繰り返すものと、結果の辞書の型）。
     Call(Builtin),
     /// sorted と、繰り返し1つの min・max の要素を並べられるか。引数は繰り返すものと、その要素の型。
-    /// 要素の型がすべて決まってから確かめる。ops には書かない。
+    /// 要素の型がすべて決まってから確かめる。ops には書かない。`key=` があれば、引数は key の関数と
+    /// その戻り値の型で、戻り値の型を並べられるかを確かめる。
     Orderable(Builtin),
+    /// 値として使う組み込み関数の名前。引数は、その関数の引数の型1つ。1引数の呼び出しと同じ規則で
+    /// 戻り値の型を決め、`OpImpl::BuiltinRef` を名前の式の id に書く。
+    BuiltinRef(Builtin),
     /// メソッドの呼び出し `受け手.name(...)`。引数は、受け手、位置引数、名前つき引数（`kws` の順）。
     /// 受け手の型の外側が決まるまで待つ（ほかの引数は、決まっていなくても当てはめる）。
     Method {
@@ -127,7 +135,8 @@ pub(super) enum Rule {
     },
     /// `受け手.sort()` の要素を並べられるか。引数は受け手と、メソッドの呼び出しの結果。どちらの
     /// 先頭も決まり、要素の型がすべて決まってから確かめる（sort の値の None は、メソッドの呼び出しが
-    /// 先に決める）。ops には書かない。
+    /// 先に決める）。ops には書かない。`key=` があれば、3つ目の引数は key の関数で、要素の代わりに
+    /// その戻り値の型を並べられるかを確かめる。
     Sortable,
     /// n 個の代入先への分解（`x, y = v`、`for x, y in a`）。引数は分解する値1つ。結果は、要素の型の
     /// タプル（同じ要素数のタプルはそのまま、リスト・可変長タプル・繰り返しの値は要素の型を n 個
@@ -220,6 +229,15 @@ pub(super) struct Infer<'a> {
     consumed: HashSet<NodeId>,
     /// 繰り返しの値を作る式（iter.rs）。
     iter_values: Vec<iter::IterValue>,
+    /// 関数の値を置ける場所に置いた式（value.rs）。
+    func_ok: HashSet<NodeId>,
+    /// 型が関数の値になりうる式（名前と無名関数。value.rs）。
+    func_exprs: Vec<value::FuncExpr>,
+    /// 変数への代入（value.rs）。
+    var_stores: Vec<value::VarStore>,
+    /// ほかに誤りがなければ出す、値として使う str・bool に関数の値か繰り返しの値を渡した誤り（名前、
+    /// 渡した値の型、位置。value.rs）。
+    late_diags: Vec<(&'static str, Type, Span)>,
 }
 
 impl<'a> Infer<'a> {
@@ -240,6 +258,10 @@ impl<'a> Infer<'a> {
             fall_offs: Vec::new(),
             consumed: HashSet::new(),
             iter_values: Vec::new(),
+            func_ok: HashSet::new(),
+            func_exprs: Vec::new(),
+            var_stores: Vec::new(),
+            late_diags: Vec::new(),
         }
     }
 
@@ -769,6 +791,7 @@ fn default_arg(rule: &Rule, k: usize, known: Option<&Type>) -> Option<Type> {
         | Rule::Method { .. }
         | Rule::Sortable
         | Rule::Orderable(_)
+        | Rule::BuiltinRef(_)
         | Rule::Unpack(_)
         | Rule::Hashable
         | Rule::Call(Builtin::Sum | Builtin::Reversed | Builtin::Dict) => {

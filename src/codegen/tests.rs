@@ -160,3 +160,13 @@ fn in_range_does_not_loop() {
     let cpp = build("a = [1]\nprint(1 in reversed(a))\n");
     assert!(cpp.contains("while ("), "{cpp}");
 }
+
+#[test]
+fn element_read_is_copied_before_function_value_call() {
+    // 関数の値の呼び出しと、関数の値を渡す呼び出しは、def した関数の呼び出しと同じに数える（関数の値が
+    // リストを変えうる）。読んだ要素をコピーして持つ。
+    for call in ["f(1)", "sum(map(f, [1]))", "min([1], key=f)"] {
+        let src = format!("s = [\"ab\", \"cd\"]\ni = 0\nf = x => x\nprint(s[i][{call}])\n");
+        assert_eq!(element_copies(&build(&src), "pt::Str"), 1, "{src}");
+    }
+}

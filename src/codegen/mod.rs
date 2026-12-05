@@ -1,11 +1,11 @@
 //! C++ の生成。構文木と型検査の結果（`Checked`）から、1つの C++ のプログラムを作る。
 //! 名前・型・リテラルは names.rs、式は expr.rs、文は stmt.rs、コンテナのリテラル・添字・
 //! 演算・メソッドは container.rs、繰り返し（`each`）と `print(*x)`、繰り返しを作る・受け取る組み込み
-//! 関数は iter.rs。
+//! 関数は iter.rs、無名関数と関数の値は value.rs。
 //!
 //! 生成する C++ の並び：`#include "potto.hpp"`（Run のときだけ）、モジュールの変数
-//! （`static 型 g_x{};`）、使う def の関数の宣言、その定義、`static int potto_main()`
-//! （モジュール直下のコード）、`int main()`。ランタイムは含まない。
+//! （`static 型 g_x{};`。関数の値の変数は `pt::unset_func` で始める）、使う def の関数の宣言、その定義、
+//! `static int potto_main()`（モジュール直下のコード）、`int main()`。ランタイムは含まない。
 //!
 //! - 式は Python と同じく左から右に評価する。副作用か失敗のありうる値が2つ以上並ぶときは、
 //!   GNU の文の式 `({ ... })` の中で、最後のもの以外を一時変数に入れてから使う（expr.rs の `seq`）。
@@ -25,6 +25,7 @@ mod names;
 mod stmt;
 #[cfg(test)]
 mod tests;
+mod value;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -103,8 +104,13 @@ impl<'a> Gen<'a> {
         }
         for (v, t) in &checked.globals {
             let info = &checked.res.vars[v.0 as usize];
-            let decl = format!("{UNUSED}static {} {}{{}};\n", cpp_type(t), var_name(info));
-            out.push_str(&decl);
+            let ty = cpp_type(t);
+            // 関数の値の変数は、代入より前に呼ぶと止まる関数で始める（runtime/core.hpp）。
+            let init = match t {
+                Type::Func(..) => format!(" = pt::unset_func<{ty}>()"),
+                _ => "{}".to_string(),
+            };
+            out.push_str(&format!("{UNUSED}static {ty} {}{init};\n", var_name(info)));
         }
         for (i, func) in checked.functions.iter().enumerate() {
             out.push_str(&format!("{};\n", self.signature(i, func, false)));
@@ -244,6 +250,8 @@ impl<'a> Gen<'a> {
 
     /// e の中に、def した関数の呼び出し（モジュールの変数とリストを書き換えうる）か、コンテナを
     /// 変えるメソッドの呼び出し（`a.pop()` など。container.rs の `changes_container`）があるか。
+    /// 関数の値の呼び出し（`f(x)`）と、関数の値を渡す呼び出し（`map(f, a)`・`min(a, key=f)` など。
+    /// 渡した関数を呼ぶ）も、def した関数の呼び出しと同じに数える。
     /// 中身を変えないメソッド（`a.count(x)`）は数えないが、その受け手と引数の中は見る。
     /// 中の式は `ast::children` でたどる（無名関数の本体の中の呼び出しも数える。数えすぎるのは
     /// 安全な側の誤り）。式ごとに結果を覚える。seq は入れ子の式の段ごとに呼ぶので、覚えないと、長い式
@@ -253,13 +261,18 @@ impl<'a> Gen<'a> {
             return found;
         }
         let mut found = match &e.kind {
-            ExprKind::Call { func, .. } => {
+            ExprKind::Call { func, args } => {
                 let user = matches!(self.checked.res.refs.get(&func.id), Some(Ref::Func(_)));
                 let changes = match self.body.ops.get(&e.id) {
                     Some(OpImpl::Method(m)) => container::changes_container(*m),
+                    Some(OpImpl::CallValue) => true,
                     _ => false,
                 };
-                user || changes
+                let passes_func = args.iter().any(|a| {
+                    let x = expr::arg_expr(a);
+                    matches!(self.body.expr_types.get(&x.id), Some(Type::Func(..)))
+                });
+                user || changes || passes_func
             }
             _ => false,
         };
