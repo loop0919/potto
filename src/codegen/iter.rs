@@ -4,9 +4,11 @@
 //! - `range(...)` は計画1のループ（`range_for`）にする。
 //! - リスト・可変長タプル・文字列は `pt::iter` の `next(out)` で回す。リストの繰り返しは元の
 //!   ハンドルのコピーを持ち、毎回いまの長さを見る（回している途中の追加・削除は Python と同じ順に
-//!   要素を出し、変数に別のリストを入れても元のリストを回す）。Run では、要素を取り出す直前に
-//!   今の文（`for`）の行に戻す。
+//!   要素を出し、変数に別のリストを入れても元のリストを回す）。
 //! - 決まった長さのタプル（要素の型はすべて同じ）は、配列にして回す。
+//! - Run では、どのループも、要素を代入する前に今の文（`for`）の行に戻す（本体が行を変えるので、
+//!   取り出しと代入の誤りが `for` の行を示すように）。`pt::iter` は取り出しの直前に、range と
+//!   タプルは本体の頭で戻す。
 
 use super::expr::{arg_expr, range_args};
 use super::names::{cpp_type, str_lit};
@@ -31,8 +33,12 @@ impl<'a> Gen<'a> {
     pub(super) fn each(&mut self, iter: &Expr, body: &mut dyn FnMut(&mut Gen<'a>, &str)) {
         self.line("{");
         self.depth += 1;
+        let line = self.cur_line;
         match range_args(&self.checked.res.refs, iter) {
-            Some(args) => self.range_for(args, body),
+            Some(args) => self.range_for(args, &mut |g, x| {
+                g.back_to_line(line);
+                body(g, x);
+            }),
             None => {
                 let code = self.expr(iter);
                 self.each_value(code, self.ty(iter), body);
@@ -44,6 +50,7 @@ impl<'a> Gen<'a> {
 
     /// 型 ty の値を回す。`code` はループの前に1回だけ評価する。呼ぶ側が `{ }` で囲む。
     fn each_value(&mut self, code: String, ty: &Type, body: &mut dyn FnMut(&mut Gen<'a>, &str)) {
+        let line = self.cur_line;
         match ty {
             Type::Tuple(items) if items.is_empty() => self.line(&format!("(void)({code});")),
             Type::Tuple(items) => {
@@ -55,12 +62,12 @@ impl<'a> Gen<'a> {
                 ));
                 self.line(&format!("for (const {elem}& {x} : {arr}) {{"));
                 self.depth += 1;
+                self.back_to_line(line);
                 body(self, &x);
                 self.depth -= 1;
                 self.line("}");
             }
             _ => {
-                let line = self.cur_line;
                 let (it, x) = (self.temp(), self.temp());
                 self.line(&format!("auto {it} = pt::iter({code});"));
                 self.line(&format!("{} {x}{{}};", cpp_type(elem_type(ty))));
@@ -74,6 +81,13 @@ impl<'a> Gen<'a> {
                 self.depth -= 1;
                 self.line("}");
             }
+        }
+    }
+
+    /// Run のとき、ループの本体の頭で `line`（`for` の行。0 なら何もしない）に戻す文を書く。
+    fn back_to_line(&mut self, line: usize) {
+        if self.mode == Mode::Run && line != 0 {
+            self.line(&format!("POTTO_LINE({line});"));
         }
     }
 

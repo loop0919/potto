@@ -169,6 +169,7 @@ impl<'a> Gen<'a> {
     /// 値を左から右に評価する。返すのは、一時変数を宣言する文の並び（空なら一時変数なし）と、
     /// それぞれの値を読む式（Discard は空文字列）。副作用か失敗のありうる値のうち、最後の
     /// Once の値だけはその場で評価し、ほかは一時変数に入れる（Discard は文として評価する）。
+    /// 要素の読み出しは、`can_hold_element_ref` が許せば、コピーせずに `const T&` で持つ。
     pub(super) fn seq(&mut self, items: &[(&Expr, Use)]) -> (String, Vec<String>) {
         let has_call = items.iter().any(|(e, _)| self.calls_user(e));
         let effect: Vec<bool> = items
@@ -188,8 +189,15 @@ impl<'a> Gen<'a> {
             } else if !effect[i] || (Some(i) == last && *u == Use::Once) {
                 codes.push(code);
             } else {
+                let later: Vec<&Expr> = items[i + 1..].iter().map(|(x, _)| *x).collect();
+                let ty = cpp_type(self.ty(e));
+                let decl = if self.can_hold_element_ref(e, &later) {
+                    format!("const {ty}&")
+                } else {
+                    ty
+                };
                 let t = self.temp();
-                pre.push_str(&format!("{} {t} = {code}; ", cpp_type(self.ty(e))));
+                pre.push_str(&format!("{decl} {t} = {code}; "));
                 codes.push(t);
             }
         }

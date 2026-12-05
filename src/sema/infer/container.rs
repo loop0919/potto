@@ -1,6 +1,7 @@
 //! コンテナの型。リストのリテラル、繰り返しの要素、リストの演算、代入の左辺と `del` の添字。
 //!
-//! - リストの要素はすべて同じ型（設計書の「型」）。`[]` の要素の型変数は `empty_elems` に覚える。
+//! - リストの要素はすべて同じ型（設計書の「型」）。`[]` と空のタプルの要素の型変数は
+//!   `empty_elems` に覚える。
 //! - 添字は読み出しと同じ規則（`Rule::Index`）で型を決める。代入の左辺は `Access::Store`
 //!   （str・タプル・可変長タプルは `immutable_item`）、`del` は `Access::Del`（リストだけ）。
 //! - `a += x` は、a がリストなら x は要素の型が合う繰り返しなら何でもよい（`ListExtend`）。
@@ -42,7 +43,8 @@ impl Infer<'_> {
     }
 
     /// 先頭が決まった型を繰り返したときの要素の型（`elem_of` の中身）。繰り返せなければ None。
-    /// 決まった長さのタプルは、要素の型をすべて単一化する。
+    /// 決まった長さのタプルは、要素の型をすべて単一化する。空のタプルの要素の型変数は、
+    /// 空のリテラルと同じく `empty_elems` に覚える。
     pub(super) fn elem_of_head(&mut self, head: &Type, span: Span) -> Option<Type> {
         Some(match head {
             Type::List(t) | Type::Set(t) | Type::VarTuple(t) | Type::Iter(t) => (**t).clone(),
@@ -50,7 +52,9 @@ impl Infer<'_> {
             Type::Str => Type::Str,
             Type::Tuple(items) => {
                 let Some(first) = items.first() else {
-                    return Some(self.store.fresh());
+                    let elem = self.store.fresh();
+                    self.empty_elems.push((elem.clone(), span));
+                    return Some(elem);
                 };
                 for t in &items[1..] {
                     self.store.unify(first, t, span).ok()?;

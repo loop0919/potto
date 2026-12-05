@@ -3,7 +3,8 @@
 //! 評価の順は Python に合わせる。
 //! - `a[i] = v` は v、a、i の順に評価してから入れる。
 //! - `a[i] op= v` は a、i、`a[i]` の読み出し、v、書き込みの順。
-//! - 要素は参照（`get`）で読み、その場で使い終える。別の式を評価する間に持つときはコピーする。
+//! - 要素は参照（`get`）で読み、その場で使い終える。別の式を評価する間に持つときは、
+//!   `can_hold_element_ref` が許せば参照のまま持ち、そうでなければコピーする。
 
 use super::Gen;
 use super::expr::{Use, as_int, wrap};
@@ -154,6 +155,39 @@ impl<'a> Gen<'a> {
         let t = self.temp();
         self.line(&format!("{} {t} = {code};", cpp_type(self.ty(e))));
         t
+    }
+
+    /// 評価した e を、`later` を評価する間 `const T&` で持ってよいか（`seq` が使う）。次の2つが
+    /// 成り立つときだけ持つ。ほかはコピーする。
+    /// - e はリストか可変長タプルの要素の読み出しで、対象が変数に根を持つ（名前か、名前に行き着く
+    ///   添字の読み出しの連なり）。関数の結果やリテラルの要素は、文の終わりで消えるリストを指す
+    ///   ので持たない（`f()[0]`）。
+    /// - `later` のどれも def した関数を呼ばない。呼ばなければ、どのリストも変わらず、変数にも
+    ///   別の値が入らないので、参照は使い終えるまで有効である。
+    ///
+    /// これで `s[i][j + 1]`（s は `list[str]`）は行の文字列をコピーしない。リストを変える
+    /// メソッドの呼び出し（Task 6）と関数の値の呼び出し（Task 11）も、持てない理由に足す。
+    pub(super) fn can_hold_element_ref(&self, e: &Expr, later: &[&Expr]) -> bool {
+        let ExprKind::Subscript(base, _) = &e.kind else {
+            return false;
+        };
+        matches!(self.op(e.id), OpImpl::ListIndex | OpImpl::VarTupleIndex)
+            && self.rooted_at_var(base)
+            && !later.iter().any(|x| self.calls_user(x))
+    }
+
+    /// e が変数か、変数に行き着く添字の読み出し（`a`、`a[i]`、`t[0][i]`）か。
+    fn rooted_at_var(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Name(_) => true,
+            ExprKind::Subscript(base, _) => {
+                matches!(
+                    self.op(e.id),
+                    OpImpl::ListIndex | OpImpl::VarTupleIndex | OpImpl::TupleIndex(_)
+                ) && self.rooted_at_var(base)
+            }
+            _ => false,
+        }
     }
 
     /// `l in r`（r はリストか可変長タプル）。l、r の順に1回ずつ評価し、先頭から探す。

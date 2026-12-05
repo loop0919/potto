@@ -1166,3 +1166,21 @@ fn container_annotations() {
         vec!["この型注釈にはまだ対応していません"]
     );
 }
+
+/// 空のリテラルと空のタプルを繰り返したときの要素の型変数は、empty_elems に入る
+/// （最後まで決まらなければ Task 6 が int にする）。
+#[test]
+fn empty_elems_recorded() {
+    let count = |src: &str| {
+        let file = SourceFile::new("t.pto", src);
+        let (m, _) = parse(&file);
+        let (res, _) = super::resolve(&m, &file);
+        let mut inf = super::Infer::new(res);
+        inf.collect_defs(&m);
+        inf.stmts(&m.body);
+        inf.empty_elems.len()
+    };
+    assert_eq!(count("a = []\n"), 1);
+    assert_eq!(count("for x in ():\n    pass\n"), 1);
+    assert_eq!(count("a = [1]\nfor x in (1, 2):\n    pass\n"), 0);
+}

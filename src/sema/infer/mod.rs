@@ -190,8 +190,8 @@ pub(super) struct Infer<'a> {
     depth: usize,
     /// 今検査している関数の本体で return を見たか。
     saw_return: bool,
-    /// 空のリテラル（`[]`）の要素の型変数と、リテラルの位置。最後まで決まらなければ
-    /// Task 6 の elem_default_round が int にする。
+    /// 空のリテラル（`[]`）と、繰り返した空のタプル（`for x in ():`）の要素の型変数と、その
+    /// 位置。最後まで決まらなければ Task 6 の elem_default_round が int にする。
     #[allow(dead_code)] // 読むのは Task 6
     pub(super) empty_elems: Vec<(Type, Span)>,
 }
