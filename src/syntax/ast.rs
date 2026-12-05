@@ -312,6 +312,178 @@ impl CmpOp {
     }
 }
 
+// ---- 構文木をたどる ----
+
+/// e の直下の式を f に渡す（その中には入らない）。呼び出しは関数の位置（メソッドなら `a.append` の
+/// `Attribute`。受け手はその直下）、続けて引数。if 式は枝ごとに条件と値、最後に else の値。内包表記は
+/// 要素の式、続けて for ごとに代入先、繰り返すもの、条件。無名関数は本体。式の種類を足したら、ここに
+/// 足すこと（ワイルドカードの枝を置かない）。
+pub fn children(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    let gens = |gens: &[Comprehension], f: &mut dyn FnMut(&Expr)| {
+        for g in gens {
+            f(&g.target);
+            f(&g.iter);
+            for c in &g.ifs {
+                f(c);
+            }
+        }
+    };
+    match &e.kind {
+        ExprKind::Unary(_, x)
+        | ExprKind::Starred(x)
+        | ExprKind::Attribute(x, _)
+        | ExprKind::Lambda { body: x, .. } => f(x),
+        ExprKind::Binary(_, a, b)
+        | ExprKind::And(a, b)
+        | ExprKind::Or(a, b)
+        | ExprKind::Subscript(a, b) => {
+            f(a);
+            f(b);
+        }
+        ExprKind::Compare(a, rest) => {
+            f(a);
+            for (_, x) in rest {
+                f(x);
+            }
+        }
+        ExprKind::IfExpr { branches, orelse } => {
+            for (c, v) in branches {
+                f(c);
+                f(v);
+            }
+            f(orelse);
+        }
+        ExprKind::Call { func, args } => {
+            f(func);
+            for a in args {
+                match a {
+                    Arg::Positional(x) | Arg::Keyword(_, x) | Arg::Star(x) | Arg::Inclusive(x) => {
+                        f(x)
+                    }
+                }
+            }
+        }
+        ExprKind::Slice { lo, hi, step } => {
+            for x in [lo, hi, step].into_iter().flatten() {
+                f(x);
+            }
+        }
+        ExprKind::Tuple(xs) | ExprKind::List(xs) | ExprKind::Set(xs) => {
+            for x in xs {
+                f(x);
+            }
+        }
+        ExprKind::Dict(kvs) => {
+            for (k, v) in kvs {
+                f(k);
+                f(v);
+            }
+        }
+        ExprKind::ListComp { elt, gens: g }
+        | ExprKind::SetComp { elt, gens: g }
+        | ExprKind::GenExp { elt, gens: g } => {
+            f(elt);
+            gens(g, f);
+        }
+        ExprKind::DictComp {
+            key,
+            value,
+            gens: g,
+        } => {
+            f(key);
+            f(value);
+            gens(g, f);
+        }
+        ExprKind::FString(parts) => {
+            for p in parts {
+                if let FStringPart::Expr { expr, .. } = p {
+                    f(expr);
+                }
+            }
+        }
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::None
+        | ExprKind::Name(_)
+        | ExprKind::Error => {}
+    }
+}
+
+/// e と、その中のすべての式を、外の式から順に f に渡す。
+pub fn each_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    f(e);
+    children(e, &mut |x| each_expr(x, f));
+}
+
+/// 文の並びの中のすべての式（式の中の式、if・while・for の本体の中、`input:` の配列の長さも）を、
+/// 外の式から順に f に渡す。def 文の中（既定値と本体）には入らない。文の種類を足したら、ここに
+/// 足すこと（ワイルドカードの枝を置かない）。
+pub fn each_expr_in(ss: &[Stmt], f: &mut dyn FnMut(&Expr)) {
+    for s in ss {
+        match &s.kind {
+            StmtKind::Expr(e) | StmtKind::Return(Some(e)) => each_expr(e, f),
+            StmtKind::Assign { targets, value } => {
+                targets.iter().for_each(|t| each_expr(t, f));
+                each_expr(value, f);
+            }
+            StmtKind::AnnAssign { target, value, .. } => {
+                each_expr(target, f);
+                value.iter().for_each(|v| each_expr(v, f));
+            }
+            StmtKind::AugAssign { target, value, .. } => {
+                each_expr(target, f);
+                each_expr(value, f);
+            }
+            StmtKind::If { branches, orelse } => {
+                for (c, b) in branches {
+                    each_expr(c, f);
+                    each_expr_in(&b.stmts, f);
+                }
+                orelse.iter().for_each(|b| each_expr_in(&b.stmts, f));
+            }
+            StmtKind::While { cond, body } => {
+                each_expr(cond, f);
+                each_expr_in(&body.stmts, f);
+            }
+            StmtKind::For { target, iter, body } => {
+                each_expr(target, f);
+                each_expr(iter, f);
+                each_expr_in(&body.stmts, f);
+            }
+            StmtKind::Del(xs) => xs.iter().for_each(|x| each_expr(x, f)),
+            StmtKind::Assert { test, msg } => {
+                each_expr(test, f);
+                msg.iter().for_each(|m| each_expr(m, f));
+            }
+            StmtKind::Input(decls) => decls.iter().for_each(|d| each_expr_in_input(&d.ty, f)),
+            StmtKind::Return(None)
+            | StmtKind::Def(_)
+            | StmtKind::Break
+            | StmtKind::Continue
+            | StmtKind::Pass
+            | StmtKind::Global(_)
+            | StmtKind::Nonlocal(_)
+            | StmtKind::Import { .. }
+            | StmtKind::Error => {}
+        }
+    }
+}
+
+/// `input:` の配列の長さの式。
+fn each_expr_in_input(t: &InputType, f: &mut dyn FnMut(&Expr)) {
+    match t {
+        InputType::Array(item, len) => {
+            each_expr_in_input(item, f);
+            each_expr(len, f);
+        }
+        InputType::Tuple(items) => items.iter().for_each(|t| each_expr_in_input(t, f)),
+        InputType::Int | InputType::Int1 | InputType::Float | InputType::Str | InputType::Error => {
+        }
+    }
+}
+
 /// 文を1行ずつ、"\n" でつなぐ。
 pub fn dump_module(m: &Module) -> String {
     m.body.iter().map(dump_stmt).collect::<Vec<_>>().join("\n")
@@ -576,5 +748,44 @@ pub fn dump_expr(e: &Expr) -> String {
         ExprKind::GenExp { elt, gens } => dump_comp(dump_expr(elt), gens, "genexp"),
         ExprKind::Starred(x) => dump_list("starred", &[dump_expr(x)]),
         ExprKind::Error => "<error>".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::SourceFile;
+    use crate::syntax::parser::parse;
+
+    /// `each_expr_in` が渡す名前の式を、渡した順に集める。
+    fn names(src: &str) -> Vec<String> {
+        let file = SourceFile::new("t.pto", src);
+        let (m, ds) = parse(&file);
+        assert!(ds.is_empty(), "{ds:?}");
+        let mut out = Vec::new();
+        each_expr_in(&m.body, &mut |e| {
+            if let ExprKind::Name(n) = &e.kind {
+                out.push(n.clone());
+            }
+        });
+        out
+    }
+
+    #[test]
+    fn each_expr_in_visits_every_expression() {
+        assert_eq!(
+            names("x = [f(a) for a in b if c]\n"),
+            ["x", "f", "a", "a", "b", "c"]
+        );
+        assert_eq!(
+            names("print(f\"{a}\", d[lo:hi], {k: v}, n => w, *s)\n"),
+            ["print", "a", "d", "lo", "hi", "k", "v", "w", "s"]
+        );
+        assert_eq!(names("y = if q: p else: r\n"), ["y", "q", "p", "r"]);
+        // def 文の中（既定値と本体）には入らない。if・while・for の本体には入る。
+        assert_eq!(
+            names("def g(p=q):\n    r\nif s:\n    t\nwhile u:\n    v\nfor i in z:\n    j\n"),
+            ["s", "t", "u", "v", "i", "z", "j"]
+        );
     }
 }

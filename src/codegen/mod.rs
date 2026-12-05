@@ -244,7 +244,8 @@ impl<'a> Gen<'a> {
     /// e の中に、def した関数の呼び出し（モジュールの変数とリストを書き換えうる）か、コンテナを
     /// 変えるメソッドの呼び出し（`a.pop()` など。container.rs の `changes_container`）があるか。
     /// 中身を変えないメソッド（`a.count(x)`）は数えないが、その受け手と引数の中は見る。
-    /// 式ごとに結果を覚える。seq は入れ子の式の段ごとに呼ぶので、覚えないと、長い式
+    /// 中の式は `ast::children` でたどる（無名関数の本体の中の呼び出しも数える。数えすぎるのは
+    /// 安全な側の誤り）。式ごとに結果を覚える。seq は入れ子の式の段ごとに呼ぶので、覚えないと、長い式
     /// （`1+1+…+1`）で式の大きさの2乗の時間がかかる。
     pub(super) fn calls_user(&self, e: &Expr) -> bool {
         if let Some(&found) = self.user_calls.borrow().get(&e.id) {
@@ -264,51 +265,5 @@ impl<'a> Gen<'a> {
         children(e, &mut |x| found |= self.calls_user(x));
         self.user_calls.borrow_mut().insert(e.id, found);
         found
-    }
-}
-
-/// e の直下の式を訪れる。メソッドの呼び出しは、関数の位置の `a.append`（`Attribute`）から受け手を、
-/// 続けて引数を訪れる。
-fn children(e: &Expr, f: &mut dyn FnMut(&Expr)) {
-    match &e.kind {
-        ExprKind::Unary(_, x) | ExprKind::Starred(x) | ExprKind::Attribute(x, _) => f(x),
-        ExprKind::Binary(_, a, b)
-        | ExprKind::And(a, b)
-        | ExprKind::Or(a, b)
-        | ExprKind::Subscript(a, b) => {
-            f(a);
-            f(b);
-        }
-        ExprKind::Compare(a, rest) => {
-            f(a);
-            for (_, x) in rest {
-                f(x);
-            }
-        }
-        ExprKind::IfExpr { branches, orelse } => {
-            for (c, v) in branches {
-                f(c);
-                f(v);
-            }
-            f(orelse);
-        }
-        ExprKind::Call { func, args } => {
-            f(func);
-            for a in args {
-                match a {
-                    Arg::Positional(x) | Arg::Keyword(_, x) | Arg::Star(x) | Arg::Inclusive(x) => {
-                        f(x)
-                    }
-                }
-            }
-        }
-        ExprKind::Tuple(xs) | ExprKind::List(xs) | ExprKind::Set(xs) => {
-            for x in xs {
-                f(x);
-            }
-        }
-        // ほかの式（f 文字列・無名関数・スライス・辞書・内包表記）は、まだ型検査を通らないので
-        // ここには来ない。それらを通すタスク（Task 7・9・11・12・13）で、ここに足すこと。
-        _ => {}
     }
 }
