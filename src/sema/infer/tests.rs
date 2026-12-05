@@ -1494,6 +1494,25 @@ fn forced_recursion_with_fresh_lists() {
 }
 
 #[test]
+fn forced_calls_reuse_only_in_recursion() {
+    // 再帰でない呼び出しは、型の決まったインスタンスを使わない。f([1]) の list[int] で、別の
+    // 呼び出しの x の要素の型を決めない（x は後の g で list[str] になる）。どれも Python で通る。
+    let defs = "def f(a):\n    print(len(a))\ndef g(a):\n    a.append(\"s\")\n";
+    let u1 = format!("{defs}f([1])\nx = []\nf(x)\ng(x)\nprint(x)\n");
+    let u3 = format!("{defs}x = []\nf(x)\ng(x)\nf([1])\nprint(x)\n");
+    for src in [&u1, &u3] {
+        assert_eq!(errs(src), Vec::<String>::new(), "{src}");
+        has_types(src, &["x: list[str]"]);
+    }
+    // 関数の中でも同じ。
+    let u2 = "def show(a):\n    print(len(a))\ndef main():\n    show([1, 2])\n    names = []\n    show(names)\n    fill(names)\n    print(names)\ndef fill(a):\n    a.append(\"s\")\nmain()\n";
+    assert_eq!(errs(u2), Vec::<String>::new());
+    let instances = |src: &str| run(src).2.expect("Checked がない").instances.len();
+    // main、show(list[int])、show(list[str])、fill(list[str])。
+    assert_eq!(instances(u2), 4);
+}
+
+#[test]
 fn empty_elements_default_to_int() {
     assert_eq!(errs("print(*[])\n"), Vec::<String>::new());
     assert_eq!(

@@ -140,3 +140,26 @@ def pong(b, n):
 x9 = []
 ping(x9, 3)
 print(x9)
+
+
+# 再帰でない呼び出しは、別の呼び出しのインスタンスで要素の型を決めない
+def count_len(a):
+    print(len(a))
+
+
+count_len([1])
+x10 = []
+count_len(x10)
+add_str(x10)
+print(x10)
+
+
+def main():
+    count_len([1, 2])
+    names = []
+    count_len(names)
+    add_str(names)
+    print(names)
+
+
+main()
