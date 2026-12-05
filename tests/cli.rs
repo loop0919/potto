@@ -288,6 +288,46 @@ print(\"\u{202E}a\")  # \u{202E} の向き
     );
 }
 
+/// リスト・辞書・集合・内包表記・無名関数・f 文字列の書式を使うプログラムの提出用の C++ が、AtCoder の
+/// ソースの上限（512 KiB）より小さく、AtCoder と同じフラグ（警告はエラー）で通り、正しく動く。
+#[test]
+fn build_output_fits_atcoder() {
+    let dir = TempDir::new("build-fits");
+    let source = "\
+a = [3, 1, 2]
+d = {\"x\": 10}
+s = {5, 6, 5}
+sq = [x * x for x in a]
+print(sorted(a, key=v => -v), d[\"x\"], len(s), sq, f\"{2 / 3:.3f}\")
+";
+    dir.write("main.pto", source);
+    let out = output(
+        &mut potto(&dir, &["build", "main.pto", "-o", "main.cpp"]),
+        b"",
+    );
+    assert_code(&out, 0);
+    let cpp = dir.path().join("main.cpp");
+    let size = std::fs::metadata(&cpp).expect("main.cpp").len();
+    assert!(size < 512 * 1024, "提出用の C++ が {size} バイトあります");
+    let exe = dir.path().join("main");
+    let gxx = Command::new(cxx())
+        .args(BUILD_FLAGS)
+        .arg(&cpp)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("g++ を起動できません");
+    assert!(
+        gxx.status.success() && gxx.stderr.is_empty(),
+        "提出用の C++ のコンパイルで警告かエラーが出ました:\n{}",
+        text(&gxx.stderr)
+    );
+    let run = output(&mut Command::new(&exe), b"");
+    assert_code(&run, 0);
+    // python3 で `=>` を lambda に直して出した結果。
+    assert_eq!(text(&run.stdout), "[3, 2, 1] 10 2 [9, 1, 4] 0.667\n");
+}
+
 #[test]
 fn run_passes_stdio_and_exit_code() {
     let dir = TempDir::new("run-stdio");
