@@ -1,5 +1,6 @@
 //! C++ の生成。構文木と型検査の結果（`Checked`）から、1つの C++ のプログラムを作る。
-//! 名前・型・リテラルは names.rs、式は expr.rs、文は stmt.rs。
+//! 名前・型・リテラルは names.rs、式は expr.rs、文は stmt.rs、コンテナのリテラル・添字・
+//! 演算は container.rs、繰り返し（`each`）と `print(*x)` は iter.rs。
 //!
 //! 生成する C++ の並び：`#include "potto.hpp"`（Run のときだけ）、モジュールの変数
 //! （`static 型 g_x{};`）、全インスタンスの宣言、全インスタンスの定義、`static int potto_main()`
@@ -8,11 +9,16 @@
 //! - 式は Python と同じく左から右に評価する。副作用か失敗のありうる値が2つ以上並ぶときは、
 //!   GNU の文の式 `({ ... })` の中で、最後のもの以外を一時変数に入れてから使う（expr.rs の `seq`）。
 //! - Run のときだけ、各文の前と while の条件の前に `POTTO_LINE(行)` を出し、関数の本体の先頭に
-//!   `pt::LineGuard` を置く（呼び出しから戻ったら呼び出し元の行に戻す）。
+//!   `pt::LineGuard` を置く（呼び出しから戻ったら呼び出し元の行に戻す）。`for` は要素を取り出す
+//!   直前にも `for` の行にする（本体が行を変えるので、取り出しの誤りが `for` の行を示すように）。
+//! - コンテナの要素を読むとき（`a.get(i)`）は参照を返すので、要素をコピーしない。参照はその場で
+//!   使い終え、別の式を評価する間は持たない（一時変数に入れるときはコピーする）。
 //! - 利用者の変数と引数の宣言には、いつも `[[maybe_unused]]` を付ける（Python では使わない変数を
 //!   書いてよい。`-Wall -Wextra -Werror` で、値として読まない変数を警告にしないため）。
 
+mod container;
 mod expr;
+mod iter;
 mod names;
 mod stmt;
 
@@ -55,6 +61,8 @@ pub(super) struct Gen<'a> {
     temps: usize,
     /// 式の id → その式の中に def した関数の呼び出しがあるか（`calls_user` が覚える）。
     user_calls: RefCell<HashMap<NodeId, bool>>,
+    /// 最後に `POTTO_LINE` で記録した行（Run のときだけ使う）。`each` が要素を取り出す前に戻す。
+    cur_line: usize,
 }
 
 impl<'a> Gen<'a> {
@@ -77,6 +85,7 @@ impl<'a> Gen<'a> {
             depth: 1,
             temps: 0,
             user_calls: RefCell::new(HashMap::new()),
+            cur_line: 0,
         }
     }
 
@@ -155,6 +164,7 @@ impl<'a> Gen<'a> {
         self.out.clear();
         self.depth = 1;
         self.temps = 0;
+        self.cur_line = 0;
     }
 
     // ---- 書き出し ----
@@ -165,6 +175,23 @@ impl<'a> Gen<'a> {
         }
         self.out.push_str(text);
         self.out.push('\n');
+    }
+
+    /// `f` が `line` で書く文を、書き出す代わりに1行の文字列に集めて返す（`({ ... })` の中身を
+    /// 作るため）。
+    pub(super) fn capture(&mut self, f: impl FnOnce(&mut Self)) -> String {
+        let saved = (std::mem::take(&mut self.out), self.depth);
+        self.depth = 0;
+        f(self);
+        let text = std::mem::replace(&mut self.out, saved.0);
+        self.depth = saved.1;
+        text.lines().map(str::trim).collect::<Vec<_>>().join(" ")
+    }
+
+    /// span の行を今の行にする `POTTO_LINE(行)`（Run のときだけ使う）。
+    pub(super) fn mark_line(&mut self, span: Span) -> String {
+        self.cur_line = self.line_of(span);
+        format!("POTTO_LINE({})", self.cur_line)
     }
 
     /// 新しい一時変数の名前。

@@ -10,7 +10,11 @@
 //!   （`global x` と書いたものを含む）は、どのインスタンスからも `Checked::globals` の型。
 //!   呼ばれない関数（インスタンスのない def）は生成しなくてよい。
 //! - `Body::ops` の鍵は、単項・二項演算子、`and`・`or`、比較、呼び出し、添字の式の id。
-//!   `x += v` は文の id（`Stmt::id`）を鍵にする。
+//!   代入の左辺と `del` の添字（`a[i] = v`、`a[i] += v`、`del a[i]`）も、その添字の式の id に
+//!   読み出しと同じ OpImpl を入れる。`x += v` は文の id（`Stmt::id`）を鍵にする。
+//! - 代入の左辺の添字の式の型は、要素の型。分解の左辺（タプルの式）の型は、右辺の型（タプル・
+//!   リスト・可変長タプル）。
+//! - `print(*x)` の x の型は繰り返せる型（`elem_of` が要素の型を決めた）。
 //! - `print` の名前つき引数は `sep=`・`end=`・`flush=`。`flush=` は型（bool）を確かめただけで、
 //!   生成するコードでは飛ばす（ランタイムは入力を読む前と終わりに必ず出力を流す）。
 //! - `BuiltinCall::IntFromStrBase` の base は、2番目の位置引数か、名前つき引数 `base=` のどちらか。
@@ -103,6 +107,20 @@ pub enum OpImpl {
     StrIndex,
     /// 負の添字は足し直した後の位置。
     TupleIndex(usize),
+    /// リストの添字（読み出し・代入・del）。添字は int か bool。
+    ListIndex,
+    /// 可変長タプルの添字（読み出しだけ）。
+    VarTupleIndex,
+    /// リスト同士の `+`。新しいリストを作る。
+    ListConcat,
+    /// リストと int の `*`。
+    ListRepeat {
+        list_on_left: bool,
+    },
+    /// `a += x`（a はリスト、x は要素の型が合う繰り返し）。その場で足す。文の id に入れる。
+    ListExtend,
+    /// `a *= n`（a はリスト）。その場で繰り返す。文の id に入れる。
+    ListRepeatInPlace,
     Builtin(BuiltinCall),
     /// def した関数の呼び出し。`instance` は `Checked::instances` の番号。
     Call {
@@ -124,6 +142,12 @@ pub enum CmpImpl {
     Tuple,
     None,
     StrIn {
+        negate: bool,
+    },
+    /// リスト同士・可変長タプル同士（辞書順）。
+    Seq,
+    /// 右辺のコンテナか繰り返しの中に左辺があるか。どう調べるかは右辺の型で決める。
+    In {
         negate: bool,
     },
 }
@@ -153,6 +177,8 @@ pub enum BuiltinCall {
     DivmodFloat,
     LenStr,
     LenTuple,
+    /// リスト・辞書・集合・可変長タプルの長さ。
+    Len,
     Ord,
     Chr,
     Exit,

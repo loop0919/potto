@@ -1,10 +1,11 @@
 //! 文の生成。potto のブロック（for・while・if の枝）は C++ のブロックにし、変数は名前解決が
 //! 決めた場所（`Resolution::declares`、`hoisted`）で宣言する。
 
-use super::expr::{as_int, range_args};
+use super::expr::as_int;
 use super::names::{UNUSED, cpp_type, int_lit};
 use super::{Gen, Mode};
 use crate::sema::checked::OpImpl;
+use crate::sema::types::Type;
 use crate::syntax::ast::*;
 
 /// 整数リテラル（負も可）の値。
@@ -19,7 +20,7 @@ fn int_literal(x: &Expr) -> Option<i64> {
     }
 }
 
-impl Gen<'_> {
+impl<'a> Gen<'a> {
     pub(super) fn stmts(&mut self, ss: &[Stmt]) {
         for s in ss {
             self.stmt(s);
@@ -40,14 +41,13 @@ impl Gen<'_> {
                 | StmtKind::Nonlocal(_)
                 | StmtKind::Import { .. }
                 | StmtKind::Pass
-                | StmtKind::Del(_)
                 | StmtKind::Break
                 | StmtKind::Continue
                 | StmtKind::Error
         );
         if self.mode == Mode::Run && runs {
-            let line = self.line_of(s.span);
-            self.line(&format!("POTTO_LINE({line});"));
+            let mark = self.mark_line(s.span);
+            self.line(&format!("{mark};"));
         }
         match &s.kind {
             StmtKind::Expr(e) => self.expr_stmt(e),
@@ -56,6 +56,12 @@ impl Gen<'_> {
                     && self.self_append(target, value)
                 {
                     return;
+                }
+                if let [target] = targets.as_slice()
+                    && let ExprKind::Subscript(base, index) = &target.kind
+                {
+                    // 値を先に、対象と添字を後に評価する。
+                    return self.store_item(target, (base, index), value);
                 }
                 let code = self.expr(value);
                 if let [target] = targets.as_slice() {
@@ -95,27 +101,24 @@ impl Gen<'_> {
             StmtKind::While { cond, body } => {
                 // `while 1` は `while (true)` にする。g++ が本体の後へ進まないとわかるように
                 // （型検査はそう決めているので、-Wreturn-type の警告にしない）。
+                let mark = self.mark_line(cond.span);
                 let mut c = if cond.is_always_true() {
                     "true".to_string()
                 } else {
                     self.cond(cond)
                 };
                 if self.mode == Mode::Run {
-                    c = format!("(POTTO_LINE({}), {c})", self.line_of(cond.span));
+                    c = format!("({mark}, {c})");
                 }
                 self.line(&format!("while ({c}) {{"));
                 self.block(body);
                 self.line("}");
             }
             StmtKind::For { target, iter, body } => {
-                self.line("{");
-                self.depth += 1;
-                match range_args(&self.checked.res.refs, iter) {
-                    Some(args) => self.range_for(target, args, body),
-                    None => self.str_for(target, iter, body),
-                }
-                self.depth -= 1;
-                self.line("}");
+                self.each(iter, &mut |g, x| {
+                    g.assign_to(target, x.to_string());
+                    g.stmts(&body.stmts);
+                });
             }
             StmtKind::Break => self.line("break;"),
             StmtKind::Continue => self.line("continue;"),
@@ -138,12 +141,16 @@ impl Gen<'_> {
                 }
             }
             StmtKind::Input(decls) => self.input(decls),
+            StmtKind::Del(targets) => {
+                for t in targets {
+                    self.del_item(t);
+                }
+            }
             StmtKind::Def(_)
             | StmtKind::Global(_)
             | StmtKind::Nonlocal(_)
             | StmtKind::Import { .. }
             | StmtKind::Pass
-            | StmtKind::Del(_)
             | StmtKind::Error => {}
         }
     }
@@ -182,18 +189,27 @@ impl Gen<'_> {
         }
     }
 
-    /// 代入先（名前か、名前のタプル）に値を入れる。タプルは値を一時変数に入れてから、
-    /// 左から順に分けて入れる（`a, b = b, a` は右辺をすべて評価してから入れる）。
-    fn assign_to(&mut self, target: &Expr, value: String) {
+    /// 代入先（名前・添字か、それらのタプル）に値を入れる。名前でない代入先には、評価済みの
+    /// 値（一時変数か、それを読む式）を渡す。タプルは値を一時変数に入れてから、左から順に分けて
+    /// 入れる（`a, b = b, a` は右辺をすべて評価してから入れる）。値がリストか可変長タプルなら、
+    /// 数を確かめて（build でも止める）配列にしてから分ける。
+    pub(super) fn assign_to(&mut self, target: &Expr, value: String) {
         match &target.kind {
             ExprKind::Name(_) => self.store(target.id, value),
             ExprKind::Tuple(xs) | ExprKind::List(xs) => {
                 let t = self.temp();
-                self.line(&format!("{} {t} = {value};", cpp_type(self.ty(target))));
+                let decl = match self.ty(target) {
+                    Type::List(_) | Type::VarTuple(_) => {
+                        format!("auto {t} = pt::unpack<{}>({value});", xs.len())
+                    }
+                    ty => format!("{} {t} = {value};", cpp_type(ty)),
+                };
+                self.line(&decl);
                 for (i, x) in xs.iter().enumerate() {
                     self.assign_to(x, format!("std::get<{i}>({t})"));
                 }
             }
+            ExprKind::Subscript(base, index) => self.set_item(target, (base, index), &value),
             _ => panic!("型検査を通らない代入先: {}", dump_expr(target)),
         }
     }
@@ -201,8 +217,14 @@ impl Gen<'_> {
     /// `x += v`。演算子の解決は文の id にある。
     fn aug_assign(&mut self, id: NodeId, target: &Expr, value: &Expr) {
         let imp = self.op(id);
+        if let ExprKind::Subscript(base, index) = &target.kind {
+            return self.aug_item(target, imp, (base, index), value);
+        }
         if *imp == OpImpl::StrConcat && self.append(target, value) {
             return;
+        }
+        if matches!(imp, OpImpl::ListExtend | OpImpl::ListRepeatInPlace) {
+            return self.list_in_place(imp, target, value);
         }
         let name = self.var_code(self.var_of(target.id));
         let code = self.binary(imp, target, value);
@@ -254,9 +276,12 @@ impl Gen<'_> {
             }
         }
         for (i, (c, b)) in branches.iter().enumerate() {
+            let mark = (i > 0).then(|| self.mark_line(c.span));
             let mut cond = self.cond(c);
-            if i > 0 && self.mode == Mode::Run {
-                cond = format!("(POTTO_LINE({}), {cond})", self.line_of(c.span));
+            if let Some(mark) = mark
+                && self.mode == Mode::Run
+            {
+                cond = format!("({mark}, {cond})");
             }
             if i == 0 {
                 self.line(&format!("if ({cond}) {{"));
@@ -274,22 +299,11 @@ impl Gen<'_> {
 
     // ---- for ----
 
-    /// ループの本体。対象の変数に値を入れてから本体を書く。
-    fn loop_body(&mut self, target: &Expr, value: String, body: &Block) {
+    /// ループの本体。要素を読む式 value を body に渡す。
+    fn loop_body(&mut self, value: String, body: &mut dyn FnMut(&mut Gen<'a>, &str)) {
         self.depth += 1;
-        self.store(target.id, value);
-        self.stmts(&body.stmts);
+        body(self, &value);
         self.depth -= 1;
-    }
-
-    /// `for c in s`。s は1回だけ評価し、その値を1バイトずつ回る（本体で s を書き換えてもよい）。
-    fn str_for(&mut self, target: &Expr, iter: &Expr, body: &Block) {
-        let code = self.expr(iter);
-        let (s, ch) = (self.temp(), self.temp());
-        self.line(&format!("const pt::Str {s} = {code};"));
-        self.line(&format!("for (const char {ch} : {s}) {{"));
-        self.loop_body(target, format!("pt::Str(1, {ch})"), body);
-        self.line("}");
     }
 
     /// range の引数を1回だけ評価する。整数リテラルはそのまま使う。ただし step の 0 は一時変数に
@@ -306,8 +320,8 @@ impl Gen<'_> {
 
     /// `for i in range(...)`。引数は始まり・終わり・step の順に1回ずつ評価する。step が 1 か -1 の
     /// リテラルなら素直なループにし、ほかは要素の数を u64 で数える。どちらも、終わりが 64 ビットの
-    /// 端でもカウンタをあふれさせない。
-    fn range_for(&mut self, target: &Expr, args: &[Arg], body: &Block) {
+    /// 端でもカウンタをあふれさせない。要素を読む式を body に渡す。
+    pub(super) fn range_for(&mut self, args: &[Arg], body: &mut dyn FnMut(&mut Gen<'a>, &str)) {
         let pos: Vec<&Expr> = args
             .iter()
             .map(|a| match a {
@@ -339,7 +353,7 @@ impl Gen<'_> {
                 self.depth += 1;
                 self.line(&format!("pt::i64 {c} = {a};"));
                 self.line("do {");
-                self.loop_body(target, c.clone(), body);
+                self.loop_body(c.clone(), body);
                 self.line(&format!("}} while ({c} != {b} && ({inc}{c}, true));"));
                 self.depth -= 1;
                 self.line("}");
@@ -347,7 +361,7 @@ impl Gen<'_> {
                 self.line(&format!(
                     "for (pt::i64 {c} = {a}; {c} {lt} {b}; {inc}{c}) {{"
                 ));
-                self.loop_body(target, c, body);
+                self.loop_body(c, body);
                 self.line("}");
             }
             return;
@@ -379,7 +393,7 @@ impl Gen<'_> {
         self.line(&format!("pt::u64 {c} = 0;"));
         self.line("do {");
         let value = format!("pt::i64(pt::u64({a}) + {c} * pt::u64({s}))");
-        self.loop_body(target, value, body);
+        self.loop_body(value, body);
         self.line(&format!("}} while ({c}++ != {n});"));
         self.depth -= 1;
         self.line("}");
@@ -390,8 +404,8 @@ impl Gen<'_> {
     fn input(&mut self, decls: &[InputDecl]) {
         for d in decls {
             if self.mode == Mode::Run {
-                let line = self.line_of(d.span);
-                self.line(&format!("POTTO_LINE({line});"));
+                let mark = self.mark_line(d.span);
+                self.line(&format!("{mark};"));
             }
             let read = match d.ty {
                 InputType::Int => "pt::read_int()".to_string(),

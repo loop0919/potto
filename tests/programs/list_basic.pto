@@ -1,0 +1,89 @@
+# expect: python
+# リストの式と文
+a = [3, 1, 4, 1, 5]
+print(a, len(a), a[0], a[-1], a[-5])
+i = 2
+a[i] = 9
+a[-1] = 6
+print(a)
+a[i] += 10
+a[0] -= 1
+print(a)
+g = [[1, 2], [3, 4]]
+g[1][0] = 7
+g[0][1] += 1
+g[-1][-1] *= 5
+print(g, g[1][-1], len(g[0]))
+print(1 in a, 2 in a, 7 not in a, [7, 20] in g, [9] not in g)
+print([1, 2] + [3], [0] * 3, 3 * [1, 2], [5] * 0, [5] * -2, -1 * [5])
+b = [1]
+b += [2, 3]
+print(b)
+s = ["a"]
+s += "xy"
+print(s)
+b *= 2
+print(b)
+b *= 0
+print(b, len(b))
+c = [1, 2]
+c += (3, 4)
+print(c)
+print([1, 2] < [1, 3], [1, 2] < [1], [] < [0], [2] > [1, 9], [1] <= [1])
+print([1, 2] == [1, 2], [[1]] == [[1]], [1] != [1], ["a"] < ["b"])
+print(["it's", 'say "hi"', "a\\b", "\n", ""])
+print([1.0, -0.5, 1e20, 1.5e-7, 0.1 + 0.2])
+print([True, False], [(1, "a"), (2, "b")], [(1,)], [[], [1]])
+print(str([[1, 2], [3]]), str(["x"]), len(str([1, 2])))
+z = [0]
+if z:
+    print("z is truthy")
+del z[0]
+if z:
+    print("z is truthy")
+else:
+    print("z is empty", z, not z)
+d = [1, 2, 3, 4]
+del d[1]
+print(d)
+del d[-1], d[0]
+print(d)
+h = [[1, 2, 3], [4, 5]]
+del h[0][1]
+print(h)
+print(*a)
+print(*a, sep=",")
+print("x", *a, "y", sep="-", end="!\n")
+print(1, *z, 2)
+print(*z, sep=",")
+print(*"abc", *(1, 2))
+x, y = [1, 2]
+print(x, y)
+a[0], a[1] = a[1], a[0]
+print(a)
+for p, q in [(1, 2), (3, 4)]:
+    print(p + q)
+for p, q in [[5, 6]]:
+    print(p * q)
+t = 0
+for k in (1, -1):
+    t += k * 10
+print(t)
+for w in a:
+    print(w, end=" ")
+print()
+for ch in "hi":
+    print(ch)
+n = 3
+e = [n] * n
+for j in range(n):
+    e[j] += j
+print(e, e or [0], z or [0], z and [1])
+
+
+def words():
+    return [["ab" * 20, "cd" * 20], ["ef" * 20]]
+
+
+# 一時的なリストの要素を in の左右に置く
+print(words()[0][1] in words()[0], words()[1][0] not in words()[0], [[2]][0] in [[[2]]][0])

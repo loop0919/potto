@@ -1,6 +1,6 @@
 //! 式の型。演算子と組み込み関数の規則もここに置く。
 
-use super::{Impl, IndexLit, Infer, Outcome, Rule};
+use super::{Access, Impl, IndexLit, Infer, Outcome, Rule};
 use crate::diag::Diagnostic;
 use crate::msg;
 use crate::sema::builtins::{Builtin, LibModule};
@@ -10,7 +10,17 @@ use crate::sema::types::Type;
 use crate::source::Span;
 use crate::syntax::ast::*;
 
-/// 呼び出しの引数。位置引数（`=` 付きを含む）と名前つき引数。
+/// 位置引数のほかに受け付ける書き方。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Allow {
+    Plain,
+    /// 最初の2つの位置引数（range の始まりと終わり）に `=` を付けられる。
+    Inclusive,
+    /// `*x` を書ける（print）。x は繰り返せること。
+    Star,
+}
+
+/// 呼び出しの引数。位置引数（`=` 付きを含む）と名前つき引数。`*x` は入れない。
 pub(super) struct CallArgs {
     pub(super) pos: Vec<(Type, Span)>,
     pub(super) kw: Vec<(String, Type, Span)>,
@@ -70,7 +80,7 @@ impl Infer<'_> {
             ExprKind::FString(_) => self.unsupported("f 文字列", e.span),
             ExprKind::Lambda { .. } => self.unsupported("無名関数", e.span),
             ExprKind::Slice { .. } => self.unsupported("スライス", e.span),
-            ExprKind::List(_) => self.unsupported("リスト", e.span),
+            ExprKind::List(xs) => self.list_literal(xs, e.span),
             ExprKind::Set(_) => self.unsupported("集合", e.span),
             ExprKind::Dict(_) => self.unsupported("辞書", e.span),
             ExprKind::ListComp { .. }
@@ -195,7 +205,8 @@ impl Infer<'_> {
         }
         let it = self.expr(index);
         let args = vec![(bt, base.span), (it, index.span)];
-        self.rule(e.id, e.span, Rule::Index(int_literal(index)), args)
+        let rule = Rule::Index(int_literal(index), Access::Read);
+        self.rule(e.id, e.span, rule, args)
     }
 
     // ---- 呼び出し ----
@@ -246,7 +257,7 @@ impl Infer<'_> {
             _ if self.root_unresolved(base) => return self.poison(),
             _ => return self.unsupported("このメソッド", func.span),
         };
-        let Some(CallArgs { pos, .. }) = self.call_args(name, args, &[], false) else {
+        let Some(CallArgs { pos, .. }) = self.call_args(name, args, &[], Allow::Plain) else {
             return self.poison();
         };
         if !self.arity_ok(name, arity, pos.len(), e.span) {
@@ -259,19 +270,22 @@ impl Infer<'_> {
         Type::None
     }
 
-    /// 呼び出しの引数をたどる。`kws` は受け付ける名前つき引数。`range` なら最初の2つの
-    /// 位置引数（始まりと終わり）に `=` を付けられる。`*` があれば診断を出して None。
+    /// 呼び出しの引数をたどる。`kws` は受け付ける名前つき引数。`allow` が Star でないのに
+    /// `*` があれば診断を出して None。
     pub(super) fn call_args(
         &mut self,
         fname: &str,
         args: &[Arg],
         kws: &[&str],
-        range: bool,
+        allow: Allow,
     ) -> Option<CallArgs> {
-        if let Some(Arg::Star(x)) = args.iter().find(|a| matches!(a, Arg::Star(_))) {
+        if allow != Allow::Star
+            && let Some(Arg::Star(x)) = args.iter().find(|a| matches!(a, Arg::Star(_)))
+        {
             self.error(msg::unsupported("* による展開"), x.span);
             return None;
         }
+        let range = allow == Allow::Inclusive;
         let mut out = CallArgs {
             pos: Vec::new(),
             kw: Vec::new(),
@@ -300,7 +314,10 @@ impl Infer<'_> {
                         out.kw.push((k.name.clone(), t, x.span));
                     }
                 }
-                Arg::Star(_) => {}
+                Arg::Star(x) => {
+                    let t = self.expr(x);
+                    self.elem_of(&t, x.span);
+                }
             }
         }
         Some(out)
@@ -352,7 +369,12 @@ impl Infer<'_> {
             Builtin::Int => &["base"],
             _ => &[],
         };
-        let Some(CallArgs { pos, kw, .. }) = self.call_args(name, args, kws, false) else {
+        let allow = if b == Builtin::Print {
+            Allow::Star
+        } else {
+            Allow::Plain
+        };
+        let Some(CallArgs { pos, kw, .. }) = self.call_args(name, args, kws, allow) else {
             return self.poison();
         };
         if !self.arity_ok(name, b.arity(), pos.len(), e.span) {
@@ -478,10 +500,9 @@ impl Infer<'_> {
                 Some((t, o)) => Outcome::Done(t, Impl::Op(o)),
                 None => self.fail_op(unary_symbol(*op), &heads[0], None, span),
             },
-            Rule::Binary(op) => match binary_rule(*op, &heads[0], &heads[1]) {
-                Some((t, o)) => Outcome::Done(t, Impl::Op(o)),
-                None => self.fail_op(op.symbol(), &heads[0], Some(&heads[1]), span),
-            },
+            Rule::Binary(op) => self.binary_outcome(*op, &heads[0], &heads[1], span),
+            Rule::AugAssign(op) => self.aug_rule(*op, args, &heads, span),
+            Rule::Elem => self.elem_rule(args, &heads),
             Rule::Stage(op, i) => match self.stage_rule(*op, &heads[0], &heads[1], span) {
                 Some(c) => Outcome::Done(Type::Bool, Impl::Stage(*i, c)),
                 None => self.fail_op(cmp_symbol(*op), &heads[0], Some(&heads[1]), span),
@@ -490,23 +511,41 @@ impl Infer<'_> {
                 let bool_only = heads[0] == Type::Bool;
                 Outcome::Done(heads[0].clone(), Impl::Op(OpImpl::AndOr { bool_only }))
             }
-            Rule::Index(lit) => self.index_rule(*lit, args, &heads, span),
+            Rule::Index(lit, access) => self.index_rule(*lit, *access, args, &heads, span),
             Rule::Call(b) => self.builtin_rule(*b, &heads, span),
             Rule::UserCall { def, caller } => self.user_call_rule(*def, *caller, args, span),
         }
     }
 
-    fn fail_op(&self, op: &str, l: &Type, r: Option<&Type>, span: Span) -> Outcome {
+    /// 二項演算子（`Rule::Binary`）。l と r は先頭が決まった型。
+    pub(super) fn binary_outcome(&mut self, op: BinOp, l: &Type, r: &Type, span: Span) -> Outcome {
+        if let Some(out) = self.list_binary(op, l, r, span) {
+            return out;
+        }
+        match binary_rule(op, l, r) {
+            Some((t, o)) => Outcome::Done(t, Impl::Op(o)),
+            None => self.fail_op(op.symbol(), l, Some(r), span),
+        }
+    }
+
+    pub(super) fn fail_op(&self, op: &str, l: &Type, r: Option<&Type>, span: Span) -> Outcome {
         let l = self.display(l);
         let r = r.map(|r| self.display(r));
         Outcome::Fail(Diagnostic::error(msg::op_types(op, &l, r.as_deref()), span))
     }
 
-    /// 比較の1段。tuple 同士は要素の型を単一化する。
+    /// 比較の1段。tuple・リスト・可変長タプル同士は要素の型を単一化する。
     fn stage_rule(&mut self, op: CmpOp, l: &Type, r: &Type, span: Span) -> Option<CmpImpl> {
         if matches!(op, CmpOp::In | CmpOp::NotIn) {
             let negate = op == CmpOp::NotIn;
-            return (*l == Type::Str && *r == Type::Str).then_some(CmpImpl::StrIn { negate });
+            return match r {
+                Type::Str => (*l == Type::Str).then_some(CmpImpl::StrIn { negate }),
+                Type::List(e) | Type::VarTuple(e) => {
+                    self.store.unify(l, e, span).ok()?;
+                    Some(CmpImpl::In { negate })
+                }
+                _ => None,
+            };
         }
         if let (Some(a), Some(b)) = (num(l), num(r)) {
             return Some(if a == Num::Float || b == Num::Float {
@@ -525,19 +564,41 @@ impl Infer<'_> {
                 self.store.unify(l, r, span).ok()?;
                 (eq || orderable(&self.store.zonk(l))).then_some(CmpImpl::Tuple)
             }
+            (Type::List(_), Type::List(_)) | (Type::VarTuple(_), Type::VarTuple(_)) => {
+                self.store.unify(l, r, span).ok()?;
+                (eq || orderable(&self.store.zonk(l))).then_some(CmpImpl::Seq)
+            }
             _ => None,
         }
     }
 
+    /// 添字。代入の左辺（`Access::Store`）は str とタプルにできない。`del`（`Access::Del`）は
+    /// リストだけ。
     fn index_rule(
         &mut self,
         lit: IndexLit,
+        access: Access,
         args: &[(Type, Span)],
         heads: &[Type],
         span: Span,
     ) -> Outcome {
         let (base, index) = (&heads[0], &heads[1]);
+        let immutable = matches!(base, Type::Str | Type::Tuple(_) | Type::VarTuple(_));
+        if access == Access::Store && immutable {
+            let d = Diagnostic::error(msg::immutable_item(&self.display(base)), span);
+            return Outcome::Fail(d);
+        }
+        if access == Access::Del && !matches!(base, Type::List(_)) {
+            return Outcome::Fail(Diagnostic::error(msg::unsupported("この del"), span));
+        }
         match base {
+            Type::List(t) if int_like(index) => {
+                Outcome::Done((**t).clone(), Impl::Op(OpImpl::ListIndex))
+            }
+            Type::VarTuple(t) if int_like(index) => {
+                Outcome::Done((**t).clone(), Impl::Op(OpImpl::VarTupleIndex))
+            }
+            Type::List(_) | Type::VarTuple(_) => self.fail_op("[]", base, Some(index), span),
             Type::Str if int_like(index) => Outcome::Done(Type::Str, Impl::Op(OpImpl::StrIndex)),
             Type::Str => self.fail_op("[]", base, Some(index), span),
             Type::Tuple(items) => match lit {
@@ -586,6 +647,9 @@ impl Infer<'_> {
             Builtin::Len => match a {
                 Type::Str => done(Type::Int, C::LenStr),
                 Type::Tuple(_) => done(Type::Int, C::LenTuple),
+                Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::VarTuple(_) => {
+                    done(Type::Int, C::Len)
+                }
                 _ => self.fail_op(b.name(), a, None, span),
             },
             Builtin::Pow if heads.len() == 3 => match heads.iter().find(|t| !int_like(t)) {
@@ -634,21 +698,23 @@ fn num(t: &Type) -> Option<Num> {
     }
 }
 
-fn int_like(t: &Type) -> bool {
+pub(super) fn int_like(t: &Type) -> bool {
     matches!(t, Type::Int | Type::Bool)
 }
 
-/// 大小を比べられる型（int・float・bool・str と、それらのタプル）。決まっていない部分は通す。
+/// 大小を比べられる型（int・float・bool・str と、それらのタプル・リスト・可変長タプル）。
+/// 決まっていない部分は通す。
 fn orderable(t: &Type) -> bool {
     match t {
-        Type::None => false,
+        Type::None | Type::Dict(..) | Type::Set(_) | Type::Func(..) | Type::Iter(_) => false,
         Type::Tuple(items) => items.iter().all(orderable),
-        _ => true,
+        Type::List(t) | Type::VarTuple(t) => orderable(t),
+        Type::Var(_) | Type::Int | Type::Float | Type::Bool | Type::Str => true,
     }
 }
 
 /// 添字に書いた整数リテラル（負も可）。
-fn int_literal(e: &Expr) -> IndexLit {
+pub(super) fn int_literal(e: &Expr) -> IndexLit {
     let (neg, x) = match &e.kind {
         ExprKind::Unary(UnaryOp::Neg, x) => (true, &**x),
         _ => (false, e),

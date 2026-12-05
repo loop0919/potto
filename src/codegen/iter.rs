@@ -1,0 +1,143 @@
+//! 繰り返しの生成。`each` は、繰り返すもの1つを回す C++ のループを書く唯一の場所である
+//! （`for`、`print(*x)`、リストへの `+=`）。
+//!
+//! - `range(...)` は計画1のループ（`range_for`）にする。
+//! - リスト・可変長タプル・文字列は `pt::iter` の `next(out)` で回す。リストの繰り返しは元の
+//!   ハンドルのコピーを持ち、毎回いまの長さを見る（回している途中の追加・削除は Python と同じ順に
+//!   要素を出し、変数に別のリストを入れても元のリストを回す）。Run では、要素を取り出す直前に
+//!   今の文（`for`）の行に戻す。
+//! - 決まった長さのタプル（要素の型はすべて同じ）は、配列にして回す。
+
+use super::expr::{arg_expr, range_args};
+use super::names::{cpp_type, str_lit};
+use super::{Gen, Mode};
+use crate::sema::types::Type;
+use crate::syntax::ast::*;
+
+/// 繰り返したときの要素の型。
+fn elem_type(t: &Type) -> &Type {
+    match t {
+        Type::List(e) | Type::VarTuple(e) | Type::Set(e) | Type::Iter(e) => e,
+        Type::Dict(k, _) => k,
+        Type::Str => t,
+        Type::Tuple(items) => &items[0],
+        _ => panic!("繰り返せない型を回そうとした: {t:?}"),
+    }
+}
+
+impl<'a> Gen<'a> {
+    /// iter の要素を1つずつ取り出すループを `{ }` の中に書き、body に要素を読む式を渡す。
+    /// body の中では `break` と `continue` がそのまま使える。
+    pub(super) fn each(&mut self, iter: &Expr, body: &mut dyn FnMut(&mut Gen<'a>, &str)) {
+        self.line("{");
+        self.depth += 1;
+        match range_args(&self.checked.res.refs, iter) {
+            Some(args) => self.range_for(args, body),
+            None => {
+                let code = self.expr(iter);
+                self.each_value(code, self.ty(iter), body);
+            }
+        }
+        self.depth -= 1;
+        self.line("}");
+    }
+
+    /// 型 ty の値を回す。`code` はループの前に1回だけ評価する。呼ぶ側が `{ }` で囲む。
+    fn each_value(&mut self, code: String, ty: &Type, body: &mut dyn FnMut(&mut Gen<'a>, &str)) {
+        match ty {
+            Type::Tuple(items) if items.is_empty() => self.line(&format!("(void)({code});")),
+            Type::Tuple(items) => {
+                let (n, elem) = (items.len(), cpp_type(&items[0]));
+                let (arr, xs, x) = (self.temp(), self.temp(), self.temp());
+                self.line(&format!(
+                    "const std::array<{elem}, {n}> {arr} = std::apply([](const auto&... {xs}) \
+                     {{ return std::array<{elem}, {n}>{{{xs}...}}; }}, {code});"
+                ));
+                self.line(&format!("for (const {elem}& {x} : {arr}) {{"));
+                self.depth += 1;
+                body(self, &x);
+                self.depth -= 1;
+                self.line("}");
+            }
+            _ => {
+                let line = self.cur_line;
+                let (it, x) = (self.temp(), self.temp());
+                self.line(&format!("auto {it} = pt::iter({code});"));
+                self.line(&format!("{} {x}{{}};", cpp_type(elem_type(ty))));
+                let mut fetch = format!("{it}.next({x})");
+                if self.mode == Mode::Run && line != 0 {
+                    fetch = format!("(POTTO_LINE({line}), {fetch})");
+                }
+                self.line(&format!("while ({fetch}) {{"));
+                self.depth += 1;
+                body(self, &x);
+                self.depth -= 1;
+                self.line("}");
+            }
+        }
+    }
+
+    /// `*x` のある print。引数を書いた順にすべて評価してから（`*x` はその位置で並べる）、
+    /// 1つずつ sep をはさんで出す。値を返さない C++ の式を返す。
+    pub(super) fn print_star(&mut self, args: &[Arg]) -> String {
+        let has_call = args.iter().any(|a| self.calls_user(arg_expr(a)));
+        let effect: Vec<bool> = args
+            .iter()
+            .map(|a| !self.is_simple(arg_expr(a), !has_call))
+            .collect();
+        let code = self.capture(|g| {
+            let (mut sep, mut end) = (str_lit(" "), str_lit("\n"));
+            // (`*x` か, 値を読む式, 型)
+            let mut values: Vec<(bool, String, &'a Type)> = Vec::new();
+            for (i, a) in args.iter().enumerate() {
+                let x = arg_expr(a);
+                let (code, ty) = (g.expr(x), g.ty(x));
+                if matches!(a, Arg::Keyword(k, _) if k.name == "flush") {
+                    if effect[i] {
+                        g.line(&format!("(void)({code});"));
+                    }
+                    continue;
+                }
+                // 後の引数の評価が x を変えうるなら、その場で並べた値（複製）を持つ。
+                let later = effect[i + 1..].iter().any(|&e| e);
+                let star = matches!(a, Arg::Star(_));
+                let value = match ty {
+                    Type::List(_) if star && later => {
+                        let t = g.temp();
+                        g.line(&format!("{} {t} = {code}.copy();", cpp_type(ty)));
+                        t
+                    }
+                    _ if effect[i] || (star && later) => {
+                        let t = g.temp();
+                        g.line(&format!("{} {t} = {code};", cpp_type(ty)));
+                        t
+                    }
+                    _ => code,
+                };
+                match a {
+                    Arg::Keyword(k, _) if k.name == "sep" => sep = value,
+                    Arg::Keyword(..) => end = value,
+                    _ => values.push((star, value, ty)),
+                }
+            }
+            let first = g.temp();
+            g.line(&format!("bool {first} = true;"));
+            let mut put = |g: &mut Gen<'a>, x: &str| {
+                g.line(&format!("if (!{first}) pt::detail::put({sep});"));
+                g.line(&format!("{first} = false;"));
+                g.line(&format!("pt::detail::put({x});"));
+            };
+            for (star, value, ty) in values {
+                if star {
+                    g.line("{");
+                    g.each_value(value, ty, &mut put);
+                    g.line("}");
+                } else {
+                    put(g, &value);
+                }
+            }
+            g.line(&format!("pt::detail::put({end});"));
+        });
+        format!("({{ {code} }})")
+    }
+}

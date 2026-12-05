@@ -1,7 +1,7 @@
-//! 文の型。代入、型注釈、`input:`、`for`。
+//! 文の型。代入、型注釈、`input:`、`for`、`del`。
 
 use super::Infer;
-use super::expr::CallArgs;
+use super::expr::{Allow, CallArgs};
 use crate::diag::Diagnostic;
 use crate::msg;
 use crate::sema::builtins::Builtin;
@@ -58,9 +58,8 @@ impl Infer<'_> {
             }
             StmtKind::Del(targets) => {
                 for t in targets {
-                    self.expr(t);
+                    self.del_target(t);
                 }
-                self.unsupported("この del", s.span);
             }
             StmtKind::Input(decls) => self.input(decls),
             // def の本体はインスタンスごとに func.rs がたどる。ここでは既定値の型を記録する。
@@ -93,9 +92,7 @@ impl Infer<'_> {
                 self.store_var(v, &vt, t, at);
             }
             ExprKind::Tuple(xs) | ExprKind::List(xs) => self.unpack(target, xs, t, value, at),
-            ExprKind::Subscript(..) => {
-                self.unsupported("この添字", target.span);
-            }
+            ExprKind::Subscript(base, index) => self.store_item(target, base, index, t, at),
             ExprKind::Attribute(..) => {
                 if !self.root_unresolved(target) {
                     self.unsupported("このメソッド", target.span);
@@ -124,7 +121,7 @@ impl Infer<'_> {
         self.diags.push(d);
     }
 
-    /// タプルへの分解。値は同じ要素数のタプル。
+    /// タプルへの分解。値は同じ要素数のタプルか、リストか可変長タプル（数は実行時に確かめる）。
     fn unpack(&mut self, target: &Expr, xs: &[Expr], t: &Type, value: Option<&Expr>, at: Span) {
         let head = self.store.resolve(t);
         // `*a, b = t` は構文解析が診断を出した。
@@ -134,6 +131,7 @@ impl Infer<'_> {
         }
         let items = match head {
             Type::Tuple(items) if items.len() == xs.len() => items,
+            Type::List(elem) | Type::VarTuple(elem) => vec![*elem; xs.len()],
             Type::Var(_) => {
                 let items: Vec<Type> = xs.iter().map(|_| self.store.fresh()).collect();
                 let _ = self.store.unify(t, &Type::Tuple(items.clone()), at);
@@ -197,11 +195,15 @@ impl Infer<'_> {
         }
     }
 
-    /// `x += v` は `x = x + v` と同じ規則で型を決め、結果を x の型と単一化する。
-    /// OpImpl は文の id に書く。型が変わるときの診断は、文全体に付ける（v の型ではないので）。
+    /// `x += v` は `x = x + v` と同じ規則（`Rule::AugAssign`。リストはその場で変える）で型を
+    /// 決め、結果を x の型と単一化する。OpImpl は文の id に書く。型が変わるときの診断は、
+    /// 文全体に付ける（v の型ではないので）。
     fn aug_assign(&mut self, s: &Stmt, target: &Expr, op: BinOp, value: &Expr) {
+        if let ExprKind::Subscript(base, index) = &target.kind {
+            return self.aug_item(s, target, (base, index), op, value);
+        }
         let Some(Ref::Var(v)) = self.res.refs.get(&target.id).copied() else {
-            // 添字・属性への代入（assign が診断を出す）か、名前解決がエラーを出した名前。
+            // 属性への代入（assign が診断を出す）か、名前解決がエラーを出した名前。
             let p = self.poison();
             return self.assign(target, &p, None, value.span);
         };
@@ -209,7 +211,7 @@ impl Infer<'_> {
         self.record(target.id, target.span, vt.clone());
         let rt = self.expr(value);
         let args = vec![(vt.clone(), target.span), (rt, value.span)];
-        let result = self.rule(s.id, s.span, super::Rule::Binary(op), args);
+        let result = self.rule(s.id, s.span, super::Rule::AugAssign(op), args);
         self.store_var(v, &vt, &result, s.span);
     }
 
@@ -218,6 +220,11 @@ impl Infer<'_> {
         let ann_ty = self.ann_type(ann);
         let value = value.map(|v| (self.expr(v), v.span));
         let Some(Ref::Var(v)) = self.res.refs.get(&target.id).copied() else {
+            if let ExprKind::Subscript(..) = target.kind {
+                // 型注釈を付けた添字への代入（`a[i]: int = v`）。
+                self.unsupported("この添字", target.span);
+                return;
+            }
             let p = self.poison();
             return self.assign(target, &p, None, target.span);
         };
@@ -320,14 +327,9 @@ impl Infer<'_> {
 
     // ---- for ----
 
-    /// for の対象と反復対象。反復対象は range(...) か str、対象は名前1つ。
+    /// for の対象と反復対象。反復対象は range(...) か、繰り返せる値（`elem_of`）。対象は
+    /// 代入の左辺と同じ（名前・添字・タプルの分解）。
     fn for_head(&mut self, target: &Expr, iter: &Expr) {
-        if !matches!(target.kind, ExprKind::Name(_)) {
-            if !matches!(target.kind, ExprKind::Error) {
-                self.unsupported("この for", target.span);
-            }
-            return self.poison_target(target);
-        }
         let elem = match self.range_call(iter) {
             Some(args) => {
                 self.range_args(iter, args);
@@ -335,7 +337,7 @@ impl Infer<'_> {
             }
             None => {
                 let t = self.expr(iter);
-                self.iter_elem(&t, iter.span)
+                self.elem_of(&t, iter.span)
             }
         };
         self.assign(target, &elem, None, iter.span);
@@ -356,7 +358,7 @@ impl Infer<'_> {
     /// range の呼び出しとその名前の式には型を記録しない（値として使わないため）。
     fn range_args(&mut self, call: &Expr, args: &[Arg]) {
         let name = Builtin::Range.name();
-        let Some(CallArgs { pos, .. }) = self.call_args(name, args, &[], true) else {
+        let Some(CallArgs { pos, .. }) = self.call_args(name, args, &[], Allow::Inclusive) else {
             return;
         };
         if !self.arity_ok(name, Builtin::Range.arity(), pos.len(), call.span) {
@@ -364,21 +366,6 @@ impl Infer<'_> {
         }
         for (t, span) in &pos {
             self.expect_arg(name, t, *span, &Type::Int);
-        }
-    }
-
-    /// range でない反復対象の要素の型。str だけ。
-    fn iter_elem(&mut self, t: &Type, span: Span) -> Type {
-        if self.is_poisoned(t) {
-            return self.poison();
-        }
-        match self.store.resolve(t) {
-            Type::Str => Type::Str,
-            Type::Var(_) => {
-                let _ = self.store.unify(t, &Type::Str, span);
-                Type::Str
-            }
-            _ => self.unsupported("この for", span),
         }
     }
 }

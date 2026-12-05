@@ -14,7 +14,7 @@
 //! - インスタンスが1つもできなかった関数は、引数を新しい型変数（型注釈があればその型）にして
 //!   1回だけ検査し、診断だけを出す。このとき既定の型は入れず、unresolved も出さない。
 
-use super::expr::CallArgs;
+use super::expr::{Allow, CallArgs};
 use super::stmt::type_expr_span;
 use super::{Impl, Infer, Outcome, Rule, Slot, has_var};
 use crate::diag::Diagnostic;
@@ -148,7 +148,8 @@ impl<'a> Infer<'a> {
         let (f, anns, defaults) = (info.f, info.anns.clone(), info.defaults.clone());
         let name = f.name.name.as_str();
         let names: Vec<&str> = f.params.iter().map(|p| p.name.name.as_str()).collect();
-        let Some(CallArgs { pos, kw, bad }) = self.call_args(name, args, &names, false) else {
+        let Some(CallArgs { pos, kw, bad }) = self.call_args(name, args, &names, Allow::Plain)
+        else {
             return self.poison();
         };
         if bad {
@@ -489,7 +490,10 @@ fn const_type(e: &Expr) -> Option<Type> {
 fn type_size(t: &Type) -> usize {
     match t {
         Type::Tuple(items) => 1 + items.iter().map(type_size).sum::<usize>(),
-        _ => 1,
+        Type::List(t) | Type::Set(t) | Type::VarTuple(t) | Type::Iter(t) => 1 + type_size(t),
+        Type::Dict(k, v) => 1 + type_size(k) + type_size(v),
+        Type::Func(ps, r) => 1 + ps.iter().map(type_size).sum::<usize>() + type_size(r),
+        Type::Var(_) | Type::Int | Type::Float | Type::Bool | Type::Str | Type::None => 1,
     }
 }
 

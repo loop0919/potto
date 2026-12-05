@@ -144,6 +144,12 @@ pub fn mixed_minmax() -> String {
 pub fn default_not_const() -> String {
     "既定値には定数しか書けません".to_string()
 }
+pub fn not_iterable(ty: &str) -> String {
+    format!("{ty} は繰り返しに使えません")
+}
+pub fn immutable_item(ty: &str) -> String {
+    format!("{ty} の要素には代入できません")
+}
 pub fn tuple_index(i: i64, n: usize) -> String {
     format!("添字 {i} は長さ {n} のタプルの範囲外です")
 }

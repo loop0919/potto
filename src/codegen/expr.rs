@@ -90,7 +90,7 @@ fn cmp_name(op: CmpOp) -> &'static str {
     }
 }
 
-fn arg_expr(a: &Arg) -> &Expr {
+pub(super) fn arg_expr(a: &Arg) -> &Expr {
     match a {
         Arg::Positional(x) | Arg::Keyword(_, x) | Arg::Star(x) | Arg::Inclusive(x) => x,
     }
@@ -124,6 +124,7 @@ impl<'a> Gen<'a> {
                 let code = format!("{}{{{}}}", cpp_type(self.ty(e)), codes.join(", "));
                 wrap(pre, code)
             }
+            ExprKind::List(xs) => self.list_literal(e, xs),
             _ => panic!("型検査を通らない式: {}", dump_expr(e)),
         }
     }
@@ -219,75 +220,7 @@ impl<'a> Gen<'a> {
         let (ta, tb) = (self.ty(a), self.ty(b));
         let (pre, codes) = self.seq(&[(a, Use::Once), (b, Use::Once)]);
         let [x, y]: [String; 2] = codes.try_into().expect("値は2つ");
-        let int = |x: String, y: String| (as_int(x, ta), as_int(y, tb));
-        let float = |x: String, y: String| (as_float(x, ta), as_float(y, tb));
-        let code = match imp {
-            OpImpl::IntArith(op) => {
-                let f = match op {
-                    ArithOp::Add => "add",
-                    ArithOp::Sub => "sub",
-                    ArithOp::Mul => "mul",
-                    ArithOp::FloorDiv => "floordiv",
-                    ArithOp::Mod => "mod",
-                    ArithOp::Div => unreachable!("int / int は FloatArith"),
-                };
-                let (x, y) = int(x, y);
-                format!("pt::{f}({x}, {y})")
-            }
-            OpImpl::FloatArith(ArithOp::Div) => {
-                // int のオペランドは int のまま渡す（int / int は正確な商を1回だけ丸める）。
-                let (x, y) = int(x, y);
-                format!("pt::truediv({x}, {y})")
-            }
-            OpImpl::FloatArith(op) => {
-                let (x, y) = float(x, y);
-                match op {
-                    ArithOp::Add => format!("({x} + {y})"),
-                    ArithOp::Sub => format!("({x} - {y})"),
-                    ArithOp::Mul => format!("({x} * {y})"),
-                    ArithOp::FloorDiv => format!("pt::ffloordiv({x}, {y})"),
-                    ArithOp::Mod => format!("pt::fmod_py({x}, {y})"),
-                    ArithOp::Div => unreachable!("上で扱った"),
-                }
-            }
-            OpImpl::IntPow => {
-                let (x, y) = int(x, y);
-                format!("pt::ipow({x}, {y})")
-            }
-            OpImpl::FloatPow => {
-                let (x, y) = float(x, y);
-                format!("pt::fpow({x}, {y})")
-            }
-            OpImpl::IntBit(op) => {
-                let (x, y) = int(x, y);
-                match op {
-                    BitOp::And => format!("({x} & {y})"),
-                    BitOp::Or => format!("({x} | {y})"),
-                    BitOp::Xor => format!("({x} ^ {y})"),
-                    BitOp::LShift => format!("pt::lshift({x}, {y})"),
-                    BitOp::RShift => format!("pt::rshift({x}, {y})"),
-                }
-            }
-            OpImpl::BoolBit(op) => {
-                let sym = match op {
-                    BitOp::And => "&",
-                    BitOp::Or => "|",
-                    BitOp::Xor => "^",
-                    BitOp::LShift | BitOp::RShift => unreachable!("bool のシフトは IntBit"),
-                };
-                format!("static_cast<bool>({x} {sym} {y})")
-            }
-            OpImpl::StrConcat => format!("({x} + {y})"),
-            OpImpl::StrRepeat { str_on_left: true } => {
-                format!("pt::str_repeat({x}, {})", as_int(y, tb))
-            }
-            OpImpl::StrRepeat { str_on_left: false } => {
-                format!("pt::str_repeat({y}, {})", as_int(x, ta))
-            }
-            OpImpl::TupleConcat => format!("std::tuple_cat({x}, {y})"),
-            op => panic!("二項演算子の解決が合わない: {op:?}"),
-        };
-        wrap(pre, code)
+        wrap(pre, binary_code(imp, ta, tb, x, y))
     }
 
     /// `and`・`or`。bool 同士なら && と ||。ほかは Python と同じく、左辺の値か右辺の値を返す。
@@ -370,7 +303,7 @@ impl<'a> Gen<'a> {
     }
 
     /// 比較の1段。l と r は値を読む式、le と re はその式（型を見る）。
-    fn stage(&self, op: CmpOp, imp: CmpImpl, l: &str, le: &Expr, r: &str, re: &Expr) -> String {
+    fn stage(&mut self, op: CmpOp, imp: CmpImpl, l: &str, le: &Expr, r: &str, re: &Expr) -> String {
         let (lt, rt) = (self.ty(le), self.ty(re));
         match imp {
             CmpImpl::Int => int_cmp(op, as_int(l.to_string(), lt), as_int(r.to_string(), rt)),
@@ -393,13 +326,14 @@ impl<'a> Gen<'a> {
                 }
             },
             // 演算子が関数の呼び出しになる型は、同じ式どうしでも g++ が警告しない。
-            CmpImpl::Str | CmpImpl::Tuple | CmpImpl::None => {
+            CmpImpl::Str | CmpImpl::Tuple | CmpImpl::None | CmpImpl::Seq => {
                 format!("({l} {} {r})", cmp_symbol(op))
             }
             CmpImpl::StrIn { negate } => {
                 let sym = if negate { "==" } else { "!=" };
                 format!("({r}.find({l}) {sym} pt::Str::npos)")
             }
+            CmpImpl::In { negate } => self.contains(l, r, negate),
         }
     }
 
@@ -428,6 +362,7 @@ impl<'a> Gen<'a> {
             }
             // 添字はリテラルなので、評価しなくてよい。
             OpImpl::TupleIndex(i) => format!("std::get<{i}>({})", self.expr(base)),
+            OpImpl::ListIndex | OpImpl::VarTupleIndex => self.get_item(base, index),
             op => panic!("添字の解決が合わない: {op:?}"),
         }
     }
@@ -470,6 +405,9 @@ impl<'a> Gen<'a> {
 
     /// `print(*args, sep=, end=, flush=)`。flush= は評価だけして使わない（ランタイムが流す）。
     fn print(&mut self, args: &[Arg]) -> String {
+        if args.iter().any(|a| matches!(a, Arg::Star(_))) {
+            return self.print_star(args);
+        }
         let items: Vec<(&Expr, Use)> = args
             .iter()
             .map(|a| match a {
@@ -575,6 +513,7 @@ impl<'a> Gen<'a> {
                 wrap(pre, code)
             }
             C::LenStr => format!("pt::i64({}.size())", self.expr(xs[0])),
+            C::Len => format!("{}.len()", self.expr(xs[0])),
             C::LenTuple => {
                 let Type::Tuple(items) = self.ty(xs[0]) else {
                     panic!("len のタプルの型が合わない");
@@ -631,6 +570,83 @@ impl<'a> Gen<'a> {
             .collect();
         let name = func_name(&f.name.name, instance);
         wrap(pre, format!("{name}({})", values.join(", ")))
+    }
+}
+
+/// 二項演算子の C++ の式。x と y は評価済みか単純な、値を読む式。ta と tb はその型。
+pub(super) fn binary_code(imp: &OpImpl, ta: &Type, tb: &Type, x: String, y: String) -> String {
+    let int = |x: String, y: String| (as_int(x, ta), as_int(y, tb));
+    let float = |x: String, y: String| (as_float(x, ta), as_float(y, tb));
+    match imp {
+        OpImpl::IntArith(op) => {
+            let f = match op {
+                ArithOp::Add => "add",
+                ArithOp::Sub => "sub",
+                ArithOp::Mul => "mul",
+                ArithOp::FloorDiv => "floordiv",
+                ArithOp::Mod => "mod",
+                ArithOp::Div => unreachable!("int / int は FloatArith"),
+            };
+            let (x, y) = int(x, y);
+            format!("pt::{f}({x}, {y})")
+        }
+        OpImpl::FloatArith(ArithOp::Div) => {
+            // int のオペランドは int のまま渡す（int / int は正確な商を1回だけ丸める）。
+            let (x, y) = int(x, y);
+            format!("pt::truediv({x}, {y})")
+        }
+        OpImpl::FloatArith(op) => {
+            let (x, y) = float(x, y);
+            match op {
+                ArithOp::Add => format!("({x} + {y})"),
+                ArithOp::Sub => format!("({x} - {y})"),
+                ArithOp::Mul => format!("({x} * {y})"),
+                ArithOp::FloorDiv => format!("pt::ffloordiv({x}, {y})"),
+                ArithOp::Mod => format!("pt::fmod_py({x}, {y})"),
+                ArithOp::Div => unreachable!("上で扱った"),
+            }
+        }
+        OpImpl::IntPow => {
+            let (x, y) = int(x, y);
+            format!("pt::ipow({x}, {y})")
+        }
+        OpImpl::FloatPow => {
+            let (x, y) = float(x, y);
+            format!("pt::fpow({x}, {y})")
+        }
+        OpImpl::IntBit(op) => {
+            let (x, y) = int(x, y);
+            match op {
+                BitOp::And => format!("({x} & {y})"),
+                BitOp::Or => format!("({x} | {y})"),
+                BitOp::Xor => format!("({x} ^ {y})"),
+                BitOp::LShift => format!("pt::lshift({x}, {y})"),
+                BitOp::RShift => format!("pt::rshift({x}, {y})"),
+            }
+        }
+        OpImpl::BoolBit(op) => {
+            let sym = match op {
+                BitOp::And => "&",
+                BitOp::Or => "|",
+                BitOp::Xor => "^",
+                BitOp::LShift | BitOp::RShift => unreachable!("bool のシフトは IntBit"),
+            };
+            format!("static_cast<bool>({x} {sym} {y})")
+        }
+        OpImpl::StrConcat => format!("({x} + {y})"),
+        OpImpl::StrRepeat { str_on_left: true } => {
+            format!("pt::str_repeat({x}, {})", as_int(y, tb))
+        }
+        OpImpl::StrRepeat { str_on_left: false } => {
+            format!("pt::str_repeat({y}, {})", as_int(x, ta))
+        }
+        OpImpl::TupleConcat => format!("std::tuple_cat({x}, {y})"),
+        OpImpl::ListConcat => format!("({x} + {y})"),
+        OpImpl::ListRepeat { list_on_left: true } => format!("{x}.repeat({})", as_int(y, tb)),
+        OpImpl::ListRepeat {
+            list_on_left: false,
+        } => format!("{y}.repeat({})", as_int(x, ta)),
+        op => panic!("二項演算子の解決が合わない: {op:?}"),
     }
 }
 

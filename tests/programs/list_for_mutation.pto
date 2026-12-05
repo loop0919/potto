@@ -1,0 +1,47 @@
+# expect: python
+# 回している途中のリストの変更
+a = [1]
+for x in a:
+    if x < 3:
+        a += [x + 1]
+print(a)
+b = [1, 2, 3, 4]
+for x in b:
+    print(x)
+    del b[0]
+print(b)
+c = [1, 2]
+for x in c:
+    c = [7]
+    print(x)
+print(c)
+d = [1, 2, 3]
+for x in d:
+    d[2] = 30
+    print(x)
+e = [[1], [2]]
+for row in e:
+    row += [0]
+print(e)
+for x in e[0]:
+    if x > 0:
+        break
+    print("skip")
+else_seen = 0
+for x in [1, 2, 3]:
+    if x == 2:
+        continue
+    else_seen += x
+print(else_seen)
+
+
+def total(v):
+    s = 0
+    for k in v:
+        s += k
+        if k > 1:
+            v += [k - 2]
+    return s
+
+
+print(total([1, 2, 3]))

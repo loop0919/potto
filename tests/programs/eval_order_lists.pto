@@ -1,0 +1,105 @@
+# expect: python
+# リストの添字と代入の評価の順番
+a = [0, 0, 0]
+i = 0
+
+
+def f():
+    global i
+    i = 2
+    return 5
+
+
+# 値を先に、添字を後に評価する
+a[i] = f()
+print(a, i)
+
+a = [0, 0, 0]
+
+
+def g():
+    global a
+    a += [0]
+    a[0] = 100
+    return 1
+
+
+# 読み、g、書きの順
+a[0] += g()
+print(a)
+
+
+def h():
+    global a
+    a = [7, 7]
+    return 1
+
+
+# 代入先の対象は、添字より先に評価する
+a = [0, 0]
+b = a
+a[h()] = 3
+print(a, b)
+
+a = [1, 2, 3]
+k = 0
+
+
+def bump():
+    global k
+    k += 1
+    return 10
+
+
+a[k] += bump()
+print(a, k)
+
+# 右辺をすべて評価してから、左から順に入れる
+a = [1, 2]
+j = 0
+a[j], j = 5, 1
+print(a, j)
+j = 0
+j, a[j] = 1, 9
+print(a, j)
+
+# 要素は読んだ時点の値を使う
+a = [1]
+
+
+def setz():
+    a[0] = 50
+    return 2
+
+
+print(a[0] + setz(), a)
+
+# print(*a, ...) は a をその場で並べる
+a = [1, 2]
+
+
+def more():
+    global a
+    a += [3]
+    return 0
+
+
+print(*a, more())
+print(*a)
+
+# 入れ子の要素への += は、外の対象と添字を1回だけ評価する
+m = [[1, 2], [3, 4]]
+r = 0
+
+
+def row():
+    global r
+    r += 1
+    return r - 1
+
+
+m[row()][row()] += 10
+print(m, r)
+x = [[0]]
+x[0] += [x[0][0] + 1]
+print(x)

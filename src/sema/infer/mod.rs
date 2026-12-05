@@ -1,4 +1,5 @@
-//! 型推論。式は expr.rs、文は stmt.rs、関数（呼び出しごとのインスタンス）は func.rs。
+//! 型推論。式は expr.rs、文は stmt.rs、関数（呼び出しごとのインスタンス）は func.rs、
+//! コンテナのリテラル・添字・代入の左辺は container.rs。
 //!
 //! モジュールを上から順にたどり、式ごとに型を決めて、今たどっているコードの `Body` に書く。
 //! 演算子や組み込み関数の引数の型がその時点でまだ変数なら、制約（`Deferred`）として保留し、
@@ -11,6 +12,7 @@
 //! 診断を出した式の型は「毒」の型変数にする。毒の型を使う演算は診断を重ねず、毒の型が
 //! 最後まで決まらなくても `unresolved` を出さない（1つの誤りに診断は1つ）。
 
+mod container;
 mod expr;
 mod func;
 mod stmt;
@@ -99,7 +101,12 @@ pub(super) enum Rule {
     /// 引数は、両辺を単一化した型1つ。`&&` と `||` を使えるかだけを決める。
     AndOr,
     /// 引数は対象と添字。
-    Index(IndexLit),
+    Index(IndexLit, Access),
+    /// 引数は繰り返すもの1つ。結果は要素の型（`elem_of`）。
+    Elem,
+    /// `x op= v`。引数は代入先と値。リストの `+=`・`*=` はその場で変える（ListExtend・
+    /// ListRepeatInPlace）。ほかは `Binary` と同じ。
+    AugAssign(BinOp),
     /// 引数の型で中身を選ぶ組み込み関数（1引数の int・float・abs・len・pow・divmod・min・max）。
     /// min と max の引数は、すべての引数を単一化した型1つ。
     Call(Builtin),
@@ -109,6 +116,16 @@ pub(super) enum Rule {
         def: NodeId,
         caller: usize,
     },
+}
+
+/// 添字をどう使うか。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Access {
+    Read,
+    /// 代入の左辺（`a[i] = v`、`a[i] += v`）。
+    Store,
+    /// `del a[i]`。
+    Del,
 }
 
 /// 添字の式が整数リテラル（負も可）かどうか。
@@ -123,7 +140,8 @@ pub(super) enum IndexLit {
 /// 保留した制約。解けたら、結果の型を `result` と単一化し、`body` の ops に書く。
 struct Deferred {
     body: usize,
-    id: NodeId,
+    /// ops に書く式か文の id。`Rule::Elem` は書かないので None。
+    id: Option<NodeId>,
     span: Span,
     rule: Rule,
     args: Vec<(Type, Span)>,
@@ -144,6 +162,8 @@ pub(super) enum Impl {
     Op(OpImpl),
     /// 比較の i 番目の段。
     Stage(usize, CmpImpl),
+    /// ops に書くものはない（`Rule::Elem`）。
+    None,
 }
 
 pub(super) struct Infer<'a> {
@@ -170,6 +190,10 @@ pub(super) struct Infer<'a> {
     depth: usize,
     /// 今検査している関数の本体で return を見たか。
     saw_return: bool,
+    /// 空のリテラル（`[]`）の要素の型変数と、リテラルの位置。最後まで決まらなければ
+    /// Task 6 の elem_default_round が int にする。
+    #[allow(dead_code)] // 読むのは Task 6
+    pub(super) empty_elems: Vec<(Type, Span)>,
 }
 
 impl<'a> Infer<'a> {
@@ -188,6 +212,7 @@ impl<'a> Infer<'a> {
             ret: None,
             depth: 0,
             saw_return: false,
+            empty_elems: Vec::new(),
         }
     }
 
@@ -213,13 +238,25 @@ impl<'a> Infer<'a> {
         at: Span,
         origin: Option<Span>,
     ) {
+        let d = self.mismatch_diag(expected, actual, at, origin);
+        self.diags.push(d);
+    }
+
+    /// `mismatch` の診断を作る（出さない）。
+    pub(super) fn mismatch_diag(
+        &self,
+        expected: &Type,
+        actual: &Type,
+        at: Span,
+        origin: Option<Span>,
+    ) -> Diagnostic {
         let (e, a) = (self.display(expected), self.display(actual));
         let mut d = Diagnostic::error(msg::type_mismatch(&e, &a), at)
             .primary_label(msg::type_mismatch_primary(&a));
         if let Some(o) = origin {
             d = d.label(o, msg::type_mismatch_secondary(&e));
         }
-        self.diags.push(d);
+        d
     }
 
     // ---- 毒 ----
@@ -261,12 +298,26 @@ impl<'a> Infer<'a> {
     fn unbound(&self, t: &Type, out: &mut Vec<TyVar>) {
         match self.store.resolve(t) {
             Type::Var(v) if !out.contains(&v) => out.push(v),
+            Type::Var(_) => {}
             Type::Tuple(items) => {
                 for i in &items {
                     self.unbound(i, out);
                 }
             }
-            _ => {}
+            Type::List(t) | Type::Set(t) | Type::VarTuple(t) | Type::Iter(t) => {
+                self.unbound(&t, out)
+            }
+            Type::Dict(k, v) => {
+                self.unbound(&k, out);
+                self.unbound(&v, out);
+            }
+            Type::Func(ps, r) => {
+                for p in &ps {
+                    self.unbound(p, out);
+                }
+                self.unbound(&r, out);
+            }
+            Type::Int | Type::Float | Type::Bool | Type::Str | Type::None => {}
         }
     }
 
@@ -281,20 +332,22 @@ impl<'a> Infer<'a> {
     }
 
     pub(super) fn put_op(&mut self, id: NodeId, op: OpImpl) {
-        self.put_impl(self.cur, id, Impl::Op(op));
+        self.put_impl(self.cur, Some(id), Impl::Op(op));
     }
 
-    fn put_impl(&mut self, body: usize, id: NodeId, imp: Impl) {
+    fn put_impl(&mut self, body: usize, id: Option<NodeId>, imp: Impl) {
         let slot = &mut self.slots[body];
-        match imp {
-            Impl::Op(op) => {
+        match (imp, id) {
+            (Impl::Op(op), Some(id)) => {
                 slot.body.ops.insert(id, op);
             }
-            Impl::Stage(i, c) => {
+            (Impl::Stage(i, c), Some(id)) => {
                 if let Some(stages) = slot.stages.get_mut(&id) {
                     stages[i] = Some(c);
                 }
             }
+            (Impl::None, _) => {}
+            (_, None) => unreachable!("ops に書く規則には id がある"),
         }
     }
 
@@ -334,6 +387,24 @@ impl<'a> Infer<'a> {
     pub(super) fn rule(
         &mut self,
         id: NodeId,
+        span: Span,
+        rule: Rule,
+        args: Vec<(Type, Span)>,
+    ) -> Type {
+        self.rule_at(Some(id), span, rule, args)
+    }
+
+    /// 繰り返したときの要素の型。先頭がまだ変数なら `Rule::Elem` として保留する。要素の型は
+    /// `list[T]`・`set[T]`・`tuple[T, ...]`・`Iterator[T]` は T、`dict[K, V]` は K、`str` は
+    /// `str`、決まった長さのタプルは要素の型をすべて単一化した型。それ以外（と、単一化できない
+    /// タプル）は `not_iterable` を出し、毒を返す。`span` は繰り返すものの位置。
+    pub(super) fn elem_of(&mut self, iterable: &Type, span: Span) -> Type {
+        self.rule_at(None, span, Rule::Elem, vec![(iterable.clone(), span)])
+    }
+
+    fn rule_at(
+        &mut self,
+        id: Option<NodeId>,
         span: Span,
         rule: Rule,
         args: Vec<(Type, Span)>,
@@ -564,10 +635,18 @@ impl<'a> Infer<'a> {
 fn default_arg(rule: &Rule, k: usize, known: Option<&Type>) -> Option<Type> {
     Some(match rule {
         Rule::AndOr | Rule::UserCall { .. } => return None,
-        Rule::Index(_) if k == 0 => Type::Str,
-        Rule::Index(_) => Type::Int,
-        Rule::Stage(CmpOp::In | CmpOp::NotIn, _) | Rule::Call(Builtin::Len) => Type::Str,
-        Rule::Binary(BinOp::Mul) if known == Some(&Type::Str) => Type::Int,
+        // 代入と del の対象は、何にしても誤りになりうるので決めない（読み出しは str にする）。
+        Rule::Index(_, Access::Store | Access::Del) if k == 0 => return None,
+        Rule::Index(_, Access::Read) if k == 0 => Type::Str,
+        Rule::Index(..) => Type::Int,
+        Rule::Stage(CmpOp::In | CmpOp::NotIn, _) | Rule::Call(Builtin::Len) | Rule::Elem => {
+            Type::Str
+        }
+        Rule::Binary(BinOp::Mul) | Rule::AugAssign(BinOp::Mul)
+            if matches!(known, Some(Type::Str | Type::List(_))) =>
+        {
+            Type::Int
+        }
         _ => known.cloned().unwrap_or(Type::Int),
     })
 }
@@ -576,7 +655,10 @@ pub(super) fn has_var(t: &Type) -> bool {
     match t {
         Type::Var(_) => true,
         Type::Tuple(items) => items.iter().any(has_var),
-        _ => false,
+        Type::List(t) | Type::Set(t) | Type::VarTuple(t) | Type::Iter(t) => has_var(t),
+        Type::Dict(k, v) => has_var(k) || has_var(v),
+        Type::Func(ps, r) => ps.iter().any(has_var) || has_var(r),
+        Type::Int | Type::Float | Type::Bool | Type::Str | Type::None => false,
     }
 }
 

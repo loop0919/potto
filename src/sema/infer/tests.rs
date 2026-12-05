@@ -54,6 +54,16 @@ pub(super) fn types(src: &str) -> String {
         .join("\n")
 }
 
+/// `types(src)` の行に `want` がすべてあるか（for の変数などブロックの変数も並ぶので、
+/// 一部だけを確かめる）。
+pub(super) fn has_types(src: &str, want: &[&str]) {
+    let all = types(src);
+    let lines: Vec<&str> = all.lines().collect();
+    for w in want {
+        assert!(lines.contains(w), "{w} がない：\n{all}");
+    }
+}
+
 /// 診断の文言を、表示する順に並べる。
 pub(super) fn errs(src: &str) -> Vec<String> {
     run(src).3.into_iter().map(|d| d.message).collect()
@@ -139,7 +149,7 @@ fn walk_expr(e: &Expr, out: &mut Vec<(NodeId, Span)>) {
             }
         }
         ExprKind::Attribute(a, _) => walk_expr(a, out),
-        ExprKind::Tuple(xs) => xs.iter().for_each(|x| walk_expr(x, out)),
+        ExprKind::Tuple(xs) | ExprKind::List(xs) => xs.iter().for_each(|x| walk_expr(x, out)),
         _ => {}
     }
 }
@@ -272,8 +282,117 @@ fn for_and_range() {
 }
 
 #[test]
-fn unsupported_list() {
-    assert_eq!(errs("a = [1, 2]\n"), vec!["リストにはまだ対応していません"]);
+fn lists() {
+    assert_eq!(
+        types("a = [1, 2]\nb = [[1], []]\nc = a + a\nd = [0] * 3\ne = a[0]\nf = 2 * a\n"),
+        "a: list[int]\nb: list[list[int]]\nc: list[int]\nd: list[int]\ne: int\nf: list[int]"
+    );
+    // 設計書の「型」の例：引数の型を書かない関数は、呼び出しごとに型が決まる
+    assert_eq!(
+        types("def first(a):\n    return a[0]\nx = first([1])\ny = first([\"a\"])\n"),
+        "x: int\ny: str"
+    );
+    assert_eq!(errs("a = [1, \"a\"]\n"), vec!["型が合いません：int と str"]);
+    assert_eq!(errs("a = [1, 2.5]\n"), vec!["型が合いません：int と float"]);
+    assert_eq!(
+        errs("s = \"ab\"\ns[0] = \"c\"\n"),
+        vec!["str の要素には代入できません"]
+    );
+    assert_eq!(
+        errs("for x in 5:\n    pass\n"),
+        vec!["int は繰り返しに使えません"]
+    );
+    assert_eq!(
+        errs("for x in (1, \"a\"):\n    pass\n"),
+        vec!["tuple[int, str] は繰り返しに使えません"]
+    );
+    has_types(
+        "t = 0\nfor d in (1, -1):\n    t += d\n",
+        &["t: int", "d: int"],
+    );
+    assert!(op_of("a = [1]\nb = a < a\n", "a < a").contains("Seq"));
+}
+
+// ---- リスト（計画の外のテスト） ----
+
+#[test]
+fn list_statements() {
+    let src = "a = [1]\na[0] += 1\na += [2]\na *= 2\nb = len(a)\nc = 1 in a\nd = a[0]\ndel a[0]\n";
+    assert_eq!(op_of(src, "a[0] += 1"), "IntArith(Add)");
+    assert_eq!(op_of(src, "a += [2]"), "ListExtend");
+    assert_eq!(op_of(src, "a *= 2"), "ListRepeatInPlace");
+    assert_eq!(op_of(src, "len(a)"), "Builtin(Len)");
+    assert_eq!(op_of(src, "1 in a"), "Compare([In { negate: false }])");
+    assert_eq!(op_of(src, "a[0]"), "ListIndex");
+    let src = "a = [1]\nb = a + a\nc = 2 * a\n";
+    assert_eq!(op_of(src, "a + a"), "ListConcat");
+    assert_eq!(op_of(src, "2 * a"), "ListRepeat { list_on_left: false }");
+    assert_eq!(
+        types("s = [\"a\"]\ns += \"xy\"\nt = [1]\nt += (2, 3)\nx, y = [1, 2]\n"),
+        "s: list[str]\nt: list[int]\nx: int\ny: int"
+    );
+    assert_eq!(
+        types("g = [[0] * 2] * 3\ng[0][1] = 5\ng[1][0] += 2\nv: tuple[int, ...]\nw = v[0]\n"),
+        "g: list[list[int]]\nv: tuple[int, ...]\nw: int"
+    );
+    assert_eq!(
+        types("a = [(1, \"x\")]\nfor n, s in a:\n    pass\nfor p, q in [[1, 2]]:\n    pass\n"),
+        "a: list[tuple[int, str]]\nn: int\ns: str\np: int\nq: int"
+    );
+}
+
+#[test]
+fn list_errors() {
+    assert_eq!(
+        errs("a = [1]\na[0] = \"x\"\n"),
+        vec!["型が合いません：int と str"]
+    );
+    assert_eq!(
+        errs("a = [1]\na[0] += 0.5\n"),
+        vec!["型が合いません：int と float"]
+    );
+    assert_eq!(
+        errs("t = (1, 2)\nt[0] = 3\n"),
+        vec!["tuple[int, int] の要素には代入できません"]
+    );
+    assert_eq!(
+        errs("a = [1]\na += 5\n"),
+        vec!["int は繰り返しに使えません"]
+    );
+    assert_eq!(
+        errs("a = [1]\na += [\"x\"]\n"),
+        vec!["型が合いません：int と str"]
+    );
+    assert_eq!(
+        errs("a = [1]\nb = a + \"x\"\n"),
+        vec!["+ は list[int] と str の組み合わせに使えません"]
+    );
+    assert_eq!(
+        errs("a = [1]\nb = a[\"x\"]\n"),
+        vec!["[] は list[int] と str の組み合わせに使えません"]
+    );
+    assert_eq!(
+        errs("a = [None]\nb = a < a\n"),
+        vec!["< は list[None] と list[None] の組み合わせに使えません"]
+    );
+    assert_eq!(
+        errs("a = [1]\nb = \"x\" in a\n"),
+        vec!["in は str と list[int] の組み合わせに使えません"]
+    );
+    assert_eq!(errs("print(*5)\n"), vec!["int は繰り返しに使えません"]);
+    assert_eq!(
+        errs("s = \"ab\"\ndel s[0]\n"),
+        vec![msg::unsupported("この del")]
+    );
+    assert_eq!(
+        errs("a = [1]\ndel a[0], a\n"),
+        vec![msg::unsupported("この del")]
+    );
+    // 要素の型の誤りは、使った式だけに出す。
+    assert_eq!(
+        errs("a = [1, \"a\"]\nb = a[0] + 1\nprint(a)\n"),
+        vec!["型が合いません：int と str"]
+    );
 }
 
 #[test]
@@ -441,12 +560,9 @@ fn range_arguments() {
     );
     assert_eq!(
         errs("for a, b in \"ab\":\n  pass\n"),
-        vec!["この for にはまだ対応していません"]
+        vec!["型が合いません：tuple[?, ?] と str"]
     );
-    assert_eq!(
-        errs("for x in (1, 2):\n  pass\n"),
-        vec!["この for にはまだ対応していません"]
-    );
+    has_types("for x in (1, 2):\n  pass\n", &["x: int"]);
 }
 
 #[test]
@@ -540,17 +656,17 @@ fn for_reassigns_outer_variable() {
 #[test]
 fn checking_goes_on_after_unsupported() {
     assert_eq!(
-        errs("a = [1, 2]\nb = 1 + \"x\"\n"),
+        errs("a = {1: 2}\nb = 1 + \"x\"\n"),
         vec![
-            "リストにはまだ対応していません",
+            "辞書にはまだ対応していません",
             "+ は int と str の組み合わせに使えません"
         ]
     );
     // 対応していない式から作った変数を使っても、ほかの診断は出ない。
     assert_eq!(
-        errs("a = [1, 2]\nprint(a)\nb = a + 1\nx = 1\nx = 2.5\n"),
+        errs("a = {1: 2}\nprint(a)\nb = a + 1\nx = 1\nx = 2.5\n"),
         vec![
-            "リストにはまだ対応していません",
+            "辞書にはまだ対応していません",
             "x は int の変数なので、float は入れられません"
         ]
     );
@@ -573,7 +689,8 @@ fn unsupported_constructs() {
     one("f = x => x + 1\n", "無名関数");
     one("s = \"abc\"\nt = s[1:]\n", "スライス");
     one("x = 1\nprint(f\"{x}\")\n", "f 文字列");
-    one("t = (1, 2)\nprint(*t)\n", "* による展開");
+    one("a = [1]\nb = [*a]\n", "* による展開");
+    one("t = (1, 2)\nprint(max(*t))\n", "* による展開");
     one("t = (1, 2)\nu = (*t, 3)\n", "* による展開");
     one("t = (1, 2)\nk = 0\nprint(t[k])\n", "この添字");
     one("x: Callable = 1\n", "この型注釈");
@@ -918,7 +1035,7 @@ fn more_errors() {
     );
     assert_eq!(
         errs("x = 1\nfor ch in x:\n  pass\n"),
-        vec!["この for にはまだ対応していません"]
+        vec!["int は繰り返しに使えません"]
     );
     assert_eq!(
         errs("c = \"x\"\nfor c in range(3):\n  pass\n"),
