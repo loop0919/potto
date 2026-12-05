@@ -170,3 +170,21 @@ fn element_read_is_copied_before_function_value_call() {
         assert_eq!(element_copies(&build(&src), "pt::Str"), 1, "{src}");
     }
 }
+
+#[test]
+fn function_value_params_are_const_refs() {
+    // 関数の値の引数（def・無名関数・def を包むラムダ）は const 参照で受け取る（呼ぶたびに取り込んだ
+    // ものをコピーしない）。引数には代入しない（型検査が確かめた）。
+    let src = "def apply(f, x):\n    return f(x)\ndef twice(g, x):\n    return g(g(x))\nh = twice\nprint(apply(x => x + 1, 2), h(x => x * 2, 3), (k => k(1))(x => x))\n";
+    let cpp = build(src);
+    // 値で受け取る std::function の引数（`std::function<R(P)> v_x`・`… t_N`）がない。
+    assert!(!cpp.contains(")> v_") && !cpp.contains(")> t_"), "{cpp}");
+    assert!(
+        cpp.contains("const std::function<pt::i64(pt::i64)>& v_"),
+        "{cpp}"
+    );
+    assert!(
+        cpp.contains("const std::function<pt::i64(pt::i64)>& t_"),
+        "{cpp}"
+    );
+}

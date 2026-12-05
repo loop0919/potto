@@ -36,7 +36,7 @@ use crate::sema::types::Type;
 use crate::sema::{Body, Checked, Function};
 use crate::source::{SourceFile, Span};
 use crate::syntax::ast::*;
-use names::{UNUSED, c_string, cpp_type, func_name, var_name};
+use names::{UNUSED, c_string, cpp_type, func_name, param_type, var_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -143,10 +143,10 @@ impl<'a> Gen<'a> {
             .zip(&func.params)
             .map(|(p, t)| {
                 if !names {
-                    return cpp_type(t);
+                    return param_type(t);
                 }
                 let v = self.var_of(p.name.id);
-                format!("{UNUSED}{} {}", cpp_type(t), self.var_code(v))
+                format!("{UNUSED}{} {}", param_type(t), self.var_code(v))
             })
             .collect();
         format!(

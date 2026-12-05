@@ -6,11 +6,11 @@
 //!   本体の頭で無名関数の行にし、戻ったら呼び出し元の行に戻す（def の本体と同じ `pt::LineGuard`）。
 //! - def と組み込み関数の名前は、それを呼ぶラムダ（何も取り込まない）にする。組み込み関数は、1引数の
 //!   呼び出しと同じコード（`one_arg`）。
-//! - `Func` の型の変数と引数は `std::function`（names.rs の `cpp_type`）。
+//! - `Func` の型の変数は `std::function`（names.rs の `cpp_type`）、引数はその const 参照（`param_type`）。
 
 use super::expr::{Use, arg_expr, as_float, as_int, wrap};
 use super::iter::{elem_from_result, source};
-use super::names::{UNUSED, cpp_type, func_name, int_lit};
+use super::names::{UNUSED, cpp_type, func_name, int_lit, param_type};
 use super::{Gen, Mode};
 use crate::sema::checked::BuiltinCall;
 use crate::sema::types::Type;
@@ -68,7 +68,7 @@ impl<'a> Gen<'a> {
                 let v = self.var_of(p.id);
                 format!(
                     "{UNUSED}{} {}",
-                    cpp_type(self.var_type(v)),
+                    param_type(self.var_type(v)),
                     self.var_code(v)
                 )
             })
@@ -99,7 +99,7 @@ impl<'a> Gen<'a> {
         let decls: Vec<String> = ps
             .iter()
             .zip(&names)
-            .map(|(t, n)| format!("{} {n}", cpp_type(t)))
+            .map(|(t, n)| format!("{} {n}", param_type(t)))
             .collect();
         format!(
             "([]({}) -> {} {{ return {}({}); }})",

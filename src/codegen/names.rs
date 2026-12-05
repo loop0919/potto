@@ -63,6 +63,15 @@ pub(super) fn cpp_type(t: &Type) -> String {
     }
 }
 
+/// 引数（def・無名関数・def を包むラムダ）の C++ の型。関数の値（`std::function`）は、呼ぶたびに取り込んだ
+/// ものをコピーしないように const 参照で受け取る（引数には代入しない。型検査が確かめた）。
+pub(super) fn param_type(t: &Type) -> String {
+    match t {
+        Type::Func(..) => format!("const {}&", cpp_type(t)),
+        _ => cpp_type(t),
+    }
+}
+
 pub(super) fn int_lit(v: i64) -> String {
     format!("INT64_C({v})")
 }
