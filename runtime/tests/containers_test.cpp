@@ -433,6 +433,40 @@ static void vtuple_keys() {
   CHECK(s.len() == 1 && pt::to_str(s) == "{('a', 'b')}");
 }
 
+static void slices() {
+  using R = pt::SliceRange;
+  auto eq = [](R a, R b) { return a.start == b.start && a.step == b.step && a.count == b.count; };
+  CHECK(eq(pt::slice_range(5, {}, {}, -1), R{4, -1, 5}));
+  CHECK(eq(pt::slice_range(5, -100, 100, 2), R{0, 2, 3}));
+  CHECK(eq(pt::slice_range(3, 5, 1, -1), R{2, -1, 1}));
+  CHECK(pt::slice_range(3, 2, 2, {}).count == 0);
+  CHECK(pt::slice_range(0, {}, {}, {}).count == 0);
+  // 端が極端でもあふれない。
+  const i64 big = 1000000000000000000;
+  CHECK(eq(pt::slice_range(5, -big, big, {}), R{0, 1, 5}));
+  CHECK(eq(pt::slice_range(5, big, -big, -1), R{4, -1, 5}));
+  CHECK(pt::slice_range(5, {}, {}, std::numeric_limits<i64>::min()).count == 1);
+  CHECK(pt::slice_range(5, {}, {}, std::numeric_limits<i64>::max()).count == 1);
+  pt::List<i64> a{0, 1, 2, 3, 4};
+  CHECK(pt::to_str(a.slice({}, {}, -1)) == "[4, 3, 2, 1, 0]");
+  CHECK(pt::to_str(a.slice(1, 4, {})) == "[1, 2, 3]");
+  CHECK(pt::to_str(a.slice(-2, {}, {})) == "[3, 4]");
+  CHECK(pt::to_str(a.slice({}, {}, 2)) == "[0, 2, 4]");
+  CHECK(pt::to_str(a.slice(4, 0, -2)) == "[4, 2]");
+  pt::List<i64> b = a.slice({}, {}, {});
+  b.set(0, 9);
+  CHECK(a.get(0) == 0 && b.get(0) == 9);
+  pt::List<pt::List<i64>> g{pt::List<i64>{1}};
+  pt::List<pt::List<i64>> h = g.slice({}, {}, {});
+  h.get(0).append(2);
+  CHECK(pt::to_str(g) == "[[1, 2]]");
+  CHECK(pt::to_str(pt::to_vtuple(a).slice({}, 2, {})) == "(0, 1)");
+  CHECK(pt::str_slice("abcde", {}, {}, -1) == "edcba");
+  CHECK(pt::str_slice("abcde", 1, 3, {}) == "bc");
+  CHECK(pt::str_slice("abcde", 9, {}, {}) == "");
+  CHECK(pt::str_slice("abcde", {}, {}, 2) == "ace");
+}
+
 int main() {
   list_basic();
   extend_loop();
@@ -453,6 +487,7 @@ int main() {
   iter_parts();
   iter_consumers();
   vtuple_keys();
+  slices();
   if (failures != 0) {
     std::fprintf(stderr, "%d 件の CHECK が失敗しました\n", failures);
     return 1;

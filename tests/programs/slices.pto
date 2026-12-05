@@ -1,0 +1,49 @@
+# expect: python
+# スライス。リストと文字列で、端と step のすべての組み合わせを Python と比べる。
+for n in range(5):
+    a = list(range(n))
+    s = "abcd"[:n]
+    for lo in range(-6, 7):
+        for hi in range(-6, 7):
+            for st in [-3, -2, -1, 1, 2, 3]:
+                print(n, lo, hi, st, a[lo:hi:st], s[lo:hi:st])
+
+# 端と step を省いた形
+a = [10, 20, 30, 40, 50]
+s = "hello"
+for k in range(-7, 8):
+    print(k, a[:k], a[k:], s[:k], s[k:])
+for k in [-3, -2, -1, 1, 2, 3]:
+    print(k, a[::k], s[::k], a[k::], s[:k:k])
+print(a[:], a[::-1], s[::-1], s[:], "" [::-1], [][::-1])
+print(a[1:-1][1:], a[::2][::-1], (s + s)[2:-2])
+
+# bool と式の端
+print(a[True:], a[:True], a[False:True + 2], a[len(a) - 2:], a[-len(a):2])
+
+# 複製
+b = a[:]
+b[0] = 9
+print(a, b)
+g = [[1], [2]]
+h = g[:]
+h[0].append(7)
+h[1] = [0]
+print(g, h)
+t = tuple(a)
+print(t[1:3], t[::-2], t[9:])
+print(len(a[1:4]), a[1:4] == [20, 30, 40], 30 in a[2:])
+
+# 評価の順（対象、端の順）
+log = []
+
+
+def note(x, v):
+    log.append(x)
+    return v
+
+
+print([1, 2, 3, 4][note("lo", 1):note("hi", 3):note("step", 1)], log)
+
+# 極端な端
+print(a[-10**18:10**18], a[10**18:-10**18:-1], a[::10**18], a[::-10**18])

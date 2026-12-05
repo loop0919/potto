@@ -99,6 +99,9 @@ pub(super) enum Rule {
     Binary(BinOp),
     /// 比較の連鎖の、i 番目の段。
     Stage(CmpOp, usize),
+    /// スライス `base[lo:hi:step]`。引数は対象と、書いた端の型（左から右）。値は添字の式（`Slice`）の
+    /// id で、`OpImpl::Slice` に入れる。
+    Slice(NodeId),
     /// 引数は、両辺を単一化した型1つ。`&&` と `||` を使えるかだけを決める。
     AndOr,
     /// 引数は対象と添字。
@@ -773,8 +776,8 @@ fn default_arg(rule: &Rule, k: usize, known: Option<&Type>) -> Option<Type> {
         }
         // 代入と del の対象は、何にしても誤りになりうるので決めない（読み出しは str にする）。
         Rule::Index(_, Access::Store | Access::Del) if k == 0 => return None,
-        Rule::Index(_, Access::Read) if k == 0 => Type::Str,
-        Rule::Index(..) => Type::Int,
+        Rule::Index(_, Access::Read) | Rule::Slice(_) if k == 0 => Type::Str,
+        Rule::Index(..) | Rule::Slice(_) => Type::Int,
         Rule::Stage(CmpOp::In | CmpOp::NotIn, _) | Rule::Call(Builtin::Len) | Rule::Elem => {
             Type::Str
         }

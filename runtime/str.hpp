@@ -15,6 +15,56 @@ inline Str str_index(const Str& s, i64 i) {
   return Str(1, s[static_cast<std::size_t>(j)]);
 }
 
+// a[lo:hi:step] が選ぶ要素。k 番目（0 始まり）の位置は start + k * step で、count 個ある。
+struct SliceRange {
+  i64 start, step, count;
+};
+
+// CPython の PySlice_AdjustIndices と同じ。省いた端は nullopt。step が 0 なら（build でも）止まる。
+// 端が極端でもあふれない（切り詰めた後の値だけで count を計算する）。
+inline SliceRange slice_range(i64 len, std::optional<i64> lo, std::optional<i64> hi, std::optional<i64> step) {
+  i64 st = step.value_or(1);
+  if (st == 0) [[unlikely]]
+    fail(msg::slice_step_zero);
+  if (st < -std::numeric_limits<i64>::max()) st = -std::numeric_limits<i64>::max();  // -st があふれないように
+  const bool down = st < 0;
+  auto clamp = [&](std::optional<i64> x, i64 omitted) {
+    if (!x) return omitted;
+    i64 v = *x;
+    if (v < 0) {
+      v += len;  // v < 0 なので、あふれない
+      if (v < 0) v = down ? -1 : 0;
+    } else if (v >= len) {
+      v = down ? len - 1 : len;
+    }
+    return v;
+  };
+  const i64 start = clamp(lo, down ? len - 1 : 0);
+  const i64 stop = clamp(hi, down ? -1 : len);
+  i64 count = 0;
+  if (down) {
+    if (stop < start) count = (start - stop - 1) / (-st) + 1;
+  } else if (start < stop) {
+    count = (stop - start - 1) / st + 1;
+  }
+  return {start, st, count};
+}
+
+// s[lo:hi:step]。step が 1 なら部分文字列を1回でコピーする。
+inline Str str_slice(const Str& s, std::optional<i64> lo, std::optional<i64> hi, std::optional<i64> step) {
+  const SliceRange r = slice_range(static_cast<i64>(s.size()), lo, hi, step);
+  if (r.count == 0) return Str();
+  if (r.step == 1) return s.substr(static_cast<std::size_t>(r.start), static_cast<std::size_t>(r.count));
+  Str out;
+  out.reserve(static_cast<std::size_t>(r.count));
+  i64 p = r.start;
+  for (i64 k = 0; k < r.count; ++k) {
+    out += s[static_cast<std::size_t>(p)];
+    if (k + 1 < r.count) p += r.step;  // 最後の後には進めない（あふれうる）
+  }
+  return out;
+}
+
 // s * n。n <= 0 なら空。
 inline Str str_repeat(const Str& s, i64 n) {
   if (n <= 0 || s.empty()) return Str();

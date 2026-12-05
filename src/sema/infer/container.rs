@@ -236,6 +236,10 @@ impl Infer<'_> {
         index: &Expr,
         access: Access,
     ) -> Type {
+        if let ExprKind::Slice { .. } = index.kind {
+            // del は呼び出し側（`del_target`）が先に断る。
+            return self.unsupported("スライスへの代入", index.span);
+        }
         let bt = self.expr(base);
         let it = self.expr(index);
         let args = vec![(bt, base.span), (it, index.span)];

@@ -127,6 +127,8 @@ pub enum OpImpl {
     VarTupleIndex,
     /// 辞書の添字（読み出し・代入・del）。添字の型はキーの型。
     DictIndex,
+    /// スライス `base[lo:hi:step]`（リスト・str・可変長タプル）。値は添字の式（`Slice`）の id。
+    Slice(NodeId),
     /// リスト同士の `+`。新しいリストを作る。
     ListConcat,
     /// リストと int の `*`。

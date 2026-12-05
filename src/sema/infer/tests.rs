@@ -748,7 +748,9 @@ fn unsupported_constructs() {
     one("a = [c for c in \"ab\"]\n", "内包表記");
     one("g = (c for c in \"ab\")\n", "内包表記");
     one("f = x => x + 1\n", "無名関数");
-    one("s = \"abc\"\nt = s[1:]\n", "スライス");
+    one("a = [1]\na[0:1] = [2]\n", "スライスへの代入");
+    one("a = [1]\ndel a[0:1]\n", "この del");
+    one("t = (1, 2)\nu = t[:1]\n", "この添字");
     one("x = 1\nprint(f\"{x}\")\n", "f 文字列");
     one("a = [1]\nb = [*a]\n", "* による展開");
     one("t = (1, 2)\nprint(max(*t))\n", "* による展開");
@@ -2166,5 +2168,26 @@ fn unpacking_iterators() {
     assert_eq!(
         types("def f(a):\n    x, y = reversed(a)\n    return x\nz = f([\"s\"])\n"),
         "z: str"
+    );
+}
+
+#[test]
+fn slices() {
+    assert_eq!(
+        types("a = [1, 2]\nb = a[::-1]\ns = \"abc\"[1:]\nt = tuple(a)[:1]\n"),
+        "a: list[int]\nb: list[int]\ns: str\nt: tuple[int, ...]"
+    );
+    assert_eq!(
+        types("a = [1.5]\nb = a[True:2]\n"),
+        "a: list[float]\nb: list[float]"
+    );
+    assert_eq!(
+        errs("a = [1]\nb = a[\"x\":]\n"),
+        vec!["[] は list[int] と str の組み合わせに使えません"]
+    );
+    assert_eq!(errs("x = 5\nb = x[1:]\n"), vec!["[] は int に使えません"]);
+    assert_eq!(
+        errs("a = [1]\na[0:1] = [2]\n"),
+        vec!["スライスへの代入にはまだ対応していません"]
     );
 }

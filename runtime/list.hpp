@@ -124,6 +124,25 @@ class List {
     r.v() = v();
     return r;
   }
+  // a[lo:hi:step]。新しいリスト。要素はハンドルごとコピーする（中のリストは共有）。
+  List slice(std::optional<i64> lo, std::optional<i64> hi, std::optional<i64> step) const {
+    const SliceRange s = slice_range(len(), lo, hi, step);
+    List r;
+    if (s.count == 0) return r;
+    const auto n = static_cast<std::size_t>(s.count);
+    r.v().reserve(n);
+    if (s.step == 1) {
+      const auto first = v().begin() + static_cast<std::ptrdiff_t>(s.start);
+      r.v().insert(r.v().end(), first, first + static_cast<std::ptrdiff_t>(n));
+    } else {
+      i64 p = s.start;
+      for (std::size_t k = 0; k < n; ++k) {
+        r.v().push_back(v()[static_cast<std::size_t>(p)]);
+        if (k + 1 < n) p += s.step;  // 最後の後には進めない（あふれうる）
+      }
+    }
+    return r;
+  }
   // a * n。n <= 0 なら空。要素はハンドルごとコピーする（中のリストは共有）。
   List repeat(i64 n) const {
     List r;
@@ -199,6 +218,9 @@ class VTuple {
   VTuple() = default;
   i64 len() const { return l_.len(); }
   const T& get(i64 i) const { return l_.get(i); }
+  VTuple slice(std::optional<i64> lo, std::optional<i64> hi, std::optional<i64> step) const {
+    return VTuple(l_.slice(lo, hi, step));
+  }
   friend VTuple operator+(const VTuple& a, const VTuple& b) { return VTuple(a.l_ + b.l_); }
   friend bool operator==(const VTuple& a, const VTuple& b) { return a.l_ == b.l_; }
   friend auto operator<=>(const VTuple& a, const VTuple& b) { return a.l_ <=> b.l_; }

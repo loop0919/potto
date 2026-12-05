@@ -205,8 +205,13 @@ impl Infer<'_> {
 
     fn subscript(&mut self, e: &Expr, base: &Expr, index: &Expr) -> Type {
         let bt = self.expr(base);
-        if let ExprKind::Slice { .. } = index.kind {
-            return self.unsupported("スライス", index.span);
+        if let ExprKind::Slice { lo, hi, step } = &index.kind {
+            // 書いた端だけを、対象の次に左から右へ並べる。
+            let mut args = vec![(bt, base.span)];
+            for part in [lo, hi, step].into_iter().flatten() {
+                args.push((self.expr(part), part.span));
+            }
+            return self.rule(e.id, e.span, Rule::Slice(index.id), args);
         }
         let it = self.expr(index);
         let args = vec![(bt, base.span), (it, index.span)];
@@ -539,6 +544,7 @@ impl Infer<'_> {
                 Outcome::Done(heads[0].clone(), Impl::Op(OpImpl::AndOr { bool_only }))
             }
             Rule::Index(lit, access) => self.index_rule(*lit, *access, args, &heads, span),
+            Rule::Slice(id) => self.slice_rule(*id, &heads, span),
             Rule::Call(b) => self.builtin_rule(*b, &heads, span),
             Rule::Sortable => self.sortable_rule(&heads[0], span),
             Rule::Orderable(b) => self.orderable_rule(*b, args, &heads[0], span),
@@ -670,6 +676,22 @@ impl Infer<'_> {
                     Outcome::Fail(Diagnostic::error(msg::unsupported("この添字"), span))
                 }
             },
+            _ => self.fail_op("[]", base, None, span),
+        }
+    }
+
+    /// スライス `base[lo:hi:step]`。リスト・str・可変長タプルは同じ型の新しい値になる。端（と step）は
+    /// int か bool。決まった長さのタプルは、型が端ごとに変わるので使えない。
+    fn slice_rule(&mut self, id: NodeId, heads: &[Type], span: Span) -> Outcome {
+        let base = &heads[0];
+        if let Some(bad) = heads[1..].iter().find(|t| !int_like(t)) {
+            return self.fail_op("[]", base, Some(bad), span);
+        }
+        match base {
+            Type::List(_) | Type::Str | Type::VarTuple(_) => {
+                Outcome::Done(base.clone(), Impl::Op(OpImpl::Slice(id)))
+            }
+            Type::Tuple(_) => Outcome::Fail(Diagnostic::error(msg::unsupported("この添字"), span)),
             _ => self.fail_op("[]", base, None, span),
         }
     }

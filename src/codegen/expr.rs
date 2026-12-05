@@ -386,6 +386,7 @@ impl<'a> Gen<'a> {
             OpImpl::ListIndex | OpImpl::VarTupleIndex | OpImpl::DictIndex => {
                 self.get_item(e, base, index)
             }
+            OpImpl::Slice(_) => self.slice(base, index),
             op => panic!("添字の解決が合わない: {op:?}"),
         }
     }

@@ -54,6 +54,37 @@ impl<'a> Gen<'a> {
         wrap(pre, format!("{}.get({i})", c[0]))
     }
 
+    /// スライス `base[lo:hi:step]`。対象、書いた端の順に左から右へ評価し、省いた端は `std::nullopt` にする。
+    /// 結果は新しい値なので、要素の参照にはならない。
+    pub(super) fn slice(&mut self, base: &Expr, index: &Expr) -> String {
+        let ExprKind::Slice { lo, hi, step } = &index.kind else {
+            panic!("スライスでない添字: {}", dump_expr(index));
+        };
+        let parts = [lo, hi, step];
+        let mut items: Vec<(&Expr, Use)> = vec![(base, Use::Once)];
+        items.extend(
+            parts
+                .iter()
+                .filter_map(|p| p.as_deref())
+                .map(|p| (p, Use::Once)),
+        );
+        let (pre, c) = self.seq(&items);
+        let mut codes = c[1..].iter();
+        let args: Vec<String> = parts
+            .iter()
+            .map(|p| match p {
+                Some(x) => as_int(codes.next().expect("端の値").clone(), self.ty(x)),
+                None => "std::nullopt".to_string(),
+            })
+            .collect();
+        let f = if *self.ty(base) == Type::Str {
+            format!("pt::str_slice({}, ", c[0])
+        } else {
+            format!("{}.slice(", c[0])
+        };
+        wrap(pre, format!("{f}{})", args.join(", ")))
+    }
+
     /// 添字の式 `e`（`base[index]`）の、評価した添字 code を、対象の `get`・`set`・`erase` に渡す形に
     /// する。リストと可変長タプルは int（bool も）、辞書はキーのまま。
     fn index_code(&self, e: &Expr, code: String, index: &Expr) -> String {

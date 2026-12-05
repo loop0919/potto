@@ -39,6 +39,7 @@ inline constexpr std::string_view zero_div = "0 で割りました";
 inline constexpr std::string_view eof = "入力が足りません";
 inline constexpr std::string_view negative_int_pow = "int の負の指数は使えません（float にしてください）";
 inline constexpr std::string_view range_step_zero = "range の step に 0 は使えません";
+inline constexpr std::string_view slice_step_zero = "スライスの step に 0 は使えません";
 inline constexpr std::string_view negative_shift = "負の数でシフトできません";
 inline constexpr std::string_view ord_not_one_char = "ord には1文字の文字列を渡してください";
 inline constexpr std::string_view assert_failed = "assert が失敗しました";
