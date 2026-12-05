@@ -1,0 +1,7 @@
+input: s: str
+input: n, m: int
+for _ in range(n):
+    input: x: int
+    print(s, x * m)
+input: t: int1
+print(t)

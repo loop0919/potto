@@ -66,6 +66,9 @@ impl Parser {
             {
                 out.push(self.parse_input_block());
             }
+            TokenKind::Name(n) if n == "input" && self.at_input_line() => {
+                out.push(self.parse_input_line());
+            }
             _ => self.parse_simple_line(out),
         }
     }
@@ -675,6 +678,38 @@ impl Parser {
         self.mk_stmt(start, StmtKind::Input(decls))
     }
 
+    /// `input:` の後が `名前, 名前:` で始まるか。`input: int = 3`（`input` という
+    /// 変数への注釈つき代入）は、名前の後が `:` ではないので当たらない。
+    fn at_input_line(&self) -> bool {
+        if self.peek_at(1) != &TokenKind::Op(Op::Colon) {
+            return false;
+        }
+        let mut i = 2;
+        loop {
+            let TokenKind::Name(_) = self.peek_at(i) else {
+                return false;
+            };
+            match self.peek_at(i + 1) {
+                TokenKind::Op(Op::Comma) => i += 2,
+                TokenKind::Op(Op::Colon) => return true,
+                _ => return false,
+            }
+        }
+    }
+
+    /// `input: s: str` のように、1つの宣言を同じ行に書いた形。
+    fn parse_input_line(&mut self) -> Stmt {
+        let start = self.span();
+        self.bump(); // input
+        self.bump(); // :
+        let decls: Vec<InputDecl> = self.parse_input_decl().into_iter().collect();
+        let stmt = self.mk_stmt(start, StmtKind::Input(decls));
+        if self.peek() == &TokenKind::Newline {
+            self.bump();
+        }
+        stmt
+    }
+
     /// `名前, 名前: 型` の1行。
     fn parse_input_decl(&mut self) -> Option<InputDecl> {
         let start = self.span();
@@ -895,6 +930,23 @@ mod tests {
         );
         assert_eq!(md("input: int = 3").0, "(annassign input int 3)");
         assert_eq!(md("input()").0, "(call input)");
+    }
+
+    #[test]
+    fn input_one_line() {
+        assert_eq!(md("input: s: str").0, "(input (s: str))");
+        assert_eq!(md("input: n, m: int\n").0, "(input (n m: int))");
+        assert_eq!(md("input: a: [int; 3]").0, "(input (a: [int; 3]))");
+        assert_eq!(
+            md("input: n: int\nprint(n)").0,
+            "(input (n: int))\n(call print n)"
+        );
+        assert_eq!(
+            md("input: x: int = 3").1,
+            vec![syntax_msg(&crate::msg::detail_trailing())]
+        );
+        // `input` という名前の変数への注釈つき代入は、今までどおり
+        assert_eq!(md("input: int = 3").0, "(annassign input int 3)");
     }
 
     #[test]
