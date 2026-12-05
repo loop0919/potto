@@ -160,6 +160,10 @@ pub fn method_unavailable(ty: &str, name: &str) -> String {
 pub fn unhashable(ty: &str) -> String {
     format!("{ty} は辞書のキーや集合の要素にできません")
 }
+/// spec は f 文字列の `:` の後に書いた書式（`.2f` など）。
+pub fn bad_format_spec(spec: &str, ty: &str) -> String {
+    format!("書式 \"{spec}\" は {ty} に使えません")
+}
 /// what は繰り返しの値を作った関数の名前（`keys` など）か `ジェネレータ式`。
 pub fn iter_value(what: &str) -> String {
     format!(

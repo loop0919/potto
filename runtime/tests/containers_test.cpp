@@ -707,6 +707,70 @@ static void str_methods() {
   CHECK(ms < 2000);
 }
 
+// f 文字列の書式（format.hpp）。期待値は python3 の format(x, spec)。
+static void format_specs() {
+  // Spec{fill, align, sign, alt, zero, width, grouping, precision, type}。ないものは 0 か -1。
+  const auto sp = [](char fill, char align, char sign, bool alt, bool zero, i64 width, char grouping, i64 precision,
+                     char type) { return pt::Spec{fill, align, sign, alt, zero, width, grouping, precision, type}; };
+  // int
+  CHECK(pt::format(i64(42), sp(' ', 0, 0, false, false, 5, 0, -1, 0)) == "   42");
+  CHECK(pt::format(i64(42), sp('*', '^', 0, false, false, 7, 0, -1, 0)) == "**42***");
+  CHECK(pt::format(i64(42), sp(' ', '=', '+', false, false, 6, 0, -1, 0)) == "+   42");
+  CHECK(pt::format(i64(-42), sp('0', 0, 0, false, true, 5, 0, -1, 0)) == "-0042");  // "05"
+  CHECK(pt::format(i64(42), sp('0', '<', 0, false, true, 5, 0, -1, 0)) == "42000");  // "<05"
+  CHECK(pt::format(i64(-1234567), sp(' ', 0, 0, false, false, -1, ',', -1, 0)) == "-1,234,567");
+  // 0 で詰めるときは、詰めた 0 にも区切りを入れる。区切りで始まらないように、幅を1つ越えることもある。
+  CHECK(pt::format(i64(-1234567), sp('0', 0, 0, false, true, 15, ',', -1, 0)) == "-00,001,234,567");
+  CHECK(pt::format(i64(1234), sp('0', 0, 0, false, true, 8, ',', -1, 0)) == "0,001,234");
+  CHECK(pt::format(i64(0xABCDEF), sp('0', 0, 0, true, true, 12, '_', -1, 'x')) == "0x0_00ab_cdef");
+  CHECK(pt::format(i64(-255), sp('0', 0, 0, true, true, 10, 0, -1, 'x')) == "-0x00000ff");
+  CHECK(pt::format(i64(42), sp(' ', 0, 0, true, false, -1, 0, -1, 'X')) == "0X2A");
+  CHECK(pt::format(std::numeric_limits<i64>::min(), sp(' ', 0, 0, true, false, -1, 0, -1, 'b')) ==
+        "-0b1000000000000000000000000000000000000000000000000000000000000000");
+  CHECK(pt::format(std::numeric_limits<i64>::min(), sp(' ', 0, 0, false, false, -1, ',', -1, 0)) ==
+        "-9,223,372,036,854,775,808");
+  // int を float にして書く。2**53 + 1 は偶数に丸める。
+  CHECK(pt::format(i64(9007199254740993), sp(' ', 0, 0, false, false, -1, 0, -1, 'f')) == "9007199254740992.000000");
+  CHECK(pt::format(i64(42), sp(' ', 0, 0, false, false, -1, 0, 1, '%')) == "4200.0%");
+  // float：正確な2進の値を偶数丸めする。
+  CHECK(pt::format(0.125, sp(' ', 0, 0, false, false, -1, 0, 2, 'f')) == "0.12");
+  CHECK(pt::format(2.675, sp(' ', 0, 0, false, false, -1, 0, 2, 'f')) == "2.67");
+  CHECK(pt::format(2.5, sp(' ', 0, 0, false, false, -1, 0, 0, 'f')) == "2");
+  CHECK(pt::format(1.5, sp(' ', 0, 0, false, false, -1, 0, 100, 'f')) == "1." + Str(100, '0').replace(0, 1, "5"));
+  CHECK(pt::format(1e300, sp(' ', 0, 0, false, false, -1, 0, 2, 'f')).size() == 304);
+  CHECK(pt::format(1e308, sp(' ', 0, 0, false, false, -1, ',', 0, 'f')).size() == 411);
+  CHECK(pt::format(5e-324, sp(' ', 0, 0, false, false, -1, 0, 1100, 'e')).size() == 1107);
+  CHECK(pt::format(0.1, sp(' ', 0, 0, false, false, -1, 0, 1000, 'g')) ==
+        "0.1000000000000000055511151231257827021181583404541015625");
+  CHECK(pt::format(1e-300, sp(' ', 0, 0, false, false, -1, 0, 2, 'E')) == "1.00E-300");
+  CHECK(pt::format(123456789.0, sp(' ', 0, 0, false, false, -1, 0, -1, 'g')) == "1.23457e+08");
+  CHECK(pt::format(1.0, sp(' ', 0, 0, true, false, -1, 0, -1, 'g')) == "1.00000");
+  CHECK(pt::format(3.14159, sp(' ', 0, 0, true, false, -1, 0, 0, 'e')) == "3.e+00");
+  CHECK(pt::format(0.5, sp(' ', 0, 0, true, false, -1, 0, 0, '%')) == "50.%");
+  CHECK(pt::format(1234.5, sp('0', 0, 0, false, true, 12, ',', 2, 'f')) == "0,001,234.50");
+  CHECK(pt::format(1234567.891, sp(' ', 0, 0, false, false, -1, '_', 3, 'f')) == "1_234_567.891");
+  CHECK(pt::format(-0.0, sp(' ', 0, 0, false, false, -1, 0, 1, 'f')) == "-0.0");
+  CHECK(pt::format(-0.0, sp(' ', 0, 0, false, false, -1, 0, -1, 'g')) == "-0");
+  // 型を書かない float は repr と同じ桁。
+  CHECK(pt::format(1e16, sp(' ', 0, 0, true, false, -1, 0, -1, 0)) == "1.e+16");
+  CHECK(pt::format(-2.5, sp(' ', '=', 0, false, false, 8, 0, -1, 0)) == "-    2.5");
+  CHECK(pt::format(12345.0, sp(' ', 0, 0, false, false, -1, ',', -1, 0)) == "12,345.0");
+  // nan と inf。nan の符号は出さない。0 で詰めると inf の前に 0 が入る（Python と同じ）。
+  const f64 nan = std::numeric_limits<f64>::quiet_NaN(), inf = std::numeric_limits<f64>::infinity();
+  CHECK(pt::format(-nan, sp(' ', 0, '+', false, false, -1, 0, -1, 0)) == "+nan");
+  CHECK(pt::format(nan, sp(' ', 0, 0, false, false, -1, 0, -1, 'F')) == "NAN");
+  CHECK(pt::format(inf, sp('0', 0, 0, false, true, 8, 0, -1, 0)) == "00000inf");
+  CHECK(pt::format(-inf, sp(' ', 0, 0, false, false, 10, 0, 2, 'f')) == "      -inf");
+  CHECK(pt::format(inf, sp(' ', 0, 0, false, false, -1, 0, -1, '%')) == "inf%");
+  // str：幅と精度はバイトで数える（判断12）。
+  CHECK(pt::format(Str("abc"), sp('*', '^', 0, false, false, 7, 0, -1, 0)) == "**abc**");
+  CHECK(pt::format(Str("abc"), sp(' ', 0, 0, false, false, 6, 0, -1, 0)) == "abc   ");
+  CHECK(pt::format(Str("abc"), sp(' ', '^', 0, false, false, 6, 0, -1, 's')) == " abc  ");
+  CHECK(pt::format(Str("abc"), sp(' ', '>', 0, false, false, 5, 0, 1, 0)) == "    a");
+  CHECK(pt::format(Str("abc"), sp(' ', '<', 0, false, false, 2, 0, -1, 0)) == "abc");
+  CHECK(pt::format(Str("\xe3\x81\x82"), sp(' ', '>', 0, false, false, 4, 0, -1, 0)) == " \xe3\x81\x82");
+}
+
 int main() {
   list_basic();
   extend_loop();
@@ -731,6 +795,7 @@ int main() {
   vtuple_keys();
   slices();
   str_methods();
+  format_specs();
   if (failures != 0) {
     std::fprintf(stderr, "%d 件の CHECK が失敗しました\n", failures);
     return 1;

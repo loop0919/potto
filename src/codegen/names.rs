@@ -103,6 +103,18 @@ pub(super) fn c_string(bytes: &[u8]) -> String {
     out
 }
 
+/// C++ の char のリテラル。印字できる ASCII 以外は3桁の8進のエスケープにする（c_string と同じ）。
+pub(super) fn char_lit(c: char) -> String {
+    assert!(c.is_ascii(), "char にできるのは ASCII だけ: {c:?}");
+    match c {
+        '\'' => "'\\''".to_string(),
+        '\\' => "'\\\\'".to_string(),
+        '?' => "'\\?'".to_string(),
+        ' '..='~' => format!("'{c}'"),
+        _ => format!("'\\{:03o}'", c as u32),
+    }
+}
+
 /// str のリテラル。長さを渡すので、途中の NUL も含められる。
 pub(super) fn str_lit(s: &str) -> String {
     format!("pt::Str({}, {})", c_string(s.as_bytes()), s.len())
@@ -150,6 +162,10 @@ mod tests {
 
     #[test]
     fn literals() {
+        assert_eq!(char_lit('*'), "'*'");
+        assert_eq!(char_lit('\''), "'\\''");
+        assert_eq!(char_lit('\\'), "'\\\\'");
+        assert_eq!(char_lit('\n'), "'\\012'");
         assert_eq!(int_lit(9223372036854775807), "INT64_C(9223372036854775807)");
         assert_eq!(float_lit(0.1), "1e-1");
         assert_eq!(float_lit(3.0), "3e0");

@@ -11,4 +11,5 @@
 #include "iter.hpp"
 #include "io.hpp"
 #include "print.hpp"
+#include "format.hpp"
 #include "main.hpp"

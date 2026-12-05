@@ -3,11 +3,12 @@
 //! `(呼び出し, pt::None{})` にする。
 
 use super::Gen;
-use super::names::{cpp_type, float_lit, func_name, int_lit, str_lit};
+use super::names::{char_lit, cpp_type, float_lit, func_name, int_lit, str_lit};
 use super::value::one_arg;
 use crate::sema::checked::{
     ArithOp, BitOp, BuiltinCall, CmpImpl, DictMethod, MethodCall, OpImpl, SetOp,
 };
+use crate::sema::format::parse_format_spec;
 use crate::sema::resolve::Ref;
 use crate::sema::types::Type;
 use crate::syntax::ast::*;
@@ -21,6 +22,26 @@ pub(super) enum Use {
     Many,
     /// 副作用のためだけに評価し、値は使わない。
     Discard,
+}
+
+/// 書式（型検査が読めて型に合うと確かめたもの）の `pt::Spec{fill, align, sign, alt, zero, width, grouping,
+/// precision, type}`。ないものは 0 か -1。
+fn spec_code(spec: &str) -> String {
+    let s = parse_format_spec(spec).expect("型検査が読めた書式");
+    let ch = |c: Option<char>| c.map_or_else(|| "0".to_string(), char_lit);
+    let num = |n: Option<u32>| n.map_or_else(|| "-1".to_string(), |n| n.to_string());
+    format!(
+        "pt::Spec{{{}, {}, {}, {}, {}, {}, {}, {}, {}}}",
+        char_lit(s.fill),
+        ch(s.align),
+        ch(s.sign),
+        s.alt,
+        s.zero,
+        num(s.width),
+        ch(s.grouping),
+        num(s.precision),
+        ch(s.kind)
+    )
 }
 
 /// int として使う値。bool は pt::i64 にする（C++ の多重定義と警告を避ける）。
@@ -138,8 +159,34 @@ impl<'a> Gen<'a> {
                 self.comprehension(e)
             }
             ExprKind::GenExp { elt, gens } => self.genexp(e, elt, gens),
+            ExprKind::FString(parts) => self.fstring(parts),
             _ => panic!("型検査を通らない式: {}", dump_expr(e)),
         }
+    }
+
+    /// f 文字列。部品を左から順に、評価してすぐ文字列にしてつなぐ（Python と同じ順。後の部品の呼び出しが
+    /// 前の部品のリストを変えても、前の部品は変える前の値で書く）。書式のある部品は
+    /// `pt::format(x, pt::Spec{...})`、書式のない部品と空の書式は `pt::to_str(x)`。
+    fn fstring(&mut self, parts: &[FStringPart]) -> String {
+        let mut pieces = Vec::new();
+        for p in parts {
+            pieces.push(match p {
+                FStringPart::Lit(s) => str_lit(s),
+                FStringPart::Expr { expr, spec } => {
+                    let x = self.expr(expr);
+                    match spec.as_deref().filter(|s| !s.is_empty()) {
+                        None => format!("pt::to_str({x})"),
+                        Some(spec) => format!("pt::format({x}, {})", spec_code(spec)),
+                    }
+                }
+            });
+        }
+        if pieces.len() <= 1 {
+            return pieces.pop().unwrap_or_else(|| str_lit(""));
+        }
+        let t = self.temp();
+        let adds: String = pieces.iter().map(|p| format!("{t} += {p}; ")).collect();
+        format!("({{ pt::Str {t}; {adds}std::move({t}); }})")
     }
 
     /// 条件として使う値（bool 以外は truthy）。

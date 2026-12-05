@@ -35,6 +35,7 @@ pub const RUNTIME_FILES: &[(&str, &str)] = &[
     ("iter.hpp", include_str!("../runtime/iter.hpp")),
     ("io.hpp", include_str!("../runtime/io.hpp")),
     ("print.hpp", include_str!("../runtime/print.hpp")),
+    ("format.hpp", include_str!("../runtime/format.hpp")),
     ("main.hpp", include_str!("../runtime/main.hpp")),
 ];
 

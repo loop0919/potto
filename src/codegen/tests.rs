@@ -222,3 +222,28 @@ fn comprehension_loops() {
     assert!(body.contains(".repeat("), "{cpp}");
     assert_eq!(cpp.matches(".repeat(").count(), 1, "{cpp}");
 }
+
+#[test]
+fn fstring_parts_in_order() {
+    // 書式は pt::Spec の値に読み直す。ないものは 0 か -1。
+    let cpp = build("x = 1.5\nprint(f\"{x:*^+#010,.3f}|{x:'<5}|{x}\")\n");
+    assert!(
+        cpp.contains("pt::format(g_x, pt::Spec{'*', '^', '+', true, true, 10, ',', 3, 'f'})"),
+        "{cpp}"
+    );
+    assert!(
+        cpp.contains("pt::Spec{'\\'', '<', 0, false, false, 5, 0, -1, 0}"),
+        "{cpp}"
+    );
+    // 部品は1つずつ文にして、左から順に文字列にする。
+    let body = cpp
+        .split("({ pt::Str t_")
+        .nth(1)
+        .expect("f 文字列の文の式がない");
+    assert!(body.contains("+= pt::Str(\"|\", 1); "), "{cpp}");
+    assert!(body.contains("+= pt::to_str(g_x); std::move(t_"), "{cpp}");
+    // 部品が1つなら、文の式にしない。
+    let cpp = build("x = 1\ns = f\"{x:>3}\"\nt = f\"{x}\"\nu = f\"a\"\nprint(s, t, u)\n");
+    assert!(!cpp.contains("({ pt::Str t_"), "{cpp}");
+    assert!(cpp.contains("pt::to_str(g_x)"), "{cpp}");
+}

@@ -746,7 +746,6 @@ fn unsupported_constructs() {
     one("a = [1]\na[0:1] = [2]\n", "スライスへの代入");
     one("a = [1]\ndel a[0:1]\n", "この del");
     one("t = (1, 2)\nu = t[:1]\n", "この添字");
-    one("x = 1\nprint(f\"{x}\")\n", "f 文字列");
     one("a = [1]\nb = [*a]\n", "* による展開");
     one("t = (1, 2)\nprint(max(*t))\n", "* による展開");
     one("t = (1, 2)\nu = (*t, 3)\n", "* による展開");
@@ -2890,4 +2889,67 @@ fn comprehension_target_before_binding() {
     ] {
         assert!(errs(ok).is_empty(), "{ok}: {:?}", errs(ok));
     }
+}
+
+#[test]
+fn format_specs() {
+    assert_eq!(
+        errs("x = 1.5\nprint(f\"{x:d}\")\n"),
+        vec!["書式 \"d\" は float に使えません"]
+    );
+    // 書式のない部分と空の書式は str(x) と同じで、どの型でもよい。
+    for ok in [
+        "a = [1]\nd = {\"k\": (1, 2.5)}\nprint(f\"{a} {d} {True} {None} {a:} {True:}\")\n",
+        "x = 1\ns = f\"{x:>3}{x:,}{x:#x}{x:.2f}{x:%}\" \"y\"\nt = f\"{1.5:+010.3e}{'a':^5}\"\n",
+        // 使わない関数の本体では、引数の型が決まらなくても診断を出さない。
+        "def f(x):\n    return f\"{x:.2f}\"\n",
+    ] {
+        assert!(errs(ok).is_empty(), "{ok}: {:?}", errs(ok));
+    }
+    has_types("x = 1\ns = f\"{x:>3}{x}\"\n", &["s: str"]);
+    let bad = |src: &str, spec: &str, ty: &str| {
+        assert_eq!(errs(src), vec![msg::bad_format_spec(spec, ty)], "{src}");
+    };
+    bad("print(f\"{1:abc}\")\n", "abc", "int");
+    bad("print(f\"{1:.2}\")\n", ".2", "int");
+    bad("print(f\"{1:,x}\")\n", ",x", "int");
+    bad("print(f\"{1.5:.3}\")\n", ".3", "float");
+    bad("print(f\"{'a':=5}\")\n", "=5", "str");
+    bad("print(f\"{'a':05}\")\n", "05", "str");
+    bad("print(f\"{True:>5}\")\n", ">5", "bool");
+    bad("print(f\"{None:>5}\")\n", ">5", "None");
+    bad("print(f\"{(1, 'a'):>5}\")\n", ">5", "tuple[int, str]");
+    bad("print(f\"{1:★>5}\")\n", "★>5", "int");
+    // 型がすべて決まってから確かめる（`list[?]` と出さない）。
+    bad(
+        "a = []\nprint(f\"{a:>3}\")\na.append(\"s\")\n",
+        ">3",
+        "list[str]",
+    );
+    // 最後まで決まらない空のリストの要素は int（判断4）。
+    bad("a = []\nprint(f\"{a:>3}\")\n", ">3", "list[int]");
+    bad(
+        "def f(x):\n    return f\"{x:x}\"\n\n\nprint(f(2.5))\n",
+        "x",
+        "float",
+    );
+    // 関数の値と繰り返しの値にも、診断は1つ。
+    bad(
+        "def g():\n    return 1\n\n\nprint(f\"{g:>3}\")\n",
+        ">3",
+        "() => int",
+    );
+    bad(
+        "a = [1]\nprint(f\"{map(str, a):>3}\")\n",
+        ">3",
+        "Iterator[str]",
+    );
+    assert_eq!(
+        errs("a = [1]\nprint(f\"{map(str, a)}\")\n"),
+        vec![msg::iter_value("map")]
+    );
+    // 名前の誤りには、書式の診断を重ねない。
+    assert_eq!(errs("print(f\"{zz:>3}\")\n"), vec![msg::undefined("zz")]);
+    // 式の型が決まらないときは「型が決まりません」の1つだけ。
+    assert_eq!(errs("g = x => f\"{x:>3}\"\n"), vec![msg::unresolved()]);
 }

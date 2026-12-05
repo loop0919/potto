@@ -1,11 +1,12 @@
 //! 式の型。演算子と組み込み関数の規則もここに置く。
 
 use super::iter::unpacked_elems;
-use super::{Access, Impl, IndexLit, Infer, Outcome, Rule};
+use super::{Access, Impl, IndexLit, Infer, Outcome, Rule, has_var};
 use crate::diag::Diagnostic;
 use crate::msg;
 use crate::sema::builtins::{Builtin, LibModule};
 use crate::sema::checked::{ArithOp, BitOp, BuiltinCall, CmpImpl, OpImpl};
+use crate::sema::format::{parse_format_spec, spec_fits};
 use crate::sema::resolve::Ref;
 use crate::sema::types::Type;
 use crate::source::Span;
@@ -80,7 +81,7 @@ impl Infer<'_> {
                     self.unsupported("メソッドを値として使うこと", e.span)
                 }
             }
-            ExprKind::FString(_) => self.unsupported("f 文字列", e.span),
+            ExprKind::FString(parts) => self.fstring(parts),
             ExprKind::Lambda { params, body } => self.lambda(e, params, body),
             ExprKind::Slice { .. } => self.unsupported("スライス", e.span),
             ExprKind::List(xs) => self.list_literal(xs, e.span),
@@ -576,6 +577,21 @@ impl Infer<'_> {
         first.0
     }
 
+    /// f 文字列。書式のない部分（と空の書式）は `str(x)` と同じで、どの型でもよい。書式のある部分は
+    /// `Rule::Format` で、式の型に使えるかを確かめる。関数の値と繰り返しの値は、置き場所の検査が拒む。
+    fn fstring(&mut self, parts: &[FStringPart]) -> Type {
+        for p in parts {
+            if let FStringPart::Expr { expr, spec } = p {
+                let t = self.expr(expr);
+                if let Some(spec) = spec.as_deref().filter(|s| !s.is_empty()) {
+                    let rule = Rule::Format(spec.to_string());
+                    self.rule_at(None, expr.span, rule, vec![(t, expr.span)]);
+                }
+            }
+        }
+        Type::Str
+    }
+
     // ---- 規則 ----
 
     /// 規則を当てはめる。引数の型の先頭がまだ変数なら Wait（`ready` の例外と、メソッドの呼び出しは、
@@ -612,6 +628,7 @@ impl Infer<'_> {
             Rule::BuiltinRef(b) => self.builtin_ref_rule(*b, &heads[0], span),
             Rule::Orderable(b) => self.orderable_rule(*b, args, &heads[0], span),
             Rule::Hashable => self.hashable_rule(&args[0].0, span),
+            Rule::Format(spec) => self.format_rule(spec, &args[0].0, span),
             // 合わない型（要素数の違うタプルも）はそのまま返し、結果のタプルとの単一化で診断を出す。
             Rule::Unpack(n) => {
                 let t = unpacked_elems(&heads[0], *n).map_or_else(|| heads[0].clone(), Type::Tuple);
@@ -619,6 +636,19 @@ impl Infer<'_> {
             }
             Rule::Method { .. } => unreachable!("上で当てはめた"),
         }
+    }
+
+    /// `Rule::Format`。t の型がすべて決まってから、書式を読んで型に使えるかを確かめる。
+    fn format_rule(&self, spec: &str, t: &Type, span: Span) -> Outcome {
+        let z = self.store.zonk(t);
+        if has_var(&z) {
+            return Outcome::Wait;
+        }
+        if parse_format_spec(spec).is_some_and(|s| spec_fits(&s, &z)) {
+            return Outcome::Done(Type::Str, Impl::None);
+        }
+        let message = msg::bad_format_spec(spec, &self.display(&z));
+        Outcome::Fail(Diagnostic::error(message, span))
     }
 
     /// 二項演算子（`Rule::Binary`）。l と r は先頭が決まった型。

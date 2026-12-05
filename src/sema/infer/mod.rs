@@ -148,6 +148,9 @@ pub(super) enum Rule {
     /// 決まっていない部分があれば、決まるまで待つ（決まっている部分がもう使えなければ、すぐに
     /// unhashable）。ops には書かない。
     Hashable,
+    /// f 文字列の書式（`:` の後の文字列）が、式の型（引数1つ）に使えるか（format.rs の `spec_fits`）。型が
+    /// すべて決まるまで待つ（診断に `?` を出さない。決まらなければ unresolved が出る）。ops には書かない。
+    Format(String),
 }
 
 /// 添字をどう使うか。
@@ -808,6 +811,7 @@ fn default_arg(rule: &Rule, k: usize, known: Option<&Type>) -> Option<Type> {
         | Rule::BuiltinRef(_)
         | Rule::Unpack(_)
         | Rule::Hashable
+        | Rule::Format(_)
         | Rule::Call(Builtin::Sum | Builtin::Reversed | Builtin::Dict) => {
             return None;
         }
