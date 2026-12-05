@@ -1,0 +1,97 @@
+# expect: python
+# リストのメソッド
+a = [3, 1, 4, 1, 5]
+a.append(9)
+print(a, a.pop(), a.pop(0), a.pop(-2), a)
+a.insert(0, 7)
+a.insert(-1, 8)
+a.insert(100, 6)
+a.insert(-100, 2)
+print(a)
+a.extend([1, 1])
+a.extend((0,))
+print(a, a.index(1), a.count(1), a.count(42))
+a.remove(1)
+print(a)
+a.sort()
+print(a)
+a.sort(reverse=True)
+print(a)
+a.reverse()
+print(a)
+b = a.copy()
+a.append(100)
+b[0] = -1
+print(a, b)
+a.clear()
+print(a, len(a), b)
+s = ["b", "a", "c"]
+s.sort()
+s.extend("xy")
+print(s, s.index("x"))
+f = [2.5, -0.0, 0.0, -1.5]
+f.sort()
+print(f)
+f.sort(reverse=True)
+print(f)
+t = [(2, "b"), (1, "z"), (2, "a")]
+t.sort()
+print(t)
+n = [[3], [1, 2], [], [1]]
+n.sort(reverse=True)
+print(n)
+p = [True, False, True]
+p.sort()
+print(p, p.count(True))
+k = [5, 6, 7]
+k.sort(reverse=1)
+print(k, k.pop(True), k)
+k.insert(False, 4)
+k.sort(reverse=0)
+print(k)
+
+# 共有
+a = [1]
+b = a
+b.append(2)
+print(a)
+
+
+def add(x, v):
+    x.append(v)
+
+
+c = []
+add(c, 5)
+add(c, 6)
+print(c)
+g = [[], [], []]
+g[1].append(2)
+g[1].append(3)
+g[0].extend(g[1])
+print(g)
+u = 2
+g[u].append(len(g[u - 1]))
+print(g)
+
+# 取り出した値をそのまま入れる
+a = [1, 2, 3]
+a.append(a.pop())
+print(a)
+a.append(a.pop(0))
+print(a)
+a.insert(0, a.pop())
+print(a)
+a.extend(a)
+print(a)
+a.remove(a[1])
+print(a)
+
+# 値を返さないメソッドの値は None
+print(a.append(1))
+x = a.sort()
+print(x, a)
+print(*[])
+print(*[], sep=",")
+e = []
+print(e, len(e))

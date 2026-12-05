@@ -384,16 +384,21 @@ impl<'a> Gen<'a> {
         match self.op(e.id) {
             OpImpl::Builtin(b) => self.builtin(*b, args),
             OpImpl::Call { instance } => self.user_call(*instance, args),
+            OpImpl::Method(m) => self.method_call(*m, method_receiver(e), args),
             op => panic!("呼び出しの解決が合わない: {op:?}"),
         }
     }
 
-    /// 値を返さない呼び出し（print・exit・sys.exit・sys.setrecursionlimit）なら、void の C++ の式。
+    /// 値を返さない呼び出し（print・exit・sys.exit・sys.setrecursionlimit と、`a.append(x)` など
+    /// None を返すメソッド）なら、void の C++ の式。
     pub(super) fn void_call(&mut self, e: &Expr) -> Option<String> {
         let ExprKind::Call { args, .. } = &e.kind else {
             return None;
         };
         Some(match self.body.ops.get(&e.id)? {
+            OpImpl::Method(m) if super::container::returns_none(*m) => {
+                self.method_call(*m, method_receiver(e), args)
+            }
             OpImpl::Builtin(BuiltinCall::Print) => self.print(args),
             OpImpl::Builtin(BuiltinCall::Exit) | OpImpl::SysExit => match args.first() {
                 Some(a) => {
@@ -676,6 +681,17 @@ fn const_value(e: &Expr, t: &Type) -> String {
             format!("{}{{{}}}", cpp_type(t), items.join(", "))
         }
         _ => panic!("既定値が定数でない: {}", dump_expr(e)),
+    }
+}
+
+/// メソッドの呼び出し `a.m(...)` の受け手 a。
+fn method_receiver(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Call { func, .. } => match &func.kind {
+            ExprKind::Attribute(base, _) => base,
+            _ => panic!("メソッドの呼び出しの形でない: {}", dump_expr(e)),
+        },
+        _ => panic!("呼び出しでない: {}", dump_expr(e)),
     }
 }
 

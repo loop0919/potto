@@ -9,7 +9,11 @@
 //!   その def の Param と Local の型は `Instance::body.var_types` に入る。モジュールの変数
 //!   （`global x` と書いたものを含む）は、どのインスタンスからも `Checked::globals` の型。
 //!   呼ばれない関数（インスタンスのない def）は生成しなくてよい。
-//! - `Body::ops` の鍵は、単項・二項演算子、`and`・`or`、比較、呼び出し、添字の式の id。
+//! - メソッドの呼び出し `a.append(x)` は、受け手 `a` と引数の式に型が入る（関数の位置の
+//!   `a.append` には入らない）。`OpImpl::Method` は呼び出しの式の id に入る。引数は位置引数と、
+//!   `sort` の `reverse=` だけ。値を返さないメソッドの呼び出しの型は None。
+//! - `Body::ops` の鍵は、単項・二項演算子、`and`・`or`、比較、呼び出し（メソッドの呼び出しを含む）、
+//!   添字の式の id。
 //!   代入の左辺と `del` の添字（`a[i] = v`、`a[i] += v`、`del a[i]`）も、その添字の式の id に
 //!   読み出しと同じ OpImpl を入れる。`x += v` は文の id（`Stmt::id`）を鍵にする。
 //! - 代入の左辺の添字の式の型は、要素の型。分解の左辺（タプルの式）の型は、右辺の型（タプル・
@@ -128,7 +132,46 @@ pub enum OpImpl {
     },
     SysSetRecursionLimit,
     SysExit,
+    /// メソッドの呼び出し。呼び出しの式の id に入れる。
+    Method(MethodCall),
 }
+
+/// 受け手の型ごとのメソッド。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodCall {
+    List(ListMethod),
+    Dict(DictMethod),
+    Set(SetMethod),
+    Str(StrMethod),
+}
+
+/// リストのメソッド。`pop()` と `pop(i)` は、引数の数で見分ける。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListMethod {
+    Append,
+    Pop,
+    Extend,
+    Insert,
+    Remove,
+    Index,
+    Count,
+    Sort,
+    Reverse,
+    Copy,
+    Clear,
+}
+
+/// 辞書のメソッド（Task 7 で入れる）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DictMethod {}
+
+/// 集合のメソッド（Task 7 で入れる）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetMethod {}
+
+/// 文字列のメソッド（Task 10 で入れる）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrMethod {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CmpImpl {

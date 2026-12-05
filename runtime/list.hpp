@@ -111,6 +111,13 @@ class List {
     return c;
   }
   void reverse() const { std::reverse(v().begin(), v().end()); }
+  // 安定な並べ替え。reverse は比較を逆にする（Python と同じく、等しい要素は元の順のまま）。
+  void sort(bool reverse) const {
+    if (reverse)
+      std::stable_sort(v().begin(), v().end(), [](const detail::Slot<T>& a, const detail::Slot<T>& b) { return b.v < a.v; });
+    else
+      std::stable_sort(v().begin(), v().end(), [](const detail::Slot<T>& a, const detail::Slot<T>& b) { return a.v < b.v; });
+  }
   void clear() const { v().clear(); }
   List copy() const {
     List r;

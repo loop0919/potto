@@ -150,6 +150,9 @@ pub fn not_iterable(ty: &str) -> String {
 pub fn immutable_item(ty: &str) -> String {
     format!("{ty} の要素には代入できません")
 }
+pub fn method_unavailable(ty: &str, name: &str) -> String {
+    format!("{ty} の {name} は使えません")
+}
 pub fn tuple_index(i: i64, n: usize) -> String {
     format!("添字 {i} は長さ {n} のタプルの範囲外です")
 }

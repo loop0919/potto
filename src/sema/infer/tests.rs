@@ -313,6 +313,28 @@ fn lists() {
     assert!(op_of("a = [1]\nb = a < a\n", "a < a").contains("Seq"));
 }
 
+#[test]
+fn list_methods() {
+    assert_eq!(types("a = []\na.append(3)\n"), "a: list[int]"); // 設計書の例
+    assert_eq!(
+        types("def add(a):\n    a.append(1)\nx = []\nadd(x)\n"),
+        "x: list[int]"
+    ); // 持ち越し
+    assert_eq!(types("x = []\nprint(len(x))\n"), "x: list[int]");
+    let src =
+        "d = []\ndef f(a, i):\n    if i < 3:\n        a.append(i)\n        f(a, i + 1)\nf(d, 0)\n";
+    assert_eq!(types(src), "d: list[int]");
+    assert_eq!(run(src).2.unwrap().instances.len(), 1); // 再帰は同じインスタンス
+    assert_eq!(
+        errs("a = [1]\na.add(2)\n"),
+        vec!["list[int] の add は使えません"]
+    );
+    assert_eq!(
+        errs("a = [1]\na.append(\"x\")\n"),
+        vec!["型が合いません：int と str"]
+    );
+}
+
 // ---- リスト（計画の外のテスト） ----
 
 #[test]
@@ -1183,4 +1205,193 @@ fn empty_elems_recorded() {
     assert_eq!(count("a = []\n"), 1);
     assert_eq!(count("for x in ():\n    pass\n"), 1);
     assert_eq!(count("a = [1]\nfor x in (1, 2):\n    pass\n"), 0);
+}
+
+// ---- リストのメソッド（計画の外のテスト） ----
+
+#[test]
+fn list_method_ops_and_types() {
+    let src = "a = [3, 1]\na.append(2)\nb = a.pop()\nc = a.pop(0)\na.extend([4])\na.insert(0, 5)\na.remove(5)\nd = a.index(4)\ne = a.count(4)\na.sort()\na.sort(reverse=True)\na.reverse()\nf = a.copy()\na.clear()\n";
+    let ops = [
+        ("a.append(2)", "Append"),
+        ("a.pop()", "Pop"),
+        ("a.pop(0)", "Pop"),
+        ("a.extend([4])", "Extend"),
+        ("a.insert(0, 5)", "Insert"),
+        ("a.remove(5)", "Remove"),
+        ("a.index(4)", "Index"),
+        ("a.count(4)", "Count"),
+        ("a.sort()", "Sort"),
+        ("a.sort(reverse=True)", "Sort"),
+        ("a.reverse()", "Reverse"),
+        ("a.copy()", "Copy"),
+        ("a.clear()", "Clear"),
+    ];
+    for (text, m) in ops {
+        assert_eq!(op_of(src, text), format!("Method(List({m}))"), "{text}");
+    }
+    assert_eq!(
+        types(src),
+        "a: list[int]\nb: int\nc: int\nd: int\ne: int\nf: list[int]"
+    );
+    assert_eq!(type_of(src, "a.append(2)"), "None");
+    // extend は、要素の型が合う繰り返しなら何でもよい（a += x と同じ）。
+    assert_eq!(
+        types("s = []\ns.extend(\"ab\")\nt = [1]\nt.extend((2, 3))\nu = []\nu.extend(t)\n"),
+        "s: list[str]\nt: list[int]\nu: list[int]"
+    );
+    // 引数の型は受け手の要素の型に合わせる。int の引数と reverse= は、決まっていなければ決める。
+    assert_eq!(
+        types("a = [[1]]\nb = []\na.append(b)\ni = a.index(b)\n"),
+        "a: list[list[int]]\nb: list[int]\ni: int"
+    );
+    assert_eq!(
+        types("a = [1.5]\nb = a.pop(True)\na.sort(reverse=1)\n"),
+        "a: list[float]\nb: float"
+    );
+    assert_eq!(types("a = []\na.sort()\n"), "a: list[int]");
+    // 受け手の型が後で決まる。
+    assert_eq!(
+        types("def f(a):\n    return a.pop()\nx = []\ny = f(x)\nx.append(\"s\")\n"),
+        "x: list[str]\ny: str"
+    );
+}
+
+#[test]
+fn list_method_errors() {
+    let one = |src: &str, want: &str| assert_eq!(errs(src), vec![want.to_string()], "{src}");
+    one(
+        "a = [1]\na.append(1, 2)\n",
+        "append の引数の数が合いません（1 個のところに 2 個）",
+    );
+    one(
+        "a = [1]\na.pop(1, 2)\n",
+        "pop の引数の数が合いません（1 個のところに 2 個）",
+    );
+    one(
+        "a = [1]\na.insert(0)\n",
+        "insert の引数の数が合いません（2 個のところに 1 個）",
+    );
+    one(
+        "a = [1]\na.sort(1)\n",
+        "sort の引数の数が合いません（0 個のところに 1 個）",
+    );
+    one("a = [1]\na.pop(\"x\")\n", "pop は str に使えません");
+    one(
+        "a = [1]\na.insert(0.5, 1)\n",
+        "insert は float に使えません",
+    );
+    one(
+        "a = [1]\na.append(x=1)\n",
+        "append に x という引数はありません",
+    );
+    one(
+        "a = [1]\na.sort(key=1)\n",
+        "sort に key という引数はありません",
+    );
+    one(
+        "a = [1]\na.sort(reverse=\"x\")\n",
+        "型が合いません：bool と str",
+    );
+    one("a = [None]\na.sort()\n", "sort は list[None] に使えません");
+    // 要素の型が後で決まっても、並べられるかを確かめる（決まるまで待つ）。
+    one(
+        "a = []\na.sort()\na.append(None)\n",
+        "sort は list[None] に使えません",
+    );
+    one("a = [1]\na.extend(5)\n", "int は繰り返しに使えません");
+    one("a = [1]\na.extend([\"x\"])\n", "型が合いません：int と str");
+    one("a = [1]\na.remove(\"x\")\n", "型が合いません：int と str");
+    one("n = 1\nn.append(2)\n", "int の append は使えません");
+    one(
+        "t = (1, 2)\nprint(t.count(1))\n",
+        "tuple[int, int] の count は使えません",
+    );
+    one(
+        "a = [1]\na.sort(reverse=True, reverse=False)\n",
+        "書き方が正しくありません：`reverse=` を2回以上書いています",
+    );
+    one(
+        "a = [1]\nb = [2]\na.extend(*b)\n",
+        &msg::unsupported("* による展開"),
+    );
+    // 文字列・辞書・集合のメソッドは、後の Task で入れる。
+    one(
+        "s = \"a\"\nprint(s.upper())\n",
+        &msg::unsupported("このメソッド"),
+    );
+    // 引数と受け手の誤りには、診断を重ねない。
+    one(
+        "a = [1]\na.append(1 + \"x\")\n",
+        "+ は int と str の組み合わせに使えません",
+    );
+    one(
+        "a = 1 + \"x\"\na.append(1)\nprint(a.pop())\n",
+        "+ は int と str の組み合わせに使えません",
+    );
+    one(
+        "a = [1]\na.add(1 + \"x\")\n",
+        "+ は int と str の組み合わせに使えません",
+    );
+}
+
+#[test]
+fn calls_with_undecided_arguments() {
+    let instances = |src: &str| run(src).2.expect("Checked がない").instances.len();
+    // 再帰の呼び出しが、要素の型を決める append より前にあっても、検査中のインスタンスを使う。
+    let src =
+        "d = []\ndef f(a, i):\n    if i < 3:\n        f(a, i + 1)\n        a.append(i)\nf(d, 0)\n";
+    assert_eq!(types(src), "d: list[int]");
+    assert_eq!(instances(src), 1);
+    // 型が決まった後で、同じ引数の型になったインスタンスは1つにまとめる。
+    let src = "def add(a):\n    a.append(1)\nx = []\nadd(x)\nadd([2])\n";
+    assert_eq!(types(src), "x: list[int]");
+    assert_eq!(instances(src), 1);
+    assert_eq!(op_of(src, "add(x)"), "Call { instance: 0 }");
+    assert_eq!(op_of(src, "add([2])"), "Call { instance: 0 }");
+    let src = "def add(a):\n    a.append(1)\nx = []\ny = []\nadd(x)\nadd(y)\n";
+    assert_eq!(types(src), "x: list[int]\ny: list[int]");
+    assert_eq!(instances(src), 1);
+    assert_eq!(op_of(src, "add(y)"), "Call { instance: 0 }");
+    // 引数の型が違えば、別のインスタンスのまま。
+    let src = "def add(a, v):\n    a.append(v)\nx = []\ny = []\nadd(x, 1)\nadd(y, \"s\")\n";
+    assert_eq!(types(src), "x: list[int]\ny: list[str]");
+    assert_eq!(instances(src), 2);
+    assert_eq!(op_of(src, "add(y, \"s\")"), "Call { instance: 1 }");
+    // 要素の型を int にするより先に、関数の中の使い方で決める。
+    assert_eq!(
+        types("def add(a):\n    a.append(\"s\")\nx = []\nadd(x)\nprint(len(x))\n"),
+        "x: list[str]"
+    );
+    // ソースで前の呼び出しから検査する（後の呼び出しは、決まった型のインスタンスを使う）。
+    let src = "def g(a):\n    a.append(2.5)\ndef h(a):\n    a.append(1)\nx = []\ng(x)\nh(x)\n";
+    assert_eq!(errs(src), vec!["型が合いません：float と int"]);
+    // 呼ぶたびに引数の型が大きくなる再帰も、インスタンスの数の上限で止まる。
+    let ds = errs("def f(a):\n    f([a])\nx = []\nf(x)\n");
+    assert!(
+        !ds.is_empty() && ds.iter().all(|d| d == "型が決まりません"),
+        "{ds:?}"
+    );
+    // インスタンスの中の空のリストも int になる。
+    assert_eq!(types("def f():\n    return []\nx = f()\n"), "x: list[int]");
+}
+
+#[test]
+fn empty_elements_default_to_int() {
+    assert_eq!(errs("print(*[])\n"), Vec::<String>::new());
+    assert_eq!(
+        types("a = []\nb = [a, []]\n"),
+        "a: list[int]\nb: list[list[int]]"
+    );
+    assert_eq!(types("for x in ():\n    print(x)\n"), "x: int");
+    // 演算の既定の型（片方が決まっていれば同じ型）が先に決める。
+    assert_eq!(
+        types("a = []\nb = a[0] + 1.5\n"),
+        "a: list[float]\nb: float"
+    );
+    // 毒の型には入れない（診断を重ねない）。
+    assert_eq!(
+        errs("a = [1 + \"x\"]\nb = []\nb.append(a[0])\n"),
+        vec!["+ は int と str の組み合わせに使えません"]
+    );
 }

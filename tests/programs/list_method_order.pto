@@ -1,0 +1,55 @@
+# expect: python
+# メソッドの呼び出しの評価の順番。受け手、引数の順に、左から右に評価する。
+# 前に読んだ要素は、後のメソッドがリストを変えても、読んだ時点の値を使う。
+w = ["x"]
+print(w[0] + w.pop(), w)
+a = [1, 2]
+print(a[-1] + a.pop() * 10, a)
+s = ["ab", "cd"]
+i = 1
+print(s[i][0] + s.pop()[1], s)
+print(len(s), s.pop(), len(s))
+
+# 受け手の要素を読んでから、引数のメソッドがリストを変える
+g = [[0], [1]]
+g[1].append(g.pop()[0])
+print(g)
+g = [[1], [2], [3]]
+g[1].append(g.pop()[0])
+print(g)
+g = [[1], [2], [3]]
+g[-1].append(g.pop()[0])
+print(g)
+g = [[1], [2], [3]]
+u = 2
+g[u].append(len(g.pop()))
+print(g)
+
+# 受け手を読んでから、引数の関数が変数に別のリストを入れる
+a = [1]
+b = a
+
+
+def swap():
+    global a
+    a = [9]
+    return 2
+
+
+a.append(swap())
+print(a, b)
+
+# 引数は左から右に評価する
+log = []
+
+
+def k(v):
+    log.append(v)
+    return v
+
+
+a = [0]
+a.insert(k(0), k(5))
+print(a, log)
+a = [5, 0, 1]
+print(a.pop(a.pop()), a)

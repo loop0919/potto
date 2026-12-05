@@ -1,6 +1,6 @@
 //! C++ の生成。構文木と型検査の結果（`Checked`）から、1つの C++ のプログラムを作る。
 //! 名前・型・リテラルは names.rs、式は expr.rs、文は stmt.rs、コンテナのリテラル・添字・
-//! 演算は container.rs、繰り返し（`each`）と `print(*x)` は iter.rs。
+//! 演算・メソッドは container.rs、繰り返し（`each`）と `print(*x)` は iter.rs。
 //!
 //! 生成する C++ の並び：`#include "potto.hpp"`（Run のときだけ）、モジュールの変数
 //! （`static 型 g_x{};`）、全インスタンスの宣言、全インスタンスの定義、`static int potto_main()`
@@ -28,6 +28,7 @@ mod tests;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use crate::sema::checked::OpImpl;
 use crate::sema::resolve::{Ref, VarId, VarKind};
 use crate::sema::types::Type;
 use crate::sema::{Body, Checked, Instance};
@@ -62,7 +63,8 @@ pub(super) struct Gen<'a> {
     depth: usize,
     /// 今の関数で作った一時変数の数。
     temps: usize,
-    /// 式の id → その式の中に def した関数の呼び出しがあるか（`calls_user` が覚える）。
+    /// 式の id → その式の中に、def した関数の呼び出しか、コンテナを変えるメソッドの呼び出しが
+    /// あるか（`calls_user` が覚える）。メソッドの解決はインスタンスごとなので、`begin` で消す。
     user_calls: RefCell<HashMap<NodeId, bool>>,
     /// 最後に `POTTO_LINE` で記録した行（Run のときだけ使う）。`each` が要素を取り出す前に戻す。
     cur_line: usize,
@@ -168,6 +170,7 @@ impl<'a> Gen<'a> {
         self.depth = 1;
         self.temps = 0;
         self.cur_line = 0;
+        self.user_calls.borrow_mut().clear();
     }
 
     // ---- 書き出し ----
@@ -238,22 +241,34 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// e の中に、def した関数の呼び出しがあるか（モジュールの変数を書き換えうる）。
+    /// e の中に、def した関数の呼び出し（モジュールの変数とリストを書き換えうる）か、コンテナを
+    /// 変えるメソッドの呼び出し（`a.pop()` など。container.rs の `changes_container`）があるか。
+    /// 中身を変えないメソッド（`a.count(x)`）は数えないが、その受け手と引数の中は見る。
     /// 式ごとに結果を覚える。seq は入れ子の式の段ごとに呼ぶので、覚えないと、長い式
     /// （`1+1+…+1`）で式の大きさの2乗の時間がかかる。
     pub(super) fn calls_user(&self, e: &Expr) -> bool {
         if let Some(&found) = self.user_calls.borrow().get(&e.id) {
             return found;
         }
-        let mut found = matches!(&e.kind, ExprKind::Call { func, .. }
-            if matches!(self.checked.res.refs.get(&func.id), Some(Ref::Func(_))));
+        let mut found = match &e.kind {
+            ExprKind::Call { func, .. } => {
+                let user = matches!(self.checked.res.refs.get(&func.id), Some(Ref::Func(_)));
+                let changes = match self.body.ops.get(&e.id) {
+                    Some(OpImpl::Method(m)) => container::changes_container(*m),
+                    _ => false,
+                };
+                user || changes
+            }
+            _ => false,
+        };
         children(e, &mut |x| found |= self.calls_user(x));
         self.user_calls.borrow_mut().insert(e.id, found);
         found
     }
 }
 
-/// e の直下の式を訪れる。
+/// e の直下の式を訪れる。メソッドの呼び出しは、関数の位置の `a.append`（`Attribute`）から受け手を、
+/// 続けて引数を訪れる。
 fn children(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     match &e.kind {
         ExprKind::Unary(_, x) | ExprKind::Starred(x) | ExprKind::Attribute(x, _) => f(x),

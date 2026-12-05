@@ -82,3 +82,23 @@ fn element_ref_only_to_plain_chain() {
     let cpp = build(src);
     assert!(!cpp.contains("const pt::i64& t_"), "{cpp}");
 }
+
+#[test]
+fn element_read_is_copied_before_list_change() {
+    // 後の値がリストを変えるメソッドを呼ぶなら、前に読んだ要素はコピーして持つ。参照で持つと、
+    // pop が要素を消した後に読む（Python は a[0] を先に読む）。
+    let cpp = build("a = [\"x\"]\nprint(a[0] + a.pop())\n");
+    assert_eq!(element_copies(&cpp, "pt::Str"), 1, "{cpp}");
+    assert!(!cpp.contains("const pt::Str& t_"), "{cpp}");
+    // 受け手の要素も同じ。g[1] を参照で持つと、g.pop() が消した要素に append する。
+    let cpp = build("g = [[0], [1]]\ng[1].append(g.pop()[0])\nprint(g)\n");
+    assert_eq!(element_copies(&cpp, "pt::List<pt::i64>"), 1, "{cpp}");
+    assert!(!cpp.contains("const pt::List<pt::i64>& t_"), "{cpp}");
+    // リストを変えないメソッドなら、参照で持ってよい。
+    let cpp = build("s = [\"ab\", \"cd\"]\ni = 0\nprint(s[i][s.count(\"ab\")])\n");
+    assert_eq!(element_copies(&cpp, "pt::Str"), 0, "{cpp}");
+    assert!(cpp.contains("const pt::Str& t_"), "{cpp}");
+    // 受け手の要素に値を足すだけなら、受け手を一時変数に入れない（g[u].append(v)）。
+    let cpp = build("g = [[0], [1]]\nu = 1\nv = 2\ng[u].append(v)\n");
+    assert!(cpp.contains("g_g.get(g_u).append(g_v);"), "{cpp}");
+}

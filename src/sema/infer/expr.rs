@@ -221,7 +221,7 @@ impl Infer<'_> {
                 Some(Ref::Module(_)) => self.unsupported("このメソッド", func.span),
                 Some(Ref::Var(_)) => self.call_value(e, func),
             },
-            ExprKind::Attribute(base, attr) => self.method_call(e, func, base, attr, args),
+            ExprKind::Attribute(base, attr) => self.method_call(e, base, attr, args),
             _ => self.call_value(e, func),
         }
     }
@@ -236,15 +236,8 @@ impl Infer<'_> {
         self.poison()
     }
 
-    /// `sys.setrecursionlimit(n)` と `sys.exit(c)`。ほかのメソッドは対応していない。
-    fn method_call(
-        &mut self,
-        e: &Expr,
-        func: &Expr,
-        base: &Expr,
-        attr: &Ident,
-        args: &[Arg],
-    ) -> Type {
+    /// `sys.setrecursionlimit(n)` と `sys.exit(c)`。ほかは値のメソッド（method.rs）。
+    fn method_call(&mut self, e: &Expr, base: &Expr, attr: &Ident, args: &[Arg]) -> Type {
         let is_sys = matches!(base.kind, ExprKind::Name(_))
             && self.res.refs.get(&base.id) == Some(&Ref::Module(LibModule::Sys));
         let (name, arity, op) = match attr.name.as_str() {
@@ -255,7 +248,7 @@ impl Infer<'_> {
             ),
             "exit" if is_sys => ("sys.exit", (0, Some(1)), OpImpl::SysExit),
             _ if self.root_unresolved(base) => return self.poison(),
-            _ => return self.unsupported("このメソッド", func.span),
+            _ => return self.value_method_call(e, base, attr, args),
         };
         let Some(CallArgs { pos, .. }) = self.call_args(name, args, &[], Allow::Plain) else {
             return self.poison();
@@ -489,8 +482,17 @@ impl Infer<'_> {
 
     // ---- 規則 ----
 
-    /// 規則を当てはめる。引数の型の先頭がまだ変数なら Wait。
+    /// 規則を当てはめる。引数の型の先頭がまだ変数なら Wait（関数とメソッドの呼び出しは、それぞれの
+    /// 規則が決める）。
     pub(super) fn apply(&mut self, rule: &Rule, args: &[(Type, Span)], span: Span) -> Outcome {
+        // この2つは、引数の型の先頭がまだ変数でも当てはめる（それぞれが待つかを決める）。
+        match rule {
+            Rule::UserCall { def, caller } => {
+                return self.user_call_rule(*def, *caller, args, span, false);
+            }
+            Rule::Method { name, kws } => return self.method_rule(name, kws, args, span),
+            _ => {}
+        }
         let heads: Vec<Type> = args.iter().map(|(t, _)| self.store.resolve(t)).collect();
         if heads.iter().any(|t| matches!(t, Type::Var(_))) {
             return Outcome::Wait;
@@ -513,7 +515,7 @@ impl Infer<'_> {
             }
             Rule::Index(lit, access) => self.index_rule(*lit, *access, args, &heads, span),
             Rule::Call(b) => self.builtin_rule(*b, &heads, span),
-            Rule::UserCall { def, caller } => self.user_call_rule(*def, *caller, args, span),
+            Rule::UserCall { .. } | Rule::Method { .. } => unreachable!("上で当てはめた"),
         }
     }
 
@@ -704,7 +706,7 @@ pub(super) fn int_like(t: &Type) -> bool {
 
 /// 大小を比べられる型（int・float・bool・str と、それらのタプル・リスト・可変長タプル）。
 /// 決まっていない部分は通す。
-fn orderable(t: &Type) -> bool {
+pub(super) fn orderable(t: &Type) -> bool {
     match t {
         Type::None | Type::Dict(..) | Type::Set(_) | Type::Func(..) | Type::Iter(_) => false,
         Type::Tuple(items) => items.iter().all(orderable),

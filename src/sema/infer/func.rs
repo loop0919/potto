@@ -1,12 +1,15 @@
 //! 関数の型。呼び出しごとにインスタンスを作る。
 //!
 //! - 呼び出しは、位置引数、名前つき引数、既定値の順に引数を埋め、型注釈があれば単一化する。
-//! - 引数の型がすべて決まったら、zonk した型を鍵にして、同じ関数・同じ鍵のインスタンスを探す。
-//!   なければ作り、その場で本体を新しい `Slot` で検査する。検査中のインスタンスを（再帰で）
-//!   呼んだら、その戻り値の型変数を使う。
-//! - 引数の型にまだ決まっていない部分があれば、呼び出しを制約（`Rule::UserCall`）として保留し、
-//!   決まってからインスタンスを選ぶ。鍵に型変数を入れないので、再帰の呼び出しのたびに新しい
-//!   型変数でインスタンスが増えることはない。最後まで決まらなければ unresolved になる。
+//! - 引数の型を zonk したものを鍵にして、同じ関数・同じ鍵のインスタンスを探す（インスタンスの
+//!   引数の型も zonk して比べる。型変数は同じ変数のときだけ等しい）。なければ作り、その場で本体を
+//!   新しい `Slot` で検査する。検査中のインスタンスを（再帰で）呼んだら、その戻り値の型変数を使う。
+//! - 見つからず、引数の型にまだ決まっていない部分があれば、呼び出しを制約（`Rule::UserCall`）として
+//!   保留し、決まってからインスタンスを選ぶ。それでも決まらなければ、`solve` の `force_round` が、
+//!   ソースで前の呼び出しから順に、決まっていない型変数を呼び出し側と共有したままインスタンスにする
+//!   （`x = []; add(x)` の x の要素の型が、add の中の append で決まる）。そのインスタンスの中の
+//!   再帰の呼び出しは、同じ型変数の鍵なので、検査中のインスタンスを使う。型が決まった後で同じ鍵に
+//!   なったインスタンスは、`into_checked` が1つにまとめる。
 //! - 呼ぶたびに型が大きくなる再帰（`f((x,))`）は、関数ごとのインスタンスの数、鍵の大きさ、
 //!   検査中のインスタンスの入れ子の深さに上限を置いて止め、unresolved を出す。
 //! - インスタンスの本体の診断には、そのインスタンスを作った呼び出しを副ラベルで添える。入れ子の
@@ -55,7 +58,8 @@ enum DefaultValue {
 /// 関数のインスタンス。
 pub(super) struct Inst {
     pub(super) def: NodeId,
-    /// 既定値で埋めた後の、すべての引数の型。型変数を含まない。
+    /// 既定値で埋めた後の、すべての引数の型（作ったときに zonk したもの）。`force_round` で
+    /// 作ったものは、決まっていない型変数を含みうる（呼び出し側と共有する）。比べるときは zonk する。
     pub(super) params: Vec<Type>,
     pub(super) ret: Type,
     /// 本体を検査したコードの slots の番号。
@@ -213,25 +217,30 @@ impl<'a> Infer<'a> {
         self.rule(e.id, e.span, Rule::UserCall { def, caller }, full)
     }
 
-    /// `Rule::UserCall` を当てはめる。引数の型がすべて決まっていれば、インスタンスを選ぶか作る。
-    /// 実のコードは実のインスタンスだけを使う。呼ばれない関数の検査は、どちらでも使う。
-    /// `caller` は呼び出しのあるコード、`span` は呼び出しの位置。
+    /// `Rule::UserCall` を当てはめる。同じ引数の型のインスタンスがあれば選ぶ。なければ、引数の
+    /// 型がすべて決まっているか、`force` なら作る。実のコードは実のインスタンスだけを使う。呼ばれ
+    /// ない関数の検査は、どちらでも使う。`caller` は呼び出しのあるコード、`span` は呼び出しの位置。
     pub(super) fn user_call_rule(
         &mut self,
         def: NodeId,
         caller: usize,
         args: &[(Type, Span)],
         span: Span,
+        force: bool,
     ) -> Outcome {
         let key: Vec<Type> = args.iter().map(|(t, _)| self.store.zonk(t)).collect();
-        if key.iter().any(has_var) {
+        let real = self.slots[caller].report_unresolved;
+        let found = self.insts.iter().position(|i| {
+            i.def == def
+                && (i.real || !real)
+                && i.params
+                    .iter()
+                    .map(|t| self.store.zonk(t))
+                    .eq(key.iter().cloned())
+        });
+        if found.is_none() && !force && key.iter().any(has_var) {
             return Outcome::Wait;
         }
-        let real = self.slots[caller].report_unresolved;
-        let found = self
-            .insts
-            .iter()
-            .position(|i| i.def == def && i.params == key && (i.real || !real));
         let instance = match found {
             Some(i) => i,
             None => {

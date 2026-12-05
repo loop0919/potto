@@ -62,6 +62,33 @@ static void extend_loop() {
   CHECK(ms < 1000);
 }
 
+// sort は安定で、reverse=True は比較を逆にする（等しい要素は元の順のまま。並べてから逆にしない）。
+static void list_sort() {
+  pt::List<f64> z{0.0, -0.0, 0.0};
+  z.sort(true);
+  CHECK(pt::to_str(z) == "[0.0, -0.0, 0.0]");
+  pt::List<f64> w{0.0, -0.0, 1.0};
+  w.sort(true);
+  CHECK(pt::to_str(w) == "[1.0, 0.0, -0.0]");
+  w.sort(false);
+  CHECK(pt::to_str(w) == "[0.0, -0.0, 1.0]");
+  pt::List<std::tuple<i64, Str>> t{{2, "b"}, {1, "z"}, {2, "a"}};
+  t.sort(false);
+  CHECK(pt::to_str(t) == "[(1, 'z'), (2, 'a'), (2, 'b')]");
+  pt::List<pt::List<i64>> n{pt::List<i64>{3}, pt::List<i64>{1, 2}, pt::List<i64>{}, pt::List<i64>{1}};
+  n.sort(true);
+  CHECK(pt::to_str(n) == "[[3], [1, 2], [1], []]");
+  pt::List<Str> s{"b", "a", "c", "a"};
+  s.sort(true);
+  CHECK(pt::to_str(s) == "['c', 'b', 'a', 'a']");
+  // 並べ替えても、要素のリストは共有したまま。
+  const pt::List<i64> inner{5};
+  pt::List<pt::List<i64>> g{pt::List<i64>{9}, inner};
+  g.sort(false);
+  inner.append(6);
+  CHECK(pt::to_str(g) == "[[5, 6], [9]]");
+}
+
 static void list_compare_and_add() {
   CHECK((pt::List<i64>{1, 2} < pt::List<i64>{1, 2, 0}) && (pt::List<i64>{2} > pt::List<i64>{1, 9}));
   CHECK((pt::List<i64>{1, 2} == pt::List<i64>{1, 2}) && (pt::List<i64>{1} != pt::List<i64>{1, 1}));
@@ -278,6 +305,7 @@ static void unpack() {
 int main() {
   list_basic();
   extend_loop();
+  list_sort();
   list_compare_and_add();
   list_repr();
   list_bool_reference();
