@@ -65,6 +65,8 @@ pub enum StmtKind {
     Break,
     Continue,
     Pass,
+    /// `del a[i], d[k]`。
+    Del(Vec<Expr>),
     Return(Option<Expr>),
     Def(FuncDef),
     Global(Vec<Ident>),
@@ -403,6 +405,9 @@ fn dump_stmt(s: &Stmt) -> String {
         StmtKind::Break => "(break)".to_string(),
         StmtKind::Continue => "(continue)".to_string(),
         StmtKind::Pass => "(pass)".to_string(),
+        StmtKind::Del(targets) => {
+            dump_list("del", &targets.iter().map(dump_expr).collect::<Vec<_>>())
+        }
         StmtKind::Return(v) => dump_list("return", &v.iter().map(dump_expr).collect::<Vec<_>>()),
         StmtKind::Def(f) => {
             let mut items: Vec<String> = f

@@ -349,7 +349,15 @@ impl Parser {
 
     fn parse_args(&mut self) -> Vec<Arg> {
         let mut args = Vec::new();
+        let mut seen_keyword = false;
         while !self.at_op(Op::RParen) && !self.at_end_of_line() {
+            let keyword = matches!(self.peek(), TokenKind::Name(_))
+                && self.peek_at(1) == &TokenKind::Op(Op::Assign);
+            let prefixed = matches!(self.peek(), TokenKind::Op(Op::Assign | Op::Star));
+            let positional = !keyword && !prefixed;
+            if positional && seen_keyword {
+                self.error_here(&msg::detail_positional_after_keyword());
+            }
             let arg = if self.eat_op(Op::Assign) {
                 Arg::Inclusive(self.parse_expr())
             } else if self.eat_op(Op::Star) {
@@ -359,6 +367,7 @@ impl Parser {
             {
                 let name = self.take_ident();
                 self.bump();
+                seen_keyword = true;
                 Arg::Keyword(name, self.parse_expr())
             } else {
                 let e = self.parse_expr();
@@ -384,7 +393,7 @@ impl Parser {
         args
     }
 
-    fn at_end_of_line(&self) -> bool {
+    pub(crate) fn at_end_of_line(&self) -> bool {
         matches!(self.peek(), TokenKind::Newline | TokenKind::Eof)
     }
 
@@ -507,15 +516,7 @@ impl Parser {
                 self.bump();
                 self.mk(span, ExprKind::Float(v))
             }
-            TokenKind::Str(s) => {
-                self.bump();
-                self.mk(span, ExprKind::Str(s))
-            }
-            TokenKind::FString(pieces) => {
-                self.bump();
-                let parts = self.parse_fstring_pieces(&pieces);
-                self.mk(span, ExprKind::FString(parts))
-            }
+            TokenKind::Str(_) | TokenKind::FString(_) => self.parse_strings(),
             TokenKind::Name(n) => {
                 self.bump();
                 self.mk(span, ExprKind::Name(n))
@@ -653,6 +654,46 @@ impl Parser {
         self.mk(open.to(close), ExprKind::Set(items))
     }
 
+    /// 並んだ文字列リテラルを1つにつなぐ。1つでも f 文字列があれば f 文字列になる。
+    fn parse_strings(&mut self) -> Expr {
+        let first = self.span();
+        let mut last = first;
+        let mut parts: Vec<FStringPart> = Vec::new();
+        let mut is_fstring = false;
+        loop {
+            let new = match self.peek().clone() {
+                TokenKind::Str(s) => vec![FStringPart::Lit(s)],
+                TokenKind::FString(pieces) => {
+                    is_fstring = true;
+                    self.parse_fstring_pieces(&pieces)
+                }
+                _ => break,
+            };
+            last = self.span();
+            self.bump();
+            for p in new {
+                match (parts.last_mut(), p) {
+                    (_, FStringPart::Lit(s)) if s.is_empty() => {}
+                    (Some(FStringPart::Lit(prev)), FStringPart::Lit(s)) => prev.push_str(&s),
+                    (_, p) => parts.push(p),
+                }
+            }
+        }
+        let kind = if is_fstring {
+            ExprKind::FString(parts)
+        } else {
+            let text = parts
+                .into_iter()
+                .map(|p| match p {
+                    FStringPart::Lit(s) => s,
+                    FStringPart::Expr { .. } => unreachable!("f 文字列でなければ式はない"),
+                })
+                .collect();
+            ExprKind::Str(text)
+        };
+        self.mk(first.to(last), kind)
+    }
+
     fn parse_fstring_pieces(&mut self, pieces: &[FStringPiece]) -> Vec<FStringPart> {
         pieces
             .iter()
@@ -713,6 +754,7 @@ fn shift_token(t: &mut Token, by: i64) {
 
 #[cfg(test)]
 mod tests {
+    use crate::msg;
     use crate::source::SourceFile;
     use crate::syntax::ast::*;
     use crate::syntax::parser::parse;
@@ -726,6 +768,35 @@ mod tests {
             panic!("not an expression statement: {src}");
         };
         (dump_expr(e), ds.into_iter().map(|d| d.message).collect())
+    }
+
+    #[test]
+    fn carry_overs() {
+        assert_eq!(ex(r#""a" "b""#).0, r#""ab""#);
+        assert_eq!(ex(r#""a" f"{x}" 'c'"#).0, r#"(fstr "a" x "c")"#);
+        assert_eq!(ex(r#"u"a""#).0, r#""a""#);
+        assert_eq!(ex(r#"b"a""#).1, vec![msg::unsupported("bytes")]);
+        assert_eq!(ex(r#"rb"a""#).1, vec![msg::unsupported("bytes")]);
+        assert_eq!(ex("0x_ff").0, "255");
+        assert_eq!(ex("0o_17").0, "15");
+        assert_eq!(ex("0b_1").0, "1");
+        assert_eq!(
+            ex("f(k=1, 2)").1,
+            vec![msg::syntax(&msg::detail_positional_after_keyword())]
+        );
+        assert!(ex("f(k=1, *a)").1.is_empty()); // Python でも書ける
+        assert_eq!(ex(r#"f"{d["k"]}""#).0, r#"(fstr (index d "k"))"#); // Python 3.12 からの書き方
+        assert_eq!(ex(r#"f"{x:(}""#).0, r#"(fstr (fmt x "("))"#);
+        assert_eq!(ex(r#"f"\{x}""#).0, r#"(fstr "\\" x)"#); // Python と同じく \ のあとの { は式の始まり
+        assert_eq!(
+            ex(r#"f"{x!r}""#).1,
+            vec![msg::unsupported("f 文字列の変換（!r など）")]
+        );
+        assert_eq!(
+            ex(r#"f"{x:{w}}""#).1,
+            vec![msg::unsupported("書式の中の {}")]
+        );
+        assert!(ex(r#"f"{a != b}""#).1.is_empty());
     }
 
     #[test]

@@ -56,6 +56,12 @@ impl Infer<'_> {
                     self.expr(m);
                 }
             }
+            StmtKind::Del(targets) => {
+                for t in targets {
+                    self.expr(t);
+                }
+                self.unsupported("この del", s.span);
+            }
             StmtKind::Input(decls) => self.input(decls),
             // def の本体はインスタンスごとに func.rs がたどる。ここでは既定値の型を記録する。
             StmtKind::Def(f) => self.def_stmt(s.id, f),

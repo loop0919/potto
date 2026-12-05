@@ -565,6 +565,7 @@ fn unsupported_constructs() {
     let one = |src: &str, what: &str| {
         assert_eq!(errs(src), vec![msg::unsupported(what)], "{src}");
     };
+    one("x = 1\ndel x\n", "この del");
     one("d = {1: 2}\n", "辞書");
     one("s = {1, 2}\n", "集合");
     one("a = [c for c in \"ab\"]\n", "内包表記");

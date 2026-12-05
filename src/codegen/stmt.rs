@@ -40,6 +40,7 @@ impl Gen<'_> {
                 | StmtKind::Nonlocal(_)
                 | StmtKind::Import { .. }
                 | StmtKind::Pass
+                | StmtKind::Del(_)
                 | StmtKind::Break
                 | StmtKind::Continue
                 | StmtKind::Error
@@ -142,6 +143,7 @@ impl Gen<'_> {
             | StmtKind::Nonlocal(_)
             | StmtKind::Import { .. }
             | StmtKind::Pass
+            | StmtKind::Del(_)
             | StmtKind::Error => {}
         }
     }

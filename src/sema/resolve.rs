@@ -578,6 +578,7 @@ impl<'a> Resolver<'a> {
                     self.expr(m);
                 }
             }
+            StmtKind::Del(targets) => targets.iter().for_each(|t| self.expr(t)),
             StmtKind::Input(decls) => {
                 for d in decls {
                     self.input_type(&d.ty);
@@ -1022,6 +1023,7 @@ mod tests {
                 occ_expr(test, out);
                 msg.iter().for_each(|m| occ_expr(m, out));
             }
+            StmtKind::Del(targets) => targets.iter().for_each(|t| occ_expr(t, out)),
             StmtKind::Input(decls) => {
                 for d in decls {
                     d.names.iter().for_each(|n| occ_ident(n, out));

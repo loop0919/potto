@@ -454,7 +454,14 @@ impl Parser {
                 let msg = self.eat_op(Op::Comma).then(|| self.parse_expr());
                 StmtKind::Assert { test, msg }
             }
-            TokenKind::Kw(Keyword::Del) => self.skip_simple(msg::unsupported("del")),
+            TokenKind::Kw(Keyword::Del) => {
+                self.bump();
+                let mut targets = vec![self.parse_expr()];
+                while self.eat_op(Op::Comma) && !self.at_end_of_line() {
+                    targets.push(self.parse_expr());
+                }
+                StmtKind::Del(targets)
+            }
             TokenKind::Kw(Keyword::Raise) => self.skip_simple(msg::not_allowed("raise")),
             TokenKind::Kw(Keyword::Yield) => self.skip_simple(msg::not_allowed("yield")),
             TokenKind::Kw(Keyword::Await) => self.skip_simple(msg::not_allowed("await")),
@@ -786,6 +793,7 @@ impl Parser {
 
 #[cfg(test)]
 mod tests {
+    use crate::msg;
     use crate::source::SourceFile;
     use crate::syntax::ast::dump_module;
     use crate::syntax::parser::parse;
@@ -965,13 +973,11 @@ mod tests {
                 vec!["try は使えません".into()]
             )
         );
-        assert_eq!(
-            md("del x\ny = 1"),
-            (
-                "<error>\n(assign y 1)".into(),
-                vec!["del にはまだ対応していません".into()]
-            )
-        );
+        let (d, errs) = md("x = f\"{a\"\ny = 1");
+        assert_eq!(errs, vec![msg::syntax(&msg::detail_fstring_brace())]);
+        assert!(d.ends_with("(assign y 1)"), "{d}"); // 次の行は崩れない
+        assert_eq!(md("del a[i], d[k]").0, "(del (index a i) (index d k))");
+        assert_eq!(md("del x").0, "(del x)"); // 拒むのは型検査
         assert_eq!(
             md("with a as b:\n  pass\nx = 1").1,
             vec!["with は使えません".to_string()]
@@ -1067,7 +1073,7 @@ mod tests {
         assert_eq!(d, "<error>\n(assign z 1)");
         assert_eq!(ds.len(), 1, "{ds:?}");
         assert_eq!(md("if a: raise E\nz = 1").1.len(), 1);
-        assert_eq!(md("if a: del x\nz = 1").1.len(), 1);
+        assert_eq!(md("if a: del x\nz = 1").0, "(if a [(del x)])\n(assign z 1)");
         assert_eq!(
             md("if a: raise E\nz = 1").0,
             "(if a [<error>])\n(assign z 1)"

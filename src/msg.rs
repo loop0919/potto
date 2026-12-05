@@ -342,6 +342,12 @@ pub fn detail_no_expr() -> String {
 pub fn detail_trailing() -> String {
     "式のあとに読めないものがあります".to_string()
 }
+pub fn detail_positional_after_keyword() -> String {
+    "名前つき引数の後に、位置で渡す引数があります".to_string()
+}
+pub fn detail_fstring_brace() -> String {
+    "f 文字列の { が閉じていません".to_string()
+}
 pub fn detail_missing(token: &str) -> String {
     format!("`{token}` がありません")
 }

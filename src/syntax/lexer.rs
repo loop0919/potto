@@ -219,8 +219,22 @@ impl<'a> Lexer<'a> {
                 "rf" | "fr" => (true, true),
                 _ => (false, false),
             };
-            if raw || fmt {
+            if raw || fmt || lower == "u" {
                 self.string(start, raw, fmt);
+                return;
+            }
+            if matches!(lower.as_str(), "b" | "rb" | "br") {
+                self.string(start, lower != "b", false);
+                // bytes は扱わない。診断を1つだけ出し、空の文字列として構文解析を続ける。
+                if let Some(Token {
+                    kind: kind @ TokenKind::Str(_),
+                    span,
+                }) = self.toks.last_mut()
+                {
+                    *kind = TokenKind::Str(String::new());
+                    let span = *span;
+                    self.error(msg::unsupported("bytes"), span.start as usize, self.i);
+                }
                 return;
             }
         }
@@ -277,7 +291,9 @@ impl<'a> Lexer<'a> {
                 Some(b'b' | b'B') => 2,
                 _ => 0,
             };
-            if radix != 0 && self.peek_at(2).is_some_and(|c| c.is_digit(radix)) {
+            // Python と同じく、接頭辞の直後に `_` を1つ置ける（`0x_ff`）。
+            let skip = (self.byte(2) == Some(b'_')) as usize;
+            if radix != 0 && self.peek_at(2 + skip).is_some_and(|c| c.is_digit(radix)) {
                 self.i += 2;
                 let ds = self.i;
                 while self.peek().is_some_and(|c| c == '_' || c.is_digit(radix)) {
@@ -413,6 +429,12 @@ impl<'a> Lexer<'a> {
                 return self.unterminated(start);
             }
             if c == '\\' {
+                // f 文字列では、`\` のあとの `{` は式の始まり（Python と同じ）。
+                if fmt && self.byte(1) == Some(b'{') {
+                    lit.push('\\');
+                    self.i += 1;
+                    continue;
+                }
                 self.escape(raw, &mut lit);
                 continue;
             }
@@ -425,9 +447,15 @@ impl<'a> Lexer<'a> {
                 if !lit.is_empty() {
                     pieces.push(FStringPiece::Lit(std::mem::take(&mut lit)));
                 }
+                let brace = self.i;
                 match self.fstring_expr(q, triple) {
                     Some(p) => pieces.push(p),
-                    None => return self.unterminated(start),
+                    None => {
+                        // 閉じない { では、そこまでを f 文字列として、残りは普通に読む。
+                        let detail = msg::detail_fstring_brace();
+                        self.error(msg::syntax(&detail), brace, self.i);
+                        break;
+                    }
                 }
                 continue;
             }
@@ -548,51 +576,112 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// `{` の位置から、対応する `}` の次まで読む。閉じなければ None。
+    /// `{` の位置から、対応する `}` の次まで読む。閉じなければ None で、f 文字列をそこで終える。
+    /// 同じ引用符で f 文字列が終わるときはその引用符の次、行末（三重引用符では文字列の終わり）
+    /// に来たときはその位置に `self.i` を置く。
     fn fstring_expr(&mut self, q: u8, triple: bool) -> Option<FStringPiece> {
         self.i += 1; // '{'
         let offset = self.i;
         let mut depth = 0usize;
         let mut colon: Option<usize> = None;
+        let mut bang: Option<usize> = None;
+        let mut spec_depth = 0usize;
+        let mut spec_nested = false;
         loop {
             let c = self.peek()?;
-            match c {
-                '\n' if !triple => return None,
-                '(' | '[' | '{' => depth += 1,
-                ')' | ']' => depth = depth.saturating_sub(1),
-                '}' if depth == 0 => break,
-                '}' => depth -= 1,
-                ':' if depth == 0 && colon.is_none() => colon = Some(self.i),
-                '\'' | '"' if colon.is_none() && c as u32 != q as u32 => {
-                    // 式の中の別の引用符の文字列は、閉じるまで読み飛ばす。
-                    self.i += 1;
-                    while let Some(d) = self.peek() {
-                        self.i += d.len_utf8();
-                        if d == c {
-                            break;
-                        }
+            if c == '\n' && !triple {
+                return None;
+            }
+            if c as u32 == q as u32 {
+                if triple {
+                    if self.byte(1) == Some(q) && self.byte(2) == Some(q) {
+                        self.i += 3;
+                        return None;
                     }
+                } else if colon.is_some() {
+                    self.i += 1;
+                    return None;
+                }
+                if colon.is_none() {
+                    // 式の中の引用符は、同じ行で閉じる文字列なら中身ごと読み飛ばす（`f"{d["k"]}"`）。
+                    if self.skip_nested_string(q) {
+                        continue;
+                    }
+                    if !triple {
+                        self.i += 1;
+                        return None;
+                    }
+                }
+            } else if colon.is_none() && matches!(c, '\'' | '"') {
+                if self.skip_nested_string(c as u8) {
                     continue;
                 }
-                c if c as u32 == q as u32 && !triple => return None,
-                _ => {}
+            } else if colon.is_none() {
+                match c {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' => depth = depth.saturating_sub(1),
+                    '}' if depth == 0 => break,
+                    '}' => depth -= 1,
+                    ':' if depth == 0 => colon = Some(self.i),
+                    '!' if depth == 0 && bang.is_none() && self.byte(1) != Some(b'=') => {
+                        bang = Some(self.i);
+                        let at = self.i;
+                        self.error(msg::unsupported("f 文字列の変換（!r など）"), at, at + 1);
+                    }
+                    _ => {}
+                }
+            } else {
+                // 書式の部分。`(` は数えず、`{` は入れ子の書式として、数えて読み飛ばす。
+                match c {
+                    '{' => {
+                        if !spec_nested {
+                            let at = self.i;
+                            self.error(msg::unsupported("書式の中の {}"), at, at + 1);
+                        }
+                        spec_nested = true;
+                        spec_depth += 1;
+                    }
+                    '}' if spec_depth > 0 => spec_depth -= 1,
+                    '}' => break,
+                    _ => {}
+                }
             }
             self.i += c.len_utf8();
         }
         let end = self.i;
         self.i += 1; // '}'
-        let (text, spec) = match colon {
-            Some(k) => (
-                &self.text[offset..k],
-                Some(self.text[k + 1..end].to_string()),
-            ),
-            None => (&self.text[offset..end], None),
-        };
+        let text = &self.text[offset..bang.or(colon).unwrap_or(end)];
+        let spec = colon.map(|k| {
+            if spec_nested {
+                String::new()
+            } else {
+                self.text[k + 1..end].to_string()
+            }
+        });
         Some(FStringPiece::Expr {
             text: text.to_string(),
             offset: offset as u32,
             spec,
         })
+    }
+
+    /// 引用符 `c` の位置から、同じ行で閉じる文字列なら、その次まで読み進めて true を返す。
+    /// 閉じなければ位置を変えずに false。
+    fn skip_nested_string(&mut self, c: u8) -> bool {
+        let bytes = self.text.as_bytes();
+        let mut j = self.i + 1;
+        while let Some(&b) = bytes.get(j) {
+            match b {
+                b'\n' => return false,
+                b'\\' => j += 2,
+                b if b == c => {
+                    self.i = j + 1;
+                    return true;
+                }
+                _ => j += 1,
+            }
+        }
+        false
     }
 }
 
@@ -731,6 +820,19 @@ mod tests {
         assert_eq!(m, vec![msg::bad_dedent()]);
         let (m, _) = errs("'abc\n");
         assert_eq!(m, vec![msg::unterminated_string()]);
+        // f 文字列の { が閉じないときは、診断を1つ出し、次の行は普通に読む。
+        let brace = msg::syntax(&msg::detail_fstring_brace());
+        for src in [
+            "x = f\"{a\"\ny = 1\n",
+            "x = f\"{a\ny = 1\n",
+            "x = f\"\"\"{a\"\"\"\ny = 1\n",
+        ] {
+            let (m, s) = errs(src);
+            assert_eq!(m, vec![brace.clone()], "{src}");
+            assert!(s.ends_with("NL $y = 1 NL EOF"), "{src}: {s}");
+        }
+        let (m, _) = errs("f\"{a");
+        assert_eq!(m, vec![brace]);
         let (m, s) = errs("a $ b");
         assert_eq!(m, vec![msg::bad_char('$')]);
         assert_eq!(s, "$a ERR $b NL EOF");
