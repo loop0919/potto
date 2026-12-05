@@ -4,6 +4,7 @@
 #pragma once
 #include "float.hpp"
 #include "io.hpp"
+#include "list.hpp"
 #include "str.hpp"
 
 namespace pt {
@@ -21,8 +22,12 @@ inline Str to_str(const char* s) { return s; }  // 文字列リテラルが bool
 inline Str to_str(None) { return "None"; }
 template <class... T>
 Str to_str(const std::tuple<T...>& t);
+template <class T>
+Str to_str(const List<T>& a);
+template <class T>
+Str to_str(const VTuple<T>& a);
 
-// repr(x)。str だけ引用符をつけ、ほかは str(x) と同じ。
+// repr(x)。str だけ引用符をつけ、ほかは str(x) と同じ。宣言は list.hpp。
 template <class T>
 Str repr(const T& x) {
   if constexpr (std::is_convertible_v<const T&, std::string_view>) {
@@ -47,6 +52,30 @@ Str to_str(const std::tuple<T...>& t) {
   return s;
 }
 
+// [1, 'a']。要素は repr で表示する。
+template <class T>
+Str to_str(const List<T>& a) {
+  Str s = "[";
+  for (i64 i = 0; i < a.len(); ++i) {
+    if (i != 0) s += ", ";
+    s += pt::repr(a.get(i));
+  }
+  s += ']';
+  return s;
+}
+// (1, 2)、要素が1つなら (1,)、空なら ()。
+template <class T>
+Str to_str(const VTuple<T>& a) {
+  Str s = "(";
+  for (i64 i = 0; i < a.len(); ++i) {
+    if (i != 0) s += ", ";
+    s += pt::repr(a.get(i));
+  }
+  if (a.len() == 1) s += ',';
+  s += ')';
+  return s;
+}
+
 // bool(x)。
 inline bool truthy(i64 x) { return x != 0; }
 inline bool truthy(f64 x) { return x != 0.0; }  // NaN は True
@@ -56,6 +85,15 @@ inline bool truthy(None) { return false; }
 template <class... T>
 bool truthy(const std::tuple<T...>&) {
   return sizeof...(T) != 0;
+}
+
+template <class T>
+bool truthy(const List<T>& a) {
+  return a.len() != 0;
+}
+template <class T>
+bool truthy(const VTuple<T>& a) {
+  return a.len() != 0;
 }
 
 namespace detail {
@@ -73,6 +111,14 @@ inline void put(None) { out_write("None", 4); }
 template <class... T>
 void put(const std::tuple<T...>& t) {
   put(pt::to_str(t));
+}
+template <class T>
+void put(const List<T>& a) {
+  put(pt::to_str(a));
+}
+template <class T>
+void put(const VTuple<T>& a) {
+  put(pt::to_str(a));
 }
 }  // namespace detail
 

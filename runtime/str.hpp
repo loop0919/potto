@@ -11,7 +11,7 @@ inline Str str_index(const Str& s, i64 i) {
   const i64 n = static_cast<i64>(s.size());
   const i64 j = i < 0 ? i + n : i;
   if (checked && (j < 0 || j >= n)) [[unlikely]]
-    fail(msg::index_out_of_range(i, n));
+    fail(msg::str_index_out_of_range(i, n));
   return Str(1, s[static_cast<std::size_t>(j)]);
 }
 

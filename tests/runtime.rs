@@ -1,7 +1,7 @@
 //! ランタイム（runtime/*.hpp）のテスト。runtime/tests の C++ を g++ でコンパイルして動かす。
 //!
-//! - `runtime_test.cpp`：単体テスト。POTTO_CHECKED=1 と 0、-O0 と -O2 の4通りと、UBSan をつけた2通りで、
-//!   終了コード 0 になること。
+//! - `runtime_test.cpp`、`containers_test.cpp`：単体テスト。POTTO_CHECKED=1 と 0、-O0 と -O2 の4通りと、
+//!   UBSan をつけた2通りで、終了コード 0 になること。
 //! - `overflow_message.cpp`：桁あふれの文言と終了コード。
 //! - `cases.cpp`：実行時エラー・入出力の小さなプログラム。run（POTTO_CHECKED=1、-O0）と
 //!   build（POTTO_CHECKED=0、-O2）の2通りで、標準出力・標準エラー・終了コードを確かめる。
@@ -79,42 +79,23 @@ fn run(exe: &Path, args: &[&str], stdin: &[u8]) -> Output {
     }
 }
 
-fn unit(opt: &str, checked: bool) {
-    let exe = compile("runtime_test", opt, checked);
+/// 単体テスト `runtime/tests/{name}.cpp` が、終了コード 0 で終わること。
+fn unit(name: &str, opt: &str, checked: bool) {
+    let exe = compile(name, opt, checked);
     let out = run(&exe, &[], b"");
     assert_eq!(
         out.code,
         Some(0),
-        "runtime_test が失敗しました:\n{}{}",
+        "{name} が失敗しました:\n{}{}",
         out.stdout,
         out.stderr
     );
 }
 
-#[test]
-fn unit_checked_o0() {
-    unit("O0", true);
-}
-
-#[test]
-fn unit_unchecked_o0() {
-    unit("O0", false);
-}
-
-#[test]
-fn unit_checked_o2() {
-    unit("O2", true);
-}
-
-#[test]
-fn unit_unchecked_o2() {
-    unit("O2", false);
-}
-
 /// 未定義動作（符号つきの桁あふれ、範囲外のシフト、__builtin_clz(0) など）がないことを UBSan で確かめる。
-fn unit_ubsan(checked: bool) {
+fn unit_ubsan(name: &str, checked: bool) {
     let exe = compile_with(
-        "runtime_test",
+        name,
         "O1",
         checked,
         &["-fsanitize=undefined,builtin", "-fno-sanitize-recover=all"],
@@ -124,22 +105,61 @@ fn unit_ubsan(checked: bool) {
     assert_eq!(
         out.code,
         Some(0),
-        "runtime_test（UBSan）が失敗しました:\n{}{}",
+        "{name}（UBSan）が失敗しました:\n{}{}",
         out.stdout,
         out.stderr
     );
     assert_eq!(out.stderr, "");
 }
 
-#[test]
-fn unit_ubsan_checked() {
-    unit_ubsan(true);
+/// 単体テストの名前ごとに、4通りと UBSan の2通りのテストを作る。
+macro_rules! unit_tests {
+    ($file:literal, $checked_o0:ident, $unchecked_o0:ident, $checked_o2:ident, $unchecked_o2:ident, $ubsan_checked:ident, $ubsan_unchecked:ident) => {
+        #[test]
+        fn $checked_o0() {
+            unit($file, "O0", true);
+        }
+        #[test]
+        fn $unchecked_o0() {
+            unit($file, "O0", false);
+        }
+        #[test]
+        fn $checked_o2() {
+            unit($file, "O2", true);
+        }
+        #[test]
+        fn $unchecked_o2() {
+            unit($file, "O2", false);
+        }
+        #[test]
+        fn $ubsan_checked() {
+            unit_ubsan($file, true);
+        }
+        #[test]
+        fn $ubsan_unchecked() {
+            unit_ubsan($file, false);
+        }
+    };
 }
 
-#[test]
-fn unit_ubsan_unchecked() {
-    unit_ubsan(false);
-}
+unit_tests!(
+    "runtime_test",
+    unit_checked_o0,
+    unit_unchecked_o0,
+    unit_checked_o2,
+    unit_unchecked_o2,
+    unit_ubsan_checked,
+    unit_ubsan_unchecked
+);
+unit_tests!(
+    "containers_test",
+    containers_checked_o0,
+    containers_unchecked_o0,
+    containers_checked_o2,
+    containers_unchecked_o2,
+    containers_ubsan_checked,
+    containers_ubsan_unchecked
+);
 
 #[test]
 fn overflow_message() {
@@ -384,13 +404,13 @@ const CASES: &[(&str, &str, Want, Want)] = &[
     (
         "index_out_of_range",
         "",
-        Fail("添字 3 は長さ 3 の範囲外です", ""),
+        Fail("添字 3 は長さ 3 の文字列の範囲外です", ""),
         Skip,
     ),
     (
         "index_negative_out_of_range",
         "",
-        Fail("添字 -4 は長さ 3 の範囲外です", ""),
+        Fail("添字 -4 は長さ 3 の文字列の範囲外です", ""),
         Skip,
     ),
     (

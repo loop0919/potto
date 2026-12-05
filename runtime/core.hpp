@@ -47,8 +47,18 @@ inline constexpr std::string_view negative_float_pow = "負の数を小数で累
 inline constexpr std::string_view float_overflow = "小数があふれました";
 inline constexpr std::string_view out_of_memory = "メモリが足りません";
 
-inline Str index_out_of_range(i64 i, i64 n) {
-  return "添字 " + std::to_string(i) + " は長さ " + std::to_string(n) + " の範囲外です";
+inline constexpr std::string_view pop_empty = "空のリストから取り出せません";
+
+inline Str str_index_out_of_range(i64 i, i64 n) {
+  return "添字 " + std::to_string(i) + " は長さ " + std::to_string(n) + " の文字列の範囲外です";
+}
+inline Str list_index_out_of_range(i64 i, i64 n) {
+  return "添字 " + std::to_string(i) + " は長さ " + std::to_string(n) + " のリストの範囲外です";
+}
+// r は Python の repr。
+inline Str not_in_list(std::string_view r) { return "リストにない値です：" + Str(r); }
+inline Str unpack_count(i64 expected, i64 actual) {
+  return "値の数が合いません（" + std::to_string(expected) + " 個のところに " + std::to_string(actual) + " 個）";
 }
 inline Str bad_int(std::string_view s) { return "\"" + Str(s) + "\" は整数として読めません"; }
 inline Str bad_float(std::string_view s) { return "\"" + Str(s) + "\" は小数として読めません"; }
