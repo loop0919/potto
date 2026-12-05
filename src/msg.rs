@@ -32,6 +32,10 @@ pub fn local_before_assign(name: &str, line: usize) -> String {
 pub fn local_before_assign_help(name: &str) -> String {
     format!("外の {name} を書き換えるなら、関数の先頭に global {name} と書いてください")
 }
+/// 入れ子の def を、その def 文より前に使った（Python では UnboundLocalError）。
+pub fn used_before_def(name: &str, line: usize) -> String {
+    format!("{name} を定義する前に使っています（{line}行目で定義しています）")
+}
 /// `local_before_assign` のヒント。外の name が、外側の関数の変数のとき。
 pub fn local_before_assign_nonlocal_help(name: &str) -> String {
     format!("外の {name} を書き換えるなら、関数の先頭に nonlocal {name} と書いてください")
@@ -435,6 +439,19 @@ pub fn detail_repeated_kw(name: &str) -> String {
 /// 同じ名前の引数を2回書いた（Python では文法エラー）。
 pub fn detail_duplicate_param(name: &str) -> String {
     format!("引数 {name} が2回書かれています")
+}
+/// `global x`・`nonlocal x`（keyword）より前に、同じ関数（かモジュール）で x を使った（Python では
+/// 文法エラー）。
+pub fn detail_used_before_declaration(keyword: &str, name: &str) -> String {
+    format!("{keyword} {name} より前に {name} を使っています")
+}
+/// 同じ関数で、同じ名前に global と nonlocal の両方を書いた（Python では文法エラー）。
+pub fn detail_global_and_nonlocal(name: &str) -> String {
+    format!("{name} に global と nonlocal の両方を書いています")
+}
+/// 関数の中で `global x`・`nonlocal x`（keyword）と書いた x に、型注釈を書いた（Python では文法エラー）。
+pub fn detail_annotated_declaration(keyword: &str, name: &str) -> String {
+    format!("{keyword} の {name} には型注釈を書けません")
 }
 /// 同じ引数に、位置引数と名前つき引数の両方で値を渡した（Python では TypeError）。
 pub fn detail_arg_twice(name: &str) -> String {

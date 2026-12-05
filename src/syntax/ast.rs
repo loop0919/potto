@@ -418,46 +418,52 @@ pub fn each_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 }
 
 /// 文の並びの中のすべての式（式の中の式、if・while・for の本体の中、`input:` の配列の長さも）を、
-/// 外の式から順に f に渡す。def 文の中（既定値と本体）には入らない。文の種類を足したら、ここに
-/// 足すこと（ワイルドカードの枝を置かない）。
+/// 外の式から順に f に渡す。def 文の中（既定値と本体）には入らない。
 pub fn each_expr_in(ss: &[Stmt], f: &mut dyn FnMut(&Expr)) {
+    each_stmt_expr_in(ss, &mut |e| each_expr(e, f));
+}
+
+/// 文の並びの中の文が直接持つ式（if・while・for の本体の中の文のものも、`input:` の配列の長さも）を、
+/// 出現順に f に渡す。式の中の式は渡さない。def 文の中（既定値と本体）には入らない。文の種類を
+/// 足したら、ここに足すこと（ワイルドカードの枝を置かない）。
+pub fn each_stmt_expr_in(ss: &[Stmt], f: &mut dyn FnMut(&Expr)) {
     for s in ss {
         match &s.kind {
-            StmtKind::Expr(e) | StmtKind::Return(Some(e)) => each_expr(e, f),
+            StmtKind::Expr(e) | StmtKind::Return(Some(e)) => f(e),
             StmtKind::Assign { targets, value } => {
-                targets.iter().for_each(|t| each_expr(t, f));
-                each_expr(value, f);
+                targets.iter().for_each(&mut *f);
+                f(value);
             }
             StmtKind::AnnAssign { target, value, .. } => {
-                each_expr(target, f);
-                value.iter().for_each(|v| each_expr(v, f));
+                f(target);
+                value.iter().for_each(&mut *f);
             }
             StmtKind::AugAssign { target, value, .. } => {
-                each_expr(target, f);
-                each_expr(value, f);
+                f(target);
+                f(value);
             }
             StmtKind::If { branches, orelse } => {
                 for (c, b) in branches {
-                    each_expr(c, f);
-                    each_expr_in(&b.stmts, f);
+                    f(c);
+                    each_stmt_expr_in(&b.stmts, f);
                 }
-                orelse.iter().for_each(|b| each_expr_in(&b.stmts, f));
+                orelse.iter().for_each(|b| each_stmt_expr_in(&b.stmts, f));
             }
             StmtKind::While { cond, body } => {
-                each_expr(cond, f);
-                each_expr_in(&body.stmts, f);
+                f(cond);
+                each_stmt_expr_in(&body.stmts, f);
             }
             StmtKind::For { target, iter, body } => {
-                each_expr(target, f);
-                each_expr(iter, f);
-                each_expr_in(&body.stmts, f);
+                f(target);
+                f(iter);
+                each_stmt_expr_in(&body.stmts, f);
             }
-            StmtKind::Del(xs) => xs.iter().for_each(|x| each_expr(x, f)),
+            StmtKind::Del(xs) => xs.iter().for_each(&mut *f),
             StmtKind::Assert { test, msg } => {
-                each_expr(test, f);
-                msg.iter().for_each(|m| each_expr(m, f));
+                f(test);
+                msg.iter().for_each(&mut *f);
             }
-            StmtKind::Input(decls) => decls.iter().for_each(|d| each_expr_in_input(&d.ty, f)),
+            StmtKind::Input(decls) => decls.iter().for_each(|d| input_lens(&d.ty, f)),
             StmtKind::Return(None)
             | StmtKind::Def(_)
             | StmtKind::Break
@@ -511,13 +517,13 @@ pub fn each_def_in<'a>(ss: &'a [Stmt], f: &mut dyn FnMut(&'a Stmt, &'a FuncDef))
 }
 
 /// `input:` の配列の長さの式。
-fn each_expr_in_input(t: &InputType, f: &mut dyn FnMut(&Expr)) {
+fn input_lens(t: &InputType, f: &mut dyn FnMut(&Expr)) {
     match t {
         InputType::Array(item, len) => {
-            each_expr_in_input(item, f);
-            each_expr(len, f);
+            input_lens(item, f);
+            f(len);
         }
-        InputType::Tuple(items) => items.iter().for_each(|t| each_expr_in_input(t, f)),
+        InputType::Tuple(items) => items.iter().for_each(|t| input_lens(t, f)),
         InputType::Int | InputType::Int1 | InputType::Float | InputType::Str | InputType::Error => {
         }
     }

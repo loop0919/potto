@@ -3,11 +3,11 @@
 //! 入れ子の def の本体は、外側の関数の本体をたどり終えてから、def 文の位置で見えていたブロック
 //! （`Frame`）の中でたどる（`nested_bodies`）。外側の関数の名前は `outer_lookup` で探す。入れ子の def が
 //! 読み書きする外側の関数の変数は `note_var`・`note_write`・`note_func` で覚え、`nested_checks` が
-//! 最後に確かめる。
+//! 最後に確かめる。Python が文法エラーにする global・nonlocal の書き方は `check_declarations`。
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::{Cx, Gone, Owner, Ref, Resolver, Temp, VarId, VarKind};
+use super::{Cx, Gone, Names, Owner, Ref, Resolver, Temp, VarId, VarKind};
 use crate::msg;
 use crate::source::Span;
 use crate::syntax::ast::*;
@@ -147,7 +147,12 @@ impl<'a> Resolver<'a> {
         };
         self.edges.push((cur, d));
         if parent == cur {
-            let seen = self.own_temps();
+            // 値のない型注釈で作っただけの変数には、まだ値が入っていない（Python では NameError）。
+            let seen = self
+                .own_temps()
+                .into_iter()
+                .filter(|&t| !self.unassigned.contains(&self.find(t)))
+                .collect();
             self.outer_refs.push((d, span, seen));
         }
     }
@@ -185,6 +190,71 @@ impl<'a> Resolver<'a> {
         self.def_names.contains_key(name)
             || self.cx.nested_names.contains_key(name)
             || matches!(self.outer_lookup(name), Outer::Func(_))
+    }
+
+    /// Python が文法エラーにする global・nonlocal の書き方を確かめ（R43）、誤りのあった名前を返す。
+    /// 名前ごとに診断は1つで、次の順に1つ目を出す。`in_def` が false（モジュール直下）なら3つ目だけを
+    /// 見る（モジュール直下の nonlocal は `stmt` が nonlocal_unbound にし、global の型注釈は Python も
+    /// 通す）。
+    /// - 同じ関数で global と nonlocal の両方を書いた（後に書いた方の名前に）。
+    /// - global・nonlocal と書いた名前に型注釈を書いた（値がなくても。最初の型注釈に）。
+    /// - global・nonlocal の文より前に、同じ関数（かモジュール）でその名前を使った（読んでも
+    ///   書いても。その文の名前に）。無名関数の本体、内包表記（最初の in の式を除く）、入れ子の def の
+    ///   中は、Python と同じく数えない。
+    pub(super) fn check_declarations(
+        &mut self,
+        body: &[Stmt],
+        names: &Names,
+        in_def: bool,
+    ) -> HashSet<String> {
+        let mut decls: Vec<(&Ident, &'static str)> =
+            names.global_idents.iter().map(|n| (*n, "global")).collect();
+        if in_def {
+            decls.extend(names.nonlocals.iter().map(|n| (*n, "nonlocal")));
+        }
+        let mut bad = HashSet::new();
+        if decls.is_empty() {
+            return bad;
+        }
+        decls.sort_by_key(|(n, _)| n.span.start);
+        // 書いた名前ごとに、最初に使った位置。
+        let declared: HashSet<&str> = decls.iter().map(|(n, _)| n.name.as_str()).collect();
+        let mut first_use: HashMap<String, Span> = HashMap::new();
+        let mut note = |name: &str, at: Span| {
+            if declared.contains(name) {
+                let e = first_use.entry(name.to_string()).or_insert(at);
+                if at.start < e.start {
+                    *e = at;
+                }
+            }
+        };
+        for (name, span) in &names.assigned {
+            note(name, *span);
+        }
+        each_stmt_expr_in(body, &mut |e| scope_names(e, &mut note));
+        for &(n, _) in &decls {
+            let name = n.name.as_str();
+            if bad.contains(name) {
+                continue;
+            }
+            let same: Vec<&(&Ident, &str)> = decls.iter().filter(|(m, _)| m.name == name).collect();
+            let other = same.iter().find(|(_, k)| *k != same[0].1);
+            let annotated = names.annotated.iter().find(|(a, _)| a == name);
+            let (detail, at) = if let (true, Some((m, _))) = (in_def, other) {
+                (msg::detail_global_and_nonlocal(name), m.span)
+            } else if let (true, Some((_, at))) = (in_def, annotated) {
+                (msg::detail_annotated_declaration(same[0].1, name), *at)
+            } else if let Some(used) = first_use.get(name)
+                && let Some((m, k)) = same.iter().find(|(m, _)| used.start < m.span.start)
+            {
+                (msg::detail_used_before_declaration(k, name), m.span)
+            } else {
+                continue;
+            };
+            self.error(msg::syntax(&detail), at);
+            bad.insert(name.to_string());
+        }
+        bad
     }
 
     /// 関数の本体の `nonlocal x`（本体のどこに書いたものも、本体をたどる前に）。x は、外側の関数の
@@ -264,6 +334,24 @@ impl<'a> Resolver<'a> {
     }
 }
 
+/// 式の中の、今の関数（かモジュール）のスコープの名前を f に渡す。無名関数の本体と、内包表記の
+/// 最初の in の式より後は、Python では別のスコープなので入らない。
+fn scope_names(e: &Expr, f: &mut dyn FnMut(&str, Span)) {
+    match &e.kind {
+        ExprKind::Name(n) => f(n, e.span),
+        ExprKind::Lambda { .. } => {}
+        ExprKind::ListComp { gens, .. }
+        | ExprKind::SetComp { gens, .. }
+        | ExprKind::GenExp { gens, .. }
+        | ExprKind::DictComp { gens, .. } => {
+            if let Some(g) = gens.first() {
+                scope_names(&g.iter, f);
+            }
+        }
+        _ => children(e, &mut |x| scope_names(x, f)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{errs, run, show};
@@ -311,7 +399,16 @@ mod tests {
     fn nested_def_names() {
         assert_eq!(
             errs("def f():\n  g()\n  def g():\n    pass\n"),
-            vec!["g はこの関数の変数です（3行目で代入しています）"]
+            vec!["g を定義する前に使っています（3行目で定義しています）"]
+        );
+        // 無名関数の中でも。変数の文言は変わらない。
+        assert_eq!(
+            errs("def f():\n  h = y => g()\n  def g():\n    return 1\n  return h(0)\n"),
+            vec!["g を定義する前に使っています（3行目で定義しています）"]
+        );
+        assert_eq!(
+            errs("def f():\n  print(x)\n  x = 1\n"),
+            vec!["x はこの関数の変数です（3行目で代入しています）"]
         );
         assert_eq!(
             errs("def f():\n  def g():\n    pass\n  g = 1\n"),
@@ -424,6 +521,121 @@ mod tests {
             errs(
                 "def f():\n  def dfs(v):\n    nonlocal cnt\n    cnt += 1\n  cnt = 0\n  dfs(0)\n  return cnt\n"
             ),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn bare_annotation_does_not_assign() {
+        // 値のない型注釈は、入れ子の def から見て値を入れたことにならない（Python では NameError）。
+        assert_eq!(
+            errs("def f():\n  def g():\n    return len(a)\n  a: list[int]\n  print(g())\nf()\n"),
+            vec!["a に値が入る前に g を使っています"]
+        );
+        assert_eq!(
+            errs(
+                "def f():\n  def g():\n    return len(a)\n  a: list[int]\n  a = [1]\n  print(g())\nf()\n"
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errs(
+                "def f():\n  def g():\n    return len(a)\n  a: list[int] = []\n  print(g())\nf()\n"
+            ),
+            Vec::<String>::new()
+        );
+        // if のすべての枝で作っても、値のない枝があれば値は入っていない。
+        assert_eq!(
+            errs(
+                "def f(c):\n  def g():\n    return n\n  if c:\n    n = 1\n  else:\n    n: int\n  print(g())\nf(True)\n"
+            ),
+            vec!["n に値が入る前に g を使っています"]
+        );
+    }
+
+    #[test]
+    fn declarations_python_rejects() {
+        let syntax = |d: &str| vec![format!("書き方が正しくありません：{d}")];
+        // nonlocal より前に使う（読む・書く）。
+        assert_eq!(
+            errs("def f():\n  x = 1\n  def g():\n    print(x)\n    nonlocal x\n    x = 2\n  g()\n"),
+            syntax("nonlocal x より前に x を使っています")
+        );
+        assert_eq!(
+            errs("def f():\n  x = 1\n  def g():\n    x = 3\n    nonlocal x\n  g()\n"),
+            syntax("nonlocal x より前に x を使っています")
+        );
+        // global と nonlocal の両方（どちらが先でも）。
+        assert_eq!(
+            errs(
+                "x = 0\ndef f():\n  x = 1\n  def g():\n    global x\n    nonlocal x\n    x = 2\n  g()\n"
+            ),
+            syntax("x に global と nonlocal の両方を書いています")
+        );
+        assert_eq!(
+            errs(
+                "x = 0\ndef f():\n  x = 1\n  def g():\n    nonlocal x\n    global x\n    x = 2\n  g()\n"
+            ),
+            syntax("x に global と nonlocal の両方を書いています")
+        );
+        // 型注釈（値があってもなくても、nonlocal の前でも後でも）。
+        assert_eq!(
+            errs("def f():\n  x = 1\n  def g():\n    nonlocal x\n    x: int = 5\n  g()\n"),
+            syntax("nonlocal の x には型注釈を書けません")
+        );
+        assert_eq!(
+            errs("def f():\n  x = 1\n  def g():\n    x: int = 5\n    nonlocal x\n  g()\n"),
+            syntax("nonlocal の x には型注釈を書けません")
+        );
+        assert_eq!(
+            errs("def f():\n  x = 1\n  def g():\n    nonlocal x\n    x: int\n  g()\n"),
+            syntax("nonlocal の x には型注釈を書けません")
+        );
+        // global も同じ。モジュール直下でも、2つ目の global の前に使っても。
+        assert_eq!(
+            errs("x = 0\ndef f():\n  print(x)\n  global x\n  x = 1\nf()\n"),
+            syntax("global x より前に x を使っています")
+        );
+        assert_eq!(
+            errs("x = 1\nprint(x)\nglobal x\n"),
+            syntax("global x より前に x を使っています")
+        );
+        assert_eq!(
+            errs("x = 0\ndef f():\n  global x\n  print(x)\n  global x\nf()\n"),
+            syntax("global x より前に x を使っています")
+        );
+        assert_eq!(
+            errs("x = [0]\ndef f():\n  a = [y for y in x]\n  global x\n  return a\nprint(f())\n"),
+            syntax("global x より前に x を使っています")
+        );
+        assert_eq!(
+            errs("x = 0\ndef f():\n  s = f\"{x}\"\n  global x\n  return s\nprint(f())\n"),
+            syntax("global x より前に x を使っています")
+        );
+        assert_eq!(
+            errs("x = 0\ndef f():\n  global x\n  x: int = 5\nf()\n"),
+            syntax("global の x には型注釈を書けません")
+        );
+        // Python が通すもの：無名関数・内包表記の中・入れ子の def の中で前に使う、モジュール直下の
+        // global の型注釈。
+        assert_eq!(
+            errs("x = 0\ndef f():\n  h = y => x\n  global x\n  x = 1\n  return h(0)\nprint(f())\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errs(
+                "x = 0\ndef f():\n  a = [x for _ in range(2)]\n  global x\n  return a\nprint(f())\n"
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errs(
+                "x = 0\ndef f():\n  def g():\n    return x\n  global x\n  x = 1\n  return g()\nprint(f())\n"
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errs("global x\nx: int = 1\nprint(x)\n"),
             Vec::<String>::new()
         );
     }

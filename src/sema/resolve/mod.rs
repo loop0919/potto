@@ -81,6 +81,7 @@ pub fn resolve(module: &Module, src: &SourceFile) -> (Resolution, Vec<Diagnostic
     r.collect_defs(&module.body);
     let mut names = Names::default();
     collect_names(&module.body, &mut names);
+    let bad = r.check_declarations(&module.body, &names, false);
     r.module_assigned = names
         .assigned
         .into_iter()
@@ -95,7 +96,9 @@ pub fn resolve(module: &Module, src: &SourceFile) -> (Resolution, Vec<Diagnostic
     r.module_gone = std::mem::take(&mut r.cx.gone);
     r.module_poison = std::mem::take(&mut r.cx.poison);
     for n in std::mem::take(&mut r.module_globals) {
-        r.global_ident(n);
+        if !bad.contains(&n.name) {
+            r.global_ident(n);
+        }
     }
     for (id, f) in std::mem::take(&mut r.pending_defs) {
         r.def_body(id, f, Vec::new());
@@ -234,6 +237,9 @@ struct Resolver<'a> {
     edges: Vec<(NodeId, NodeId)>,
     /// 入れ子の def が値を入れた、外側の関数の変数。
     outer_writes: Vec<Temp>,
+    /// 値のない型注釈 `x: T` で作り、まだ値を入れていない変数（代表の番号）。入れ子の def を使う位置で、
+    /// 値が入ったとみなさない（`note_func`）。
+    unassigned: HashSet<Temp>,
     /// 入れ子の def を、それを直接含む関数の本体で使った位置と、そこで見えていた変数。
     outer_refs: Vec<(NodeId, Span, Vec<Temp>)>,
     /// 入れ子の def と、その def 文の位置で、外側の関数に見えていた変数。
@@ -264,6 +270,7 @@ impl<'a> Resolver<'a> {
             nested: HashMap::new(),
             uses: Vec::new(),
             outer_writes: Vec::new(),
+            unassigned: HashSet::new(),
             edges: Vec::new(),
             outer_refs: Vec::new(),
             def_points: Vec::new(),
@@ -520,7 +527,8 @@ impl<'a> Resolver<'a> {
         }
         // 後で定義する入れ子の def（Python では UnboundLocalError）。
         if let Some(&at) = self.cx.nested_names.get(name) {
-            self.report_local(name, at, span, false);
+            let (line, _) = self.src.line_col(at.start as usize);
+            self.error(msg::used_before_def(name, line), span);
             return None;
         }
         // 無名関数の中で、後で（またはこの文で）代入する名前。Python では呼んだときの値を読むが、
@@ -534,7 +542,7 @@ impl<'a> Resolver<'a> {
             return None;
         }
         if let Some(&first) = self.cx.locals.get(name) {
-            self.report_local(name, first, span, true);
+            self.report_local(name, first, span);
             return None;
         }
         if self.cx.poison.contains(name) {
@@ -608,15 +616,13 @@ impl<'a> Resolver<'a> {
 
     /// 関数の変数（`first` の位置で代入する）を、値が入る前に使った。`help` なら、外の変数を書き換える
     /// 書き方を添える（外側の関数の変数なら nonlocal、そうでなければ global）。
-    fn report_local(&mut self, name: &str, first: Span, span: Span, help: bool) {
+    fn report_local(&mut self, name: &str, first: Span, span: Span) {
         let (line, _) = self.src.line_col(first.start as usize);
-        let mut d = Diagnostic::error(msg::local_before_assign(name, line), span);
-        if help {
-            d = d.help(match self.outer_lookup(name) {
-                Outer::Var(_) => msg::local_before_assign_nonlocal_help(name),
-                _ => msg::local_before_assign_help(name),
-            });
-        }
+        let help = match self.outer_lookup(name) {
+            Outer::Var(_) => msg::local_before_assign_nonlocal_help(name),
+            _ => msg::local_before_assign_help(name),
+        };
+        let d = Diagnostic::error(msg::local_before_assign(name, line), span).help(help);
         self.diags.push(d);
     }
 
@@ -624,6 +630,8 @@ impl<'a> Resolver<'a> {
     fn write(&mut self, name: &str, node: NodeId, span: Span) {
         match self.visible(name) {
             Some(Visible::Var(t)) => {
+                let rep = self.find(t);
+                self.unassigned.remove(&rep);
                 self.note_write(t);
                 self.res.refs.insert(node, Ref::Var(VarId(t)));
             }
@@ -640,6 +648,8 @@ impl<'a> Resolver<'a> {
     fn aug_write(&mut self, name: &str, node: NodeId, span: Span) {
         match self.visible(name) {
             Some(Visible::Var(t)) => {
+                let rep = self.find(t);
+                self.unassigned.remove(&rep);
                 self.note_write(t);
                 self.res.refs.insert(node, Ref::Var(VarId(t)));
                 return;
@@ -657,7 +667,7 @@ impl<'a> Resolver<'a> {
         if let Some(&g) = self.cx.gone.get(name) {
             self.report_gone(name, g, span);
         } else if let Some(&first) = self.cx.locals.get(name) {
-            self.report_local(name, first, span, true);
+            self.report_local(name, first, span);
         } else {
             self.error(msg::undefined(name), span);
         }
@@ -704,11 +714,11 @@ impl<'a> Resolver<'a> {
             StmtKind::AnnAssign { target, ann, value } => {
                 if let Some(v) = value {
                     self.expr(v);
-                }
-                if value.is_none() {
+                    self.target(target);
+                } else {
                     self.bare_ann(s.span, target, ann);
+                    self.bare_target(target);
                 }
-                self.target(target);
             }
             StmtKind::AugAssign { target, value, .. } => {
                 match &target.kind {
@@ -744,8 +754,11 @@ impl<'a> Resolver<'a> {
                 if self.cx.owner == Owner::Module {
                     self.module_globals.extend(names);
                 } else {
+                    // 誤りのある名前（`check_declarations`）には何も言わない。
                     for n in names {
-                        self.global_ident(n);
+                        if !self.cx.poison.contains(&n.name) {
+                            self.global_ident(n);
+                        }
                     }
                 }
             }
@@ -797,6 +810,24 @@ impl<'a> Resolver<'a> {
             let d = Diagnostic::error(msg::bare_ann_in_loop(), span)
                 .help(msg::bare_ann_in_loop_help(name, &ann));
             self.diags.push(d);
+        }
+    }
+
+    /// 値のない型注釈 `x: T` の x。x をここで作ったか、x にまだ値が入っていなければ、値のない変数
+    /// として覚える（`Resolver::unassigned`）。
+    fn bare_target(&mut self, target: &'a Expr) {
+        let ExprKind::Name(n) = &target.kind else {
+            return self.target(target);
+        };
+        let empty = match self.visible(n) {
+            Some(Visible::Var(t)) => self.unassigned.contains(&self.find(t)),
+            Some(_) => false,
+            None => true,
+        };
+        self.target(target);
+        if empty && let Some(&Ref::Var(VarId(t))) = self.res.refs.get(&target.id) {
+            let t = self.find(t);
+            self.unassigned.insert(t);
         }
     }
 
@@ -854,6 +885,13 @@ impl<'a> Resolver<'a> {
                     .collect();
                 let Some(rest) = rest else { continue };
                 let rep = self.find(*first);
+                // どれかの枝が値のない型注釈で作っただけなら、まとめた変数にも値は入っていない。
+                let empty = std::iter::once(*first)
+                    .chain(rest.iter().copied())
+                    .any(|t| self.unassigned.contains(&self.find(t)));
+                if empty {
+                    self.unassigned.insert(rep);
+                }
                 for t in std::iter::once(*first).chain(rest) {
                     let t = self.find(t);
                     self.unhoist(t);
@@ -930,27 +968,32 @@ impl<'a> Resolver<'a> {
     fn def_body(&mut self, id: NodeId, f: &'a FuncDef, outer: Vec<Frame>) {
         let mut names = Names::default();
         collect_names(&f.body.stmts, &mut names);
+        // Python が文法エラーにする global・nonlocal の名前は、以降何も言わない名前にする。
+        let bad = self.check_declarations(&f.body.stmts, &names, true);
         let mut cx = Cx::new(Owner::Def(id));
         cx.outer = outer;
-        for (name, span) in names.defs {
-            cx.nested_names.entry(name).or_insert(span);
+        for (name, span) in &names.defs {
+            cx.nested_names.entry(name.clone()).or_insert(*span);
         }
-        cx.globals = names.globals;
+        cx.globals = names.globals.difference(&bad).cloned().collect();
+        cx.poison = bad;
         self.cx = cx;
         let top = self.new_scope(ScopeKind::Top, f.body.stmts.first());
         self.cx.scopes.push(top);
         let nonlocals: HashSet<&str> = names.nonlocals.iter().map(|n| n.name.as_str()).collect();
-        for (name, span) in names.assigned {
-            if !self.cx.globals.contains(&name)
+        for (name, span) in &names.assigned {
+            if !names.globals.contains(name)
                 && !nonlocals.contains(name.as_str())
-                && !self.func_named(&name)
+                && !self.func_named(name)
             {
-                self.cx.locals.entry(name).or_insert(span);
+                self.cx.locals.entry(name.clone()).or_insert(*span);
             }
         }
         self.params(f.params.iter().map(|p| &p.name));
         for n in names.nonlocals {
-            self.nonlocal_ident(n);
+            if !self.cx.poison.contains(&n.name) {
+                self.nonlocal_ident(n);
+            }
         }
         self.stmts(&f.body.stmts);
         self.nested_bodies();
@@ -1103,8 +1146,12 @@ impl<'a> Resolver<'a> {
 struct Names<'a> {
     /// 代入される名前（位置つき、出現順）。
     assigned: Vec<(String, Span)>,
+    /// 型注釈を書いた代入先の名前（値のないものも。位置つき、出現順）。
+    annotated: Vec<(String, Span)>,
     /// global と書いた名前。
     globals: HashSet<String>,
+    /// global と書いた名前（出現順）。
+    global_idents: Vec<&'a Ident>,
     /// nonlocal と書いた名前（出現順）。
     nonlocals: Vec<&'a Ident>,
     /// def 文の名前と、その位置（出現順）。
@@ -1121,9 +1168,13 @@ fn collect_names<'a>(stmts: &'a [Stmt], out: &mut Names<'a>) {
                     target_names(t, &mut out.assigned);
                 }
             }
-            StmtKind::AnnAssign { target, .. } | StmtKind::AugAssign { target, .. } => {
-                target_names(target, &mut out.assigned)
+            StmtKind::AnnAssign { target, .. } => {
+                target_names(target, &mut out.assigned);
+                if let ExprKind::Name(n) = &target.kind {
+                    out.annotated.push((n.clone(), target.span));
+                }
             }
+            StmtKind::AugAssign { target, .. } => target_names(target, &mut out.assigned),
             StmtKind::For { target, body, .. } => {
                 target_names(target, &mut out.assigned);
                 collect_names(&body.stmts, out);
@@ -1146,6 +1197,7 @@ fn collect_names<'a>(stmts: &'a [Stmt], out: &mut Names<'a>) {
                 for n in names {
                     out.globals.insert(n.name.clone());
                 }
+                out.global_idents.extend(names);
             }
             StmtKind::Nonlocal(names) => out.nonlocals.extend(names),
             StmtKind::Def(f) => out.defs.push((f.name.name.clone(), f.name.span)),
