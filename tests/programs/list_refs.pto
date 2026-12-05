@@ -1,0 +1,35 @@
+# expect: python
+# 読んだ要素を持ったまま次の値を評価する式（参照で持つか、コピーするか）
+dp = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
+i = 0
+j = 0
+k = 1
+print(dp[i][j + 1][k] + dp[i][j][k], dp[i + 1][j][k] * dp[i][j + 1][k - 1])
+
+
+def run(g, i, j, k, m):
+    return g[i][k + 1][j] + (m + 1)
+
+
+print(run(dp, 1, 0, 0, 2))
+
+# 行の文字列は参照で持つ
+s = ["ab", "cd"]
+w = [["ab", "cd"], ["ef", "gh"]]
+print(s[i][j + 1], s[i + 1][j + 1], w[i][j][j + 1], w[i][j + 1][k + 0], w[i + 1][j + 1][k])
+
+# 内側の添字の関数がモジュールの変数に別のリストを入れても、元のリストの要素を使う
+h = [[1, 2], [3, 4]]
+
+
+def rebind():
+    global h
+    h = [[9, 9], [9, 9]]
+    return 1
+
+
+def pick(j, m):
+    return h[rebind()][j] + (m + 1)
+
+
+print(pick(0, 2), h)

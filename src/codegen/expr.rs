@@ -191,7 +191,7 @@ impl<'a> Gen<'a> {
             } else {
                 let later: Vec<&Expr> = items[i + 1..].iter().map(|(x, _)| *x).collect();
                 let ty = cpp_type(self.ty(e));
-                let decl = if self.can_hold_element_ref(e, &later) {
+                let decl = if self.can_hold_element_ref(e, &code, &later) {
                     format!("const {ty}&")
                 } else {
                     ty

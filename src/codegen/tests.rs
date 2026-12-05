@@ -28,6 +28,20 @@ fn element_copies(cpp: &str, ty: &str) -> usize {
         .count()
 }
 
+/// `… & t_N = 初期化;` のうち、初期化の式に文の式 `({ … })` があるものの数。参照が文の式の中の
+/// 一時的な値を指しうる（解放後の読み出しや、g++ の -Wdangling-reference になる）。
+fn refs_into_statement_exprs(cpp: &str) -> usize {
+    cpp.match_indices("& t_")
+        .filter(|(i, _)| {
+            let rest = cpp[i + 4..].trim_start_matches(|c: char| c.is_ascii_digit());
+            let Some(init) = rest.strip_prefix(" = ") else {
+                return false;
+            };
+            init[..init.find(';').unwrap_or(init.len())].contains("({")
+        })
+        .count()
+}
+
 #[test]
 fn element_read_is_not_copied() {
     // s[i] の行をコピーせずに参照で持って、j + 1 を評価する（2000×2000 の盤面で時間切れにしない）。
@@ -49,4 +63,22 @@ fn element_read_is_copied_when_unsafe() {
     // 関数の結果の要素は、文の終わりで消える一時的なリストを指すので、参照で持たない。
     let src = "def f():\n    return [\"ab\"]\n\n\nj = 0\nprint(f()[0][j + 1])\n";
     assert_eq!(element_copies(&build(src), "pt::Str"), 1);
+}
+
+#[test]
+fn element_ref_only_to_plain_chain() {
+    // 3次元の dp。dp[i][j + 1] は文の式の中で読むので、dp[i][j + 1][k] は参照で持たない。
+    let src =
+        "dp = [[[1, 2], [3, 4]]]\ni = 0\nj = 0\nk = 1\nprint(dp[i][j + 1][k] + dp[i][j][k])\n";
+    let cpp = build(src);
+    assert_eq!(refs_into_statement_exprs(&cpp), 0, "{cpp}");
+    // 内側の添字の関数が変数に別のリストを入れる。参照は、文の式の中にだけあるリストを指す。
+    let src = "g = [[1, 2], [3, 4]]\n\n\ndef f():\n    global g\n    g = [[9, 9], [9, 9]]\n    return 1\n\n\ndef run(j, m):\n    return g[f()][j] + (m + 1)\n\n\nprint(run(0, 2))\n";
+    let cpp = build(src);
+    assert_eq!(refs_into_statement_exprs(&cpp), 0, "{cpp}");
+    assert!(!cpp.contains("const pt::i64& t_"), "{cpp}");
+    // 文の式にならなくても、def した関数を呼ぶ要素の読み出しは参照で持たない。
+    let src = "def f():\n    return 0\n\n\ndef run(a: list[list[int]], m: int):\n    return a[f()][0] + (m + 1)\n\n\nprint(run([[1]], 2))\n";
+    let cpp = build(src);
+    assert!(!cpp.contains("const pt::i64& t_"), "{cpp}");
 }
