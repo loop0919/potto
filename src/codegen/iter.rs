@@ -69,6 +69,22 @@ pub(super) fn elem_from_result(b: BuiltinCall, ty: &Type, i: usize) -> Type {
 }
 
 impl<'a> Gen<'a> {
+    /// 名前つき引数 `key=` の値と `reverse=` の値（bool にしたもの。なければ false）を読む式
+    /// （`sorted`・`min`・`max`・`a.sort`）。codes は args と同じ順の、引数の値を読む式。名前で探す。
+    pub(super) fn key_reverse(&self, args: &[Arg], codes: &[String]) -> (Option<String>, String) {
+        let at = |name: &str| {
+            args.iter()
+                .position(|a| matches!(a, Arg::Keyword(k, _) if k.name == name))
+        };
+        let key = at("key").map(|i| codes[i].clone());
+        let reverse = match at("reverse") {
+            Some(i) if *self.ty(arg_expr(&args[i])) == Type::Bool => codes[i].clone(),
+            Some(i) => format!("pt::truthy({})", codes[i]),
+            None => "false".to_string(),
+        };
+        (key, reverse)
+    }
+
     /// 繰り返しを作る・受け取る組み込み関数の呼び出し e（`BuiltinCall::List` から `Range` まで）。引数は
     /// 書いた順に1回ずつ評価し、runtime/iter.hpp の関数に渡す。リストを受け取る `list(a)` は複製、
     /// `tuple(a)` は list.hpp の `to_vtuple`、辞書を受け取る `dict(d)` は複製にする。
@@ -91,18 +107,7 @@ impl<'a> Gen<'a> {
         let items: Vec<(&Expr, Use)> = xs.iter().map(|x| (*x, Use::Once)).collect();
         let (pre, c) = self.seq(&items);
         let (x, xt) = (&c[0], self.ty(xs[0]));
-        // 名前つき引数の値を読む式。
-        let kw = |name: &str| {
-            args.iter()
-                .position(|a| matches!(a, Arg::Keyword(k, _) if k.name == name))
-                .map(|i| (c[i].clone(), self.ty(xs[i])))
-        };
-        let (key, reverse) = (kw("key"), kw("reverse"));
-        let reverse = match reverse {
-            Some((r, Type::Bool)) => r,
-            Some((r, _)) => format!("pt::truthy({r})"),
-            None => "false".to_string(),
-        };
+        let (key, reverse) = self.key_reverse(args, &c);
         // map・filter の繰り返しの要素の型は、関数の引数の型。
         let elems: Vec<Type> = match (b, xt) {
             (C::Map | C::Filter, Type::Func(ps, _)) => std::iter::once(Type::Int)
@@ -117,12 +122,12 @@ impl<'a> Gen<'a> {
             C::Dict if matches!(xt, Type::Dict(..)) => format!("{x}.copy()"),
             C::Dict => format!("pt::to_dict({})", src(0)),
             C::Sorted => match key {
-                Some((k, _)) => format!("pt::sorted_by({}, {k}, {reverse})", src(0)),
+                Some(k) => format!("pt::sorted_by({}, {k}, {reverse})", src(0)),
                 None => format!("pt::sorted({}, {reverse})", src(0)),
             },
             C::MinIter | C::MaxIter => {
                 let f = if b == C::MinIter { "min_by" } else { "max_by" };
-                let (k, _) = key.expect("key= は上で扱った");
+                let k = key.expect("key= は上で扱った");
                 format!("pt::{f}({}, {k})", src(0))
             }
             C::Map => {

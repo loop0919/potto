@@ -254,22 +254,10 @@ impl<'a> Gen<'a> {
             L::Index => format!("{r}.index({})", c[1]),
             L::Count => format!("{r}.count({})", c[1]),
             // 名前つき引数は key= と reverse=（名前で探す）。
-            L::Sort => {
-                let kw = |name: &str| {
-                    args.iter()
-                        .position(|a| matches!(a, Arg::Keyword(k, _) if k.name == name))
-                        .map(|i| (c[i + 1].clone(), self.ty(xs[i])))
-                };
-                let reverse = match kw("reverse") {
-                    Some((r, Type::Bool)) => r,
-                    Some((r, _)) => format!("pt::truthy({r})"),
-                    None => "false".to_string(),
-                };
-                match kw("key") {
-                    Some((key, _)) => format!("pt::sort_by({r}, {key}, {reverse})"),
-                    None => format!("{r}.sort({reverse})"),
-                }
-            }
+            L::Sort => match self.key_reverse(args, &c[1..]) {
+                (Some(key), reverse) => format!("pt::sort_by({r}, {key}, {reverse})"),
+                (None, reverse) => format!("{r}.sort({reverse})"),
+            },
             L::Reverse => format!("{r}.reverse()"),
             L::Copy => format!("{r}.copy()"),
             L::Clear => format!("{r}.clear()"),
