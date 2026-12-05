@@ -89,11 +89,14 @@ class List {
     if (i > n) i = n;
     v().insert(v().begin() + static_cast<std::ptrdiff_t>(i), {std::move(x)});
   }
-  // a.extend(a) も可。
+  // a.extend(a) も可。reserve で大きさをちょうどに決めると、繰り返したときに容量が倍々に増えず遅くなるので使わない。
   void extend(const List& b) const {
-    const std::size_t n = b.v().size();
-    v().reserve(v().size() + n);
-    for (std::size_t j = 0; j < n; ++j) v().push_back(b.v()[j]);
+    if (box_ == b.box_) {
+      const std::size_t n = v().size();
+      for (std::size_t j = 0; j < n; ++j) v().push_back(v()[j]);
+    } else {
+      v().insert(v().end(), b.v().begin(), b.v().end());
+    }
   }
   // del a[i]。
   void erase(i64 i) const {

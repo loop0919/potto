@@ -51,6 +51,17 @@ static void list_basic() {
   CHECK(c.len() == 0 && !pt::truthy(c));
 }
 
+// 1要素の extend を繰り返しても、append と同じ程度の時間で終わる（容量を倍々に増やす）。
+static void extend_loop() {
+  pt::List<i64> a;
+  const pt::List<i64> one{7};
+  const auto t0 = std::chrono::steady_clock::now();
+  for (i64 i = 0; i < 200000; ++i) a.extend(one);
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  CHECK(a.len() == 200000 && a.get(-1) == 7);
+  CHECK(ms < 1000);
+}
+
 static void list_compare_and_add() {
   CHECK((pt::List<i64>{1, 2} < pt::List<i64>{1, 2, 0}) && (pt::List<i64>{2} > pt::List<i64>{1, 9}));
   CHECK((pt::List<i64>{1, 2} == pt::List<i64>{1, 2}) && (pt::List<i64>{1} != pt::List<i64>{1, 1}));
@@ -127,6 +138,7 @@ static void unpack() {
 
 int main() {
   list_basic();
+  extend_loop();
   list_compare_and_add();
   list_repr();
   list_bool_reference();
