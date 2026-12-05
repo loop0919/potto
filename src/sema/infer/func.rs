@@ -240,21 +240,32 @@ impl<'a> Infer<'a> {
             self.error(msg::arg_count(name, given + missing, given), e.span);
             return self.bad_call(&params);
         }
+        let filled: Vec<(Type, Span)> = filled.into_iter().flatten().collect();
         let mut ok = true;
-        for ((t, span), want) in filled.into_iter().flatten().zip(&params) {
-            if self.is_poisoned(&t) {
+        for ((t, span), want) in filled.iter().zip(&params) {
+            if self.is_poisoned(t) {
                 // 誤りのある引数からは、引数の型を決めない。
                 self.mark_poison(want);
                 ok = false;
-            } else if let Err(err) = self.store.unify(want, &t, span) {
-                // 副ラベルは、引数の型が決まった場所（型注釈、既定値、先に呼んだときの引数など）。
-                let origin = self.store.origin(want);
-                self.mismatch(&err.left, &err.right, span, origin);
-                ok = false;
+            } else {
+                // 毒の引数（本体の誤りで型が決まらない）に渡した値は、決まっていない部分も毒にする。
+                let quiet = self.is_poisoned(want);
+                if let Err(err) = self.store.unify(want, t, *span) {
+                    // 副ラベルは、引数の型が決まった場所（型注釈、既定値、先に呼んだときの引数など）。
+                    let origin = self.store.origin(want);
+                    self.mismatch(&err.left, &err.right, *span, origin);
+                    ok = false;
+                } else if quiet {
+                    self.mark_poison(t);
+                }
             }
         }
         if !ok {
-            return self.poison();
+            // 渡した値（無名関数の引数など）と def の引数の型の決まっていない部分を毒にする。
+            for (t, _) in &filled {
+                self.mark_poison(t);
+            }
+            return self.bad_call(&params);
         }
         // 使わない関数を呼ぶのは、使わない関数の本体だけ（そのコードは Checked に入れない）。
         if let Some(func) = func {

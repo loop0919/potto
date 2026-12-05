@@ -2604,3 +2604,26 @@ fn function_value_positions() {
         vec!["型が合いません：int と float"]
     );
 }
+
+#[test]
+fn function_value_cascades() {
+    // 無名関数を入れた値の単一化に失敗したら、両側の決まっていない部分を毒にする（診断は1つ）。
+    assert_eq!(
+        errs("def apply(f, x):\n    return f(x)\n\n\nprint(apply(1, x => x))\n"),
+        vec!["型が合いません：(?) => ? と int"]
+    );
+    assert_eq!(
+        errs("n = 1\nn = x => x\n"),
+        vec!["n は int の変数なので、(?) => ? は入れられません"]
+    );
+    // 名前解決が誤りを出した変数への代入。
+    assert_eq!(
+        errs("def g(f):\n    global h\n    h = f\n\n\ng(x => x)\n"),
+        vec!["h は定義されていません"]
+    );
+    // 本体が毒の無名関数の引数。
+    assert_eq!(
+        errs("def h():\n    f = x => x + k\n    return f(1)\n\n\nprint(h())\n"),
+        vec!["k は定義されていません"]
+    );
+}

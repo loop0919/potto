@@ -109,6 +109,12 @@ impl Infer<'_> {
             ps.push(t);
         }
         let r = self.expr(body);
+        if self.is_poisoned(&r) {
+            // 本体が誤りなら、引数の型も決まらない（unresolved を重ねない）。
+            for p in &ps {
+                self.mark_poison(p);
+            }
+        }
         Type::Func(ps, Box::new(r))
     }
 

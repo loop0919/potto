@@ -94,7 +94,8 @@ impl Infer<'_> {
         match &target.kind {
             ExprKind::Name(_) => {
                 let Some(Ref::Var(v)) = self.res.refs.get(&target.id).copied() else {
-                    // 名前解決がエラーを出した。
+                    // 名前解決がエラーを出した。値の型の決まっていない部分は、もう決まらない。
+                    self.mark_poison(t);
                     let p = self.poison();
                     self.record(target.id, target.span, p);
                     return;
@@ -123,6 +124,9 @@ impl Infer<'_> {
         let Err(err) = self.store.unify(vt, t, at) else {
             return;
         };
+        // 両側の決まっていない部分（無名関数の引数など）に、unresolved を重ねない。
+        self.mark_poison(vt);
+        self.mark_poison(t);
         if quiet {
             return;
         }
