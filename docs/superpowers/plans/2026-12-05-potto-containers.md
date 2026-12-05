@@ -23,6 +23,7 @@
 | 型 `list`・`dict`・`set`・`tuple[T, ...]`・関数・繰り返し、それらの型注釈 | 2 |
 | ランタイムのリスト・辞書・集合と表示 | 3, 4 |
 | リストの式と文、メソッド、型の決まらない呼び出しの扱い | 5, 6 |
+| 関数ごとに型を1つにする（2026-12-05 の作者の決定） | 6B |
 | 辞書と集合 | 7 |
 | `list`・`tuple`・`set`・`dict`・`sorted`・`sum`・`min`・`max`・`any`・`all`・`enumerate`・`zip`・`reversed`・値としての `range` | 8 |
 | スライス | 9 |
@@ -42,13 +43,13 @@
 
 1. 繰り返しの値（`map`・`filter`・`zip`・`enumerate`・`reversed`・`for` の外の `range`・`d.keys()`・`d.values()`・`d.items()`・ジェネレータ式）は、`for`、`list()` などの関数、`print(*...)`、`in`、分解（`n, m = map(int, input().split())`）にそのまま渡す。変数に入れるとエラーにする（Python のイテレータは一度しか回せず、取っておく書き方は誤答のもとになるため）。
 2. 関数の値（無名関数、def の名前、`int` などの組み込み関数の名前）は、引数に渡すか、一度だけ代入する変数に入れて使う。リストに入れたり、戻り値にしたりはできない。C++ のラムダが、なくなった変数を指さないようにするためである。
-3. 無名関数と入れ子の def は、型を1つに決める（呼び出しごとには変えない）。モジュール直下の def は、計画1のまま呼び出しごとに型が決まる。
+3. 無名関数と入れ子の def も、モジュール直下の def と同じく、型を1つに決める。（2026-12-05 に作者が「関数ごとに1つの型」を選んだ。設計書の「型」の節。モジュール直下の def は Task 6B で1つの型にする）
 4. 空のリスト・辞書・集合の要素の型が最後まで決まらなければ int にする。要素が1つも入らないので、出力は変わらない。
 5. `tuple(a)` は長さの決まらないタプル `tuple[int, ...]` になる。決まった長さのタプル（`tuple[int, int]`）とは別の型である。
 6. 集合の演算の結果の順：`a | b` は a の順の後に b にだけある要素、`a & b` と `a - b` は a の順、`a ^ b` は a にだけある要素の後に b にだけある要素。
 7. `d.get(k)`（既定値なし）は使えない。None を値として持てないため（設計書の「型」の節）。
 8. 辞書にないキーの読み出しは、build でも止める。探して見つからなかったときに返せる値がなく、検査に費用もかからないため。分解の数の違いと、スライスの step の 0 も同じ理由で build でも止める。
-9. 引数の型が決まらないまま止まった関数の呼び出しは、今わかっている型で検査を始める（`x = []; add(x)` で `add` の中の `append` から `x` の型が決まる）。
+9. （取りやめ。Task 6 で入れたが、Task 6B で関数ごとに型を1つにしたので、型の決まらない呼び出しを後回しにする仕組みは要らない。`x = []; add(x)` の x の型は、add の引数の型との単一化で決まる）
 10. 入れ子の def から、後で定義する入れ子の def は呼べない。自分自身、前に定義した入れ子の def、外側の def、モジュール直下の def は呼べる。
 11. f 文字列の書式は、fill・align・符号・`#`・`0`・幅・`,`・`_`・`.精度` と、型 `d b o x X e E f F g G % s` を扱う。float に型を書かずに精度だけを書く書式（`{x:.3}`）と、bool への空でない書式は使えない。
 12. 文字列のメソッドと書式の幅は、str をバイト列とする計画1の判断に従う。大文字・小文字・数字・英字として扱うのは ASCII だけで、幅もバイトで数える。
@@ -546,6 +547,60 @@ assert_eq!(errs("a = [1]\na.append(\"x\")\n"), vec!["型が合いません：int
 
 ---
 
+### Task 6B: 関数ごとに型を1つにする
+
+作者の決定（2026-12-05）：関数の型は、関数ごとに1つに決まる（設計書の「型」の節）。計画1の「呼び出しごとのインスタンス」と、Task 6 の型の決まらない呼び出しの仕組みを取り除く。
+
+**Files:**
+- Modify: `src/sema/infer/{func,mod,expr}.rs`、`src/sema/checked.rs`、`src/codegen/{mod,expr,names}.rs`、`src/msg.rs`（使わなくなった文言を消す）、`src/sema/infer/tests.rs`、`src/codegen/tests.rs`
+- Modify: 引数の型の違う呼び出しや、インスタンスの数に頼る今のテストとプログラム（`tests/programs/` の `.pto`）
+- Test: `tests/programs/one_type_per_def.pto`（`# expect: python`）
+
+**Interfaces:**
+- Consumes: Task 6 の `elem_default_round`・`Rule::Method`・`calls_user`（R13）。
+- Produces:
+  - `DefInfo` に、引数ごとの型と戻り値の型を持たせる（`collect_defs` で作る。型注釈があればその型、なければ新しい型変数）。既定値の定数の型は、渡されたかどうかにかかわらず、引数の型と単一化する（`def f(a, k=0)` の k は int）。
+  - def の本体は1回だけ、def 文の位置（`def_stmt`）で、その def の slot で検査する。引数の変数を引数の型と単一化する。
+  - 呼び出しは、今と同じく位置引数・名前つき引数・既定値の順に埋め、埋めた型を def の引数の型と1つずつ単一化する。合わなければ `mismatch`（主ラベルは呼び出しの引数、副ラベルは引数の型が決まった場所）。式の型は def の戻り値の型。保留しない（`Rule::UserCall` を消す）。
+  - 使う関数：モジュール直下のコードから、`Ref::Func` の参照（呼び出し。Task 11 からは値としての参照も）をたどって届く def。def の本体ごとに参照を集め、幅優先でたどる。使う関数の slot は `report_unresolved` が true。使わない関数の slot は false で、診断は出すが「型が決まりません」は出さず、C++ も作らない（計画1の呼ばれない関数と同じ扱い）。`fall_off_end` の型変数の例外（R16）は、使わない関数の slot でだけ残す。
+  - `solve(None)` は `solve_round` → `default_round` → `elem_default_round`。どれかが進めば初めから解き直す。
+  - `checked.rs`：`Checked::instances: Vec<Instance>` を `Checked::functions: Vec<Function>`（def 文の順。使う関数だけ）に、`OpImpl::Call { instance }` を `OpImpl::Call { func: usize }`（`functions` の番号）にする。`Function { def, params, ret, body }`。
+  - 生成：使う def ごとに C++ の関数を1つ作る。名前は今の `func_name(name, index)` のまま（index は `functions` の番号）。
+  - 消すもの：`force_round`（strict と any）、`fitting_instance`・`fits`・`in_call_chain`・`has_open_instance`・`signatures`、`MAX_INSTANCES`・`MAX_RAW_INSTANCES`・`MAX_KEY_SIZE`・`MAX_DEPTH`（本体を入れ子で検査しなくなる）、`merge_instances`・`renumber_calls`、インスタンスの本体の診断に添えた呼び出しの副ラベル（`call_labels`・`add_call_labels`・`msg::call_site`）、`check_uncalled`。使わなくなる文言も `msg.rs` から消す。
+
+- [ ] **Step 1: 失敗するテストを書く**
+
+```rust
+// 作者の決定：関数ごとに型を1つに決める（設計書の「型」の例）
+assert_eq!(errs("def first(a):\n    return a[0]\nx = first([1])\ny = first([\"a\"])\n"), vec!["型が合いません：int と str"]);
+assert_eq!(types("def first(a):\n    return a[0]\nx = first([1])\ny = first([2])\n"), "x: int\ny: int");
+assert_eq!(errs("def f(a, k=0):\n    return a + k\nf(1, \"x\")\n"), vec!["型が合いません：int と str"]);
+// 型の決まらない呼び出しを後回しにしていた例も、その場で決まる
+assert_eq!(types("x = []\ndef add(a):\n    a.append(1)\nadd(x)\n"), "x: list[int]");
+let rec = "def f(a, n):\n    a.append(1)\n    if n > 0:\n        f([], n - 1)\n    return\nf([5], 3)\n";
+assert!(errs(rec).is_empty());
+let never = "def f(a, n):\n    if n > 0:\n        f([], n - 1)\n    return\nf([], 3)\n"; // 要素は int（判断4）
+assert!(errs(never).is_empty());
+// Task 6 の既知の限界だった形も通る（Python も通る）
+assert!(errs("def f(n):\n    return n + 1.5\nx = []\nfor v in x:\n    print(f(v + v))\n").is_empty());
+// 使わない関数は、型が決まらなくても誤りにせず、C++ も作らない
+assert!(errs("def g(a):\n    return a\n").is_empty());
+assert!(errs("def g(a):\n    return h(a)\ndef h(b):\n    return b\n").is_empty());
+```
+
+`first` の誤りの副ラベルが、先に型を決めた `first([1])` の `[1]` を指すことも、計画1の副ラベルのテストと同じ書き方で確かめる。生成のテスト：使わない def の C++ の関数がないこと。相互再帰の2つの def が、それぞれ1つずつの C++ の関数になること。
+
+`tests/programs/one_type_per_def.pto`（`# expect: python`）：新しい `[]` を渡して再帰するバックトラック（`build([], n - 1, out)`）、`x = []` を関数で埋める、相互再帰、同じ型で何か所からも呼ぶ関数、既定値つきの引数。
+
+今のテストのうち、1つの def を違う型で呼ぶもの（Task 5 の `first` の例など）は、誤りになることを確かめるテストに書き換えるか、同じ型で呼ぶように直す。インスタンスの数を数えるテストは、`functions` の数（使う def の数）を数えるように直す。`list_undecided_calls.pto` のうち、違う型で呼ぶ形（u1 の形と `main()` の版）は、同じ型の形に直す。
+
+- [ ] **Step 2: 失敗を確かめる** — `cargo test --lib infer`
+- [ ] **Step 3: 実装する**
+- [ ] **Step 4: 通ることを確かめる** — `cargo test`、clippy、fmt、リストのプログラムを ASan/UBSan で
+- [ ] **Step 5: コミット** — `refactor: 関数ごとに型を1つに決める`
+
+---
+
 ### Task 7: 辞書と集合
 
 **Files:**
@@ -758,11 +813,11 @@ assert_eq!(errs("x = \",\".join([1])\n"), vec!["型が合いません：str と 
 - Produces:
   - 無名関数 `x => e` の型は `Func`。引数は新しい型変数で、本体はそのコードの中で検査する（型は1つ。判断3）。引数は `VarKind::Param`、持ち主は無名関数を書いたコードの持ち主にする（`Global` にしない）。
   - 値として使う名前：
-    - def の名前は `Func`（引数は新しい型変数）。`Rule::FuncRef { def: NodeId, caller: usize }`（引数は `Func` の引数の型、結果は戻り値の型）が、引数の型が決まったらインスタンスを選ぶか作る。`OpImpl::FuncRef { instance: usize }` を名前の式の id に入れる。
+    - def の名前は、その def の型（Task 6B の引数の型と戻り値の型）の `Func`。`OpImpl::FuncRef { func: usize }`（`Checked::functions` の番号）を名前の式の id に入れる。値として参照した def も、Task 6B の「使う関数」に数える。
     - 組み込み関数の名前は、`int`・`float`・`str`・`bool`・`len`・`abs`・`ord`・`chr`・`sum`・`sorted`・`list`・`tuple`・`set`・`min`・`max` だけ。`Rule::BuiltinRef(Builtin)` が、1引数の呼び出しと同じ規則で戻り値の型を決める。`OpImpl::BuiltinRef(BuiltinCall)`。ほかの組み込み関数は `unsupported("この関数を値として使うこと")`、`str.lower` などは `unsupported("メソッドを値として使うこと")`。
   - `Func` の型の変数の呼び出しは、変数の型を `Func(引数の型, 新しい型変数)` と単一化する。`OpImpl::CallValue`（呼び出しの式の id）。名前つき引数は `unknown_kw`。
   - `Builtin::{Map, Filter}`・`BuiltinCall::{Map, Filter}`。`map` は繰り返し1つ以上を受け取る。`sort`・`sorted`・`min`・`max` は `key=`（`(T) => K`。K は並べられる型）と、`sort`・`sorted` は `reverse=` も受け取る。
-  - `fn check_func_values(&mut self)`（型がすべて決まった後）：`Func` の型が、リスト・辞書・集合・タプル・可変長タプル・`Iterator` の要素、`Func` の戻り値、インスタンスの戻り値、`Global` の変数のどこかにあれば `func_escape`。`Func` の型の変数（引数を含む）への代入が2か所以上あっても `func_escape`（引数は呼び出しで入るので、本体での代入が1つでもあれば）。
+  - `fn check_func_values(&mut self)`（型がすべて決まった後）：`Func` の型が、リスト・辞書・集合・タプル・可変長タプル・`Iterator` の要素、`Func` の戻り値、def の戻り値、`Global` の変数のどこかにあれば `func_escape`。`Func` の型の変数（引数を含む）への代入が2か所以上あっても `func_escape`（引数は呼び出しで入るので、本体での代入が1つでもあれば）。
   - 生成：無名関数は `[&](P1 v_a) -> R { return ...; }`。`Func` の型の変数と引数は `std::function`。組み込み関数と def の名前は、それを呼ぶラムダにする。関数の値を通した呼び出しは、利用者の関数の呼び出しとして扱う（`calls_user` が true）。
   - ランタイム：`map_iter(f, its...)`、`filter_iter(f, it)`、`sort_by(const List<T>&, F key, bool reverse)`、`sorted_by(S&&, F key, bool reverse)`、`min_by(S&&, F key)`、`max_by(S&&, F key)`。`key` は要素ごとに先頭から1回ずつ呼んでから、`std::stable_sort` で並べる。`min_by`・`max_by` は同じ値なら最初のもの。
 
@@ -787,7 +842,7 @@ assert_eq!(errs("for x in map(print, [1]):\n    pass\n"), vec!["この関数を�
 
 `tests/programs/sort_key.pto` と `.out`（`.out` は `=>` を `lambda` に直した Python で作る）：同じキーの要素がある `sorted(a, key=x => x[0])` と `reverse=True`、`key` に `print` する def を渡して呼ぶ順を出す、タプルのリストとリストのリストの `sort()`、`sorted(s, key=...)`、`min`・`max` の `key=` で同じ値が複数ある場合、`a.sort(key=..., reverse=True)`、`min(a, b, key=abs)`。
 
-`tests/programs/func_values.pto` と `.out`：変数を取り込む無名関数、`def apply(f, x): return f(x)` に無名関数・def の名前・`len` を渡す、`(x => x + 1)(2)`、引数2つの無名関数、`map` に繰り返し2つ、`filter`、関数の中で引数の関数を呼ぶ再帰。
+`tests/programs/func_values.pto` と `.out`：変数を取り込む無名関数、`def apply(f, x): return f(x)` に、同じ型 `(int) => int` の無名関数と def の名前を渡す（関数ごとに型は1つなので、`len` は別の `def apply_len(f, a): return f(a)` に渡す）、`(x => x + 1)(2)`、引数2つの無名関数、`map` に繰り返し2つ、`filter`、関数の中で引数の関数を呼ぶ再帰。
 
 `tests/programs/python_input.pto`（`# expect: python`）と `.in`：
 
