@@ -347,10 +347,13 @@ impl Parser {
         }
     }
 
+    /// 呼び出しの引数。括弧のないジェネレータ式（`sum(x for x in a)`）は、ただ1つの引数のときだけ
+    /// 書ける（Python と同じく、後ろに `,` も置けない）。
     fn parse_args(&mut self) -> Vec<Arg> {
         let mut args = Vec::new();
         let mut seen_keyword = false;
         while !self.at_op(Op::RParen) && !self.at_end_of_line() {
+            let mut bare_genexp = None;
             let keyword = matches!(self.peek(), TokenKind::Name(_))
                 && self.peek_at(1) == &TokenKind::Op(Op::Assign);
             let prefixed = matches!(self.peek(), TokenKind::Op(Op::Assign | Op::Star));
@@ -374,6 +377,7 @@ impl Parser {
                 if self.at_kw(Keyword::For) {
                     let gens = self.parse_comprehensions();
                     let span = e.span.to(self.prev_span());
+                    bare_genexp = Some(span);
                     Arg::Positional(self.mk(
                         span,
                         ExprKind::GenExp {
@@ -385,8 +389,15 @@ impl Parser {
                     Arg::Positional(e)
                 }
             };
+            let alone = args.is_empty();
             args.push(arg);
-            if !self.eat_op(Op::Comma) {
+            let comma = self.eat_op(Op::Comma);
+            if let Some(span) = bare_genexp
+                && (!alone || comma)
+            {
+                self.diag_at(msg::genexp_needs_parens(), span);
+            }
+            if !comma {
                 break;
             }
         }
@@ -859,6 +870,21 @@ mod tests {
             ex("[x for x in a for y in b]").0,
             "(listcomp x (for x a) (for y b))"
         );
+        // 括弧のないジェネレータ式は、ただ1つの引数のときだけ書ける（Python と同じ）。
+        for src in [
+            "sorted(x for x in a, reverse=True)",
+            "f(1, x for x in a)",
+            "sum(x for x in a,)",
+        ] {
+            assert_eq!(ex(src).1, vec![msg::genexp_needs_parens()], "{src}");
+        }
+        for src in [
+            "sorted((x for x in a), reverse=True)",
+            "f(1, (x for x in a))",
+            "sum(x for x in a)",
+        ] {
+            assert!(ex(src).1.is_empty(), "{src}");
+        }
     }
 
     #[test]

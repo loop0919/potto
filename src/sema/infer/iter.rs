@@ -45,6 +45,20 @@ pub(super) fn unpacked_elems(head: &Type, n: usize) -> Option<Vec<Type>> {
     }
 }
 
+/// 内包表記の for の代入先が、名前と名前の組（タプル・リスト）だけでできているか。構文のエラーの
+/// 式は、構文解析が診断を出したので通す。
+///
+/// 内包表記の中で代入するのは内包表記の変数だけ、とするため（生成する C++ は、内包表記の外で
+/// リストの要素の参照を持ったまま内包表記を評価することがある。codegen/container.rs の
+/// `can_hold_element_ref`）。
+fn names_only(target: &Expr) -> bool {
+    match &target.kind {
+        ExprKind::Name(_) | ExprKind::Error => true,
+        ExprKind::Tuple(xs) | ExprKind::List(xs) => xs.iter().all(names_only),
+        _ => false,
+    }
+}
+
 /// ジェネレータ式を置ける場所。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum GenPlace {
@@ -167,7 +181,16 @@ impl Infer<'_> {
     /// 内包表記とジェネレータ式の for 節と if 節を、書いた順にたどる。
     fn comp_clauses(&mut self, gens: &[Comprehension]) {
         for g in gens {
-            self.for_head(&g.target, &g.iter);
+            if names_only(&g.target) {
+                self.for_head(&g.target, &g.iter);
+            } else {
+                // 名前でない代入先（`a[i]` など）は、まだ書けない（R35）。繰り返すものは検査し、
+                // 代入先の名前は毒にする（代入先の中の式は、名前解決も読んでいない）。
+                let elem = self.for_elem(&g.iter);
+                self.mark_poison(&elem);
+                self.unsupported("内包表記の for で a[i] に入れる書き方", g.target.span);
+                self.poison_target(&g.target);
+            }
             for c in &g.ifs {
                 self.expr(c);
             }

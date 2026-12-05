@@ -113,6 +113,9 @@ struct Scope {
     names: HashMap<String, Temp>,
     /// このブロックの直下で作った変数（中の if から外へ出たものも含む）。作った順。
     created: Vec<(String, Temp, Span)>,
+    /// 内包表記のブロックで、どこかの for が値を入れる名前。値が入る前（`names` にない間）に
+    /// 読むと誤り（`read`）。
+    comp_targets: HashSet<String>,
 }
 
 impl Scope {
@@ -121,6 +124,7 @@ impl Scope {
             kind,
             names: HashMap::new(),
             created: Vec::new(),
+            comp_targets: HashSet::new(),
         }
     }
 }
@@ -377,6 +381,9 @@ impl<'a> Resolver<'a> {
     }
 
     fn read(&mut self, name: &str, node: NodeId, span: Span) {
+        if self.comp_target_pending(name) {
+            return self.error(msg::comp_target_before(name), span);
+        }
         let r = match self.visible(name) {
             Some(Visible::Var(t)) => Some(Ref::Var(VarId(t))),
             Some(Visible::Func(d)) => Some(Ref::Func(d)),
@@ -386,6 +393,23 @@ impl<'a> Resolver<'a> {
         if let Some(r) = r {
             self.res.refs.insert(node, r);
         }
+    }
+
+    /// name が、外の内包表記の後の for で値が入る名前で、まだ値が入っていないか。内から外へ、
+    /// 無名関数と内包表記のブロックだけを見る（その外のブロックは内包表記と関係ない）。途中のブロックに
+    /// 同じ名前の変数（無名関数の引数、内側の内包表記の変数、前の for の変数）があれば、それを読む。
+    /// Python では、内包表記の変数は内包表記全体の変数なので、値が入る前に読むと UnboundLocalError に
+    /// なる。前の for の `in`、前の if、その中の無名関数と内側の内包表記の最初の `in` が、ここに来る。
+    fn comp_target_pending(&self, name: &str) -> bool {
+        for scope in self.cx.scopes.iter().rev() {
+            if scope.kind != ScopeKind::Expr || scope.names.contains_key(name) {
+                return false;
+            }
+            if scope.comp_targets.contains(name) {
+                return true;
+            }
+        }
+        false
     }
 
     /// 今のブロックから見えない名前を読む。見つからなければエラーを出して None。
@@ -871,6 +895,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// 内包表記。最初の `in` の式は外で読み、`for` の対象は内包表記の中だけの新しい変数にする。
+    /// どの for の対象の名前も、値が入るまで内包表記の中では読めない（`comp_target_pending`）。
     fn comp(&mut self, gens: &'a [Comprehension], elts: &[&'a Expr]) {
         let Some(first) = gens.first() else {
             for e in elts {
@@ -880,6 +905,12 @@ impl<'a> Resolver<'a> {
         };
         self.expr(&first.iter);
         self.push(ScopeKind::Expr);
+        let mut names = Vec::new();
+        for g in gens {
+            target_names(&g.target, &mut names);
+        }
+        let scope = self.cx.scopes.last_mut().expect("ブロックがない");
+        scope.comp_targets = names.into_iter().map(|(n, _)| n).collect();
         for (i, g) in gens.iter().enumerate() {
             if i > 0 {
                 self.expr(&g.iter);
@@ -895,6 +926,8 @@ impl<'a> Resolver<'a> {
         self.pop();
     }
 
+    /// 内包表記の for の対象。名前と名前の組だけを書ける。ほかの代入先（`a[i]` など）は型検査が
+    /// 誤りにする（1つの診断にするため、ここでは中の名前を読まない）。
     fn comp_target(&mut self, e: &'a Expr) {
         match &e.kind {
             ExprKind::Name(n) => self.declare(n, e.id, e.span),
@@ -904,7 +937,7 @@ impl<'a> Resolver<'a> {
                 }
             }
             ExprKind::Starred(x) => self.comp_target(x),
-            _ => self.expr(e),
+            _ => {}
         }
     }
 }

@@ -200,6 +200,25 @@ fn comprehension_loops() {
     // 内包表記の変数はループの中で宣言する。内側のリストは要素ごとに作る。
     let cpp = build("n = 3\ng = [[0] * 2 for _ in range(n)]\nprint(g)\n");
     assert!(cpp.contains("[[maybe_unused]] pt::i64 v__ = "), "{cpp}");
-    let body = &cpp[cpp.find("for (").expect("ループがない")..];
+    // `.repeat(` は、ループの本体（`for (` の後の `{` から、対応する `}` まで）の中にある。
+    let start = cpp.find("for (").expect("ループがない");
+    let open = start + cpp[start..].find('{').expect("ループの本体がない");
+    let mut depth = 0;
+    let mut close = None;
+    for (i, c) in cpp[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let body = &cpp[open..close.expect("ループの本体が閉じていない")];
     assert!(body.contains(".repeat("), "{cpp}");
+    assert_eq!(cpp.matches(".repeat(").count(), 1, "{cpp}");
 }

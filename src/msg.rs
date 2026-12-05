@@ -38,6 +38,10 @@ pub fn lambda_later(name: &str) -> String {
 pub fn lambda_later_help() -> String {
     "再帰には def を使ってください".to_string()
 }
+/// 内包表記の後の for で値が入る名前を、それより前の for の in や if で読んだ。
+pub fn comp_target_before(name: &str) -> String {
+    format!("{name} は内包表記の for で値が入る前に使えません")
+}
 pub fn type_mismatch(expected: &str, actual: &str) -> String {
     format!("型が合いません：{expected} と {actual}")
 }
@@ -165,6 +169,9 @@ pub fn iter_value(what: &str) -> String {
 }
 pub fn iter_value_help() -> String {
     "何度も使うなら list(...) で包んでください".to_string()
+}
+pub fn genexp_needs_parens() -> String {
+    "ジェネレータ式をほかの引数と並べるときは ( ) で囲んでください".to_string()
 }
 pub fn func_escape() -> String {
     "関数の値をここには入れられません".to_string()
@@ -459,6 +466,18 @@ mod tests {
             "ジェネレータ式の値は、for や sum などにそのまま渡してください"
         );
         assert_eq!(func_escape(), "関数の値をここには入れられません");
+        assert_eq!(
+            comp_target_before("y"),
+            "y は内包表記の for で値が入る前に使えません"
+        );
+        assert_eq!(
+            genexp_needs_parens(),
+            "ジェネレータ式をほかの引数と並べるときは ( ) で囲んでください"
+        );
+        assert_eq!(
+            unsupported("内包表記の for で a[i] に入れる書き方"),
+            "内包表記の for で a[i] に入れる書き方にはまだ対応していません"
+        );
         assert_eq!(
             lambda_later("fib"),
             "無名関数の中では、後で代入する fib は使えません"

@@ -69,5 +69,14 @@ print([i for i in range(10, 0, -3)], [i for i in range(1, 10, 4)])
 x = 100
 print([x for x in range(3)], x)
 print(sum(x for x in range(4)), x)
+
+
+# 最初の in の式は外で読む（同じ名前の外の変数）。後の for は前の for の変数を読める。
+def tens(y):
+    return [y * 10 for y in y], sum(y for y in y), [y for y in y for y in [y, -y]]
+
+
+y = [1, 2]
+print(tens(y), [y + 1 for y in y], y)
 # 大きな range も数えるだけで回す。
 print(sum(i for i in range(1000000)), len([i for i in range(100000) if i % 7 == 0]))

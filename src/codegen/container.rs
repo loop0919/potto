@@ -423,8 +423,10 @@ impl<'a> Gen<'a> {
     /// これで `s[i][j + 1]`（s は `list[str]`）は行の文字列をコピーしない。持たないときのコピーは、
     /// 多くは int かリストのハンドルで安い。関数の値の呼び出しと関数の値を渡す呼び出しは、
     /// `calls_user` が数える。内包表記とジェネレータ式の中の呼び出しも、`calls_user` が数える
-    ///（`ast::children` が要素の式、for 節、if 節をたどる）。内包表記が作るリストは新しいリストで、
-    /// 代入するのは内包表記の中だけの変数なので、ほかのリストと変数は変わらない。
+    ///（`ast::children` が要素の式、for 節、if 節をたどる）。それ以外に内包表記がすることは、新しい
+    /// リスト（集合・辞書）を作ることと、内包表記の変数に代入することだけなので、ほかのリストと変数は
+    /// 変わらない。内包表記の for の代入先は名前と名前の組だけで、`a[i]` などは型検査が誤りにする
+    ///（sema/infer/iter.rs の `names_only`）。
     pub(super) fn can_hold_element_ref(&self, e: &Expr, code: &str, later: &[&Expr]) -> bool {
         let ExprKind::Subscript(base, _) = &e.kind else {
             return false;

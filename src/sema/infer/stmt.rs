@@ -372,7 +372,13 @@ impl Infer<'_> {
     /// for の対象と反復対象（内包表記の for 節も）。反復対象は range(...) か、繰り返せる値（`elem_of`）。
     /// 対象は代入の左辺と同じ（名前・添字・タプルの分解）。
     pub(super) fn for_head(&mut self, target: &Expr, iter: &Expr) {
-        let elem = match self.range_call(iter) {
+        let elem = self.for_elem(iter);
+        self.assign(target, &elem, None, iter.span);
+    }
+
+    /// for の反復対象 iter の要素の型。
+    pub(super) fn for_elem(&mut self, iter: &Expr) -> Type {
+        match self.range_call(iter) {
             Some(args) => {
                 self.range_args(iter, args);
                 Type::Int
@@ -382,8 +388,7 @@ impl Infer<'_> {
                 let t = self.expr(iter);
                 self.elem_of(&t, iter.span)
             }
-        };
-        self.assign(target, &elem, None, iter.span);
+        }
     }
 
     /// 反復対象が組み込みの range の呼び出しなら、その引数。

@@ -2831,3 +2831,63 @@ fn comprehension_errors() {
         "+ は int と str の組み合わせに使えません",
     );
 }
+
+#[test]
+fn comprehension_targets() {
+    // 内包表記の for の代入先は、名前と名前の組だけ（R35）。a[i] などは診断1つで、中の式は読まない。
+    let r35 = msg::unsupported("内包表記の for で a[i] に入れる書き方");
+    for src in [
+        "a = [1, 2]\nprint(a[0] + sum(0 for a[0] in range(5)))\n",
+        "g = [[1, 2]]\nprint(g[0][1] + sum(0 for g[0] in [[5, 6]]))\n",
+        "a = [1, 2]\nprint([x for x, a[1] in [(1, 2)]])\n",
+        "a = [1, 2]\nprint({x: 0 for x in a for a[0] in a})\n",
+        "a = [1]\nprint([0 for a.x in [1]])\n",
+        "print([0 for 1 in [1]])\n",
+        "print([0 for len(x) in [1]])\n",
+    ] {
+        assert_eq!(errs(src), vec![r35.clone()], "{src}");
+    }
+    // 名前と名前の組は使える。for 文の a[i] は今までどおり。
+    assert!(errs("print([x + y for x, [y, z] in [(1, [2, 3])]])\n").is_empty());
+    assert!(errs("a = [0]\nfor a[0] in range(3):\n    print(a)\n").is_empty());
+}
+
+#[test]
+fn comprehension_target_before_binding() {
+    // 内包表記が後の for で値を入れる名前を、それより前の for の in と if で読むと誤り（R36）。
+    // Python では UnboundLocalError になる。最初の in の式は外で読む。
+    let before = |n: &str| vec![msg::comp_target_before(n)];
+    assert_eq!(
+        errs("y = [1, 2]\nprint([y for x in [1] for y in y])\n"),
+        before("y")
+    );
+    assert_eq!(
+        errs("y = 5\na = [1, 2]\nprint([x for x in a if y > 0 for y in a])\n"),
+        before("y")
+    );
+    // 入れ子：内側の内包表記の最初の in の式は、外の内包表記の中で読む。
+    assert_eq!(
+        errs("y = [1]\na = [1, 2]\nprint([0 for x in a if [z for z in y] for y in a])\n"),
+        before("y")
+    );
+    // 無名関数の中で読んでも同じ。
+    assert_eq!(
+        errs("y = 1\na = [1, 2]\nprint([0 for x in a if (k => k + y)(x) for y in a])\n"),
+        before("y")
+    );
+    // def の中でも同じ。
+    assert_eq!(
+        errs("def f(y):\n    return [y for x in [1] for y in y]\n\n\nprint(f([1]))\n"),
+        before("y")
+    );
+    // 読めるもの：最初の in の式（外の y）、前の for の変数、内側で作り直した同じ名前。
+    for ok in [
+        "y = [1, 2]\nprint([y for y in y])\n",
+        "a = [[1], [2]]\nprint([y for x in a for y in x if y])\n",
+        "a = [1, 2]\nprint([0 for x in a if (y => y)(x) for y in a])\n",
+        "a = [1, 2]\nprint([0 for x in a if [y for y in a] for y in a])\n",
+        "a = [1, 2]\nprint([x for x in a for x in [x, x]])\n",
+    ] {
+        assert!(errs(ok).is_empty(), "{ok}: {:?}", errs(ok));
+    }
+}

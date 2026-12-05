@@ -86,7 +86,7 @@ impl Parser {
         self.mk_stmt(start, StmtKind::Error)
     }
 
-    fn diag_at(&mut self, message: String, span: Span) {
+    pub(super) fn diag_at(&mut self, message: String, span: Span) {
         self.syntax_errors += 1;
         self.diags.push(Diagnostic::error(message, span));
     }
