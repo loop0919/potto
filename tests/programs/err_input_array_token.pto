@@ -1,0 +1,5 @@
+print("start")
+input:
+    m: int
+    e: [(int1, int1); m]
+print(e)

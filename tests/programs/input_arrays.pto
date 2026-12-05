@@ -1,0 +1,59 @@
+def cnt(name, v):
+    print("cnt", name, v)
+    return v
+
+
+def read_block(r):
+    input:
+        b: [[int1; r]; r]
+    return b
+
+
+input:
+    h, w: int
+    s: [str; h]
+    grid: [[int; w]; h]
+    n, m: int
+    edges: [(int1, int1); m]
+    p: (int, str)
+print(h, w)
+for row in s:
+    print(row)
+print(s[1][2], len(s))
+print(grid)
+print(sum(sum(r) for r in grid))
+g = [[] for _ in range(n)]
+for u, v in edges:
+    g[u].append(v)
+    g[v].append(u)
+print(g)
+print(p, p[0] * 2, p[1] + "!")
+
+# 数に外の変数を使う。0 なら空、負でも空（range(n) と同じ）。
+k = 3
+input:
+    a: [float; k]
+    z: [int; 0]
+    neg: [str; k - 5]
+print(a, z, neg, len(neg))
+z.append(7)
+print(z)
+
+# ループの中の input: で配列を読む。
+input: q: int
+for i in range(q):
+    input:
+        c: int
+        xs: [int1; c]
+        pairs: [(str, [int; 2]); c]
+    print(i, xs, pairs)
+
+# 数は外側の配列から1回ずつ評価してから、要素を読む。
+input: t: [[int; cnt("inner", 2)]; cnt("outer", 3)]
+print(t)
+
+# 名前を並べても、数は1回だけ評価する。
+input: ua, ub: [int; cnt("both", 2)]
+print(ua, ub)
+
+print(read_block(2))

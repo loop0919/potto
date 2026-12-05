@@ -302,6 +302,21 @@ static void unpack() {
   CHECK(p == 7 && q == 8);
 }
 
+// input: の [T; n]。要素を読む関数を、ちょうど n 回、順に呼ぶ。n が 0 以下なら呼ばずに空。
+static void read_list() {
+  i64 calls = 0;
+  auto next = [&calls] { return calls++; };
+  const auto a = pt::read_list(3, next);
+  CHECK(pt::to_str(a) == "[0, 1, 2]" && calls == 3);
+  CHECK(pt::read_list(0, next).len() == 0 && pt::read_list(-5, next).len() == 0 && calls == 3);
+  // 先に取る領域の上限より多い数も読める。
+  const auto big = pt::read_list(pt::detail::read_list_reserve + 3, next);
+  CHECK(big.len() == pt::detail::read_list_reserve + 3 && big.get(-1) == calls - 1);
+  calls = 0;
+  const auto g = pt::read_list(2, [&] { return pt::read_list(2, [&] { return std::tuple<i64, Str>{calls++, "x"}; }); });
+  CHECK(pt::to_str(g) == "[[(0, 'x'), (1, 'x')], [(2, 'x'), (3, 'x')]]");
+}
+
 // 繰り返しの要素を str() で空白区切りにつなぐ。
 template <class It>
 static Str joined(It&& it) {
@@ -781,6 +796,7 @@ int main() {
   vtuple();
   iteration();
   unpack();
+  read_list();
   dict_basic();
   dict_churn();
   dict_items();

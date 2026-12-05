@@ -5,6 +5,7 @@
 #pragma once
 #include "float.hpp"
 #include "int.hpp"
+#include "list.hpp"
 
 namespace pt {
 
@@ -84,6 +85,22 @@ inline Str read_token() {
 
 inline i64 read_int() { return int_from_str(read_token()); }
 inline f64 read_float() { return float_from_str(read_token()); }
+
+namespace detail {
+// read_list が先に取る領域の、要素の数の上限。数が入力より大きいとき（入力の誤り）に、メモリの確保で止まらずに
+// 「入力が足りません」で止まるように。上限を超える数は、リストが伸びるにまかせる。
+inline constexpr i64 read_list_reserve = i64{1} << 20;
+}  // namespace detail
+
+// input: の [T; n]。read() を n 回呼び、読んだ順にリストにする。n が 0 以下なら空のリスト（Python の range(n) と同じ）。
+// n は呼ぶ側が先に1回だけ評価して渡す。
+template <class F>
+List<std::invoke_result_t<F&>> read_list(i64 n, F read) {
+  List<std::invoke_result_t<F&>> r;
+  if (n > 0) r.reserve(std::min(n, detail::read_list_reserve));
+  for (i64 k = 0; k < n; ++k) r.append(read());
+  return r;
+}
 
 // input()。次の1行を、末尾の \n と、その前の \r を除いて返す。最後の行は改行がなくてもよい。
 // トークンを読んだ直後は、その行の残りが空白だけなら次の行を返し、空白以外があれば残りをそのまま返す。

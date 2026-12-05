@@ -469,6 +469,48 @@ fn input_block_and_annotations() {
 }
 
 #[test]
+fn input_arrays_and_tuples() {
+    assert_eq!(
+        types(
+            "input:\n  n: int\n  a: [int; n]\n  g: [[int1; 2]; n]\n  e: [(int1, str); n]\n  p: (int, float)\n"
+        ),
+        "n: int\na: list[int]\ng: list[list[int]]\ne: list[tuple[int, str]]\np: tuple[int, float]"
+    );
+    assert_eq!(
+        errs("input:\n  a: [int; \"x\"]\n"),
+        vec!["型が合いません：int と str"]
+    );
+    // 数には外の変数と式を使える。1行に書く形と、名前を並べる形も同じ。
+    assert_eq!(
+        types("k = 3\ninput: a, b: [float; k * 2]\ninput: t: ([str; 2], int)\n"),
+        "k: int\na: list[float]\nb: list[float]\nt: tuple[list[str], int]"
+    );
+    // 数の型が後で int に決まる。
+    has_types(
+        "x = []\ninput:\n  a: [int; x[0]]\n",
+        &["x: list[int]", "a: list[int]"],
+    );
+    // 同じ行や後の行で読む変数は、数に使えない（名前解決の診断1つだけ）。
+    assert_eq!(
+        errs("input:\n  a: [int; n]\n  n: int\n"),
+        vec!["n は定義されていません"]
+    );
+    assert_eq!(
+        errs("input:\n  n, a: [int; n]\n"),
+        vec!["n は定義されていません"]
+    );
+    assert_eq!(
+        errs("def f():\n  input:\n    a: [int; n]\n    n: int\n  return a\nprint(f())\n"),
+        vec!["n はこの関数の変数です（4行目で代入しています）"]
+    );
+    // 読んだ値の型は、変数の型と合わなければならない。
+    assert_eq!(
+        errs("a = [\"x\"]\ninput:\n  a: [int; 2]\n"),
+        vec!["a は list[str] の変数なので、list[int] は入れられません"]
+    );
+}
+
+#[test]
 fn and_or_and_if_expr() {
     assert_eq!(
         types("a = 3\nb = a or 5\nc = a > 0 and a < 5\n"),
@@ -751,8 +793,6 @@ fn unsupported_constructs() {
     one("t = (1, 2)\nu = (*t, 3)\n", "* による展開");
     one("t = (1, 2)\nk = 0\nprint(t[k])\n", "この添字");
     one("x: Callable = 1\n", "この型注釈");
-    one("input:\n  a: [int; 3]\n", "リスト");
-    one("input:\n  p: (int, int)\n", "この型注釈");
     one("f = print\n", "この関数を値として使うこと");
 }
 

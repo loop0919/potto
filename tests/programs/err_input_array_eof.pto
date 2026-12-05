@@ -1,0 +1,6 @@
+input: n: int
+print(n)
+input:
+    k: int
+    a: [[int; n]; k]
+print(a)

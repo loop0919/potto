@@ -336,23 +336,10 @@ impl Infer<'_> {
         }
     }
 
-    /// `input:` のブロック。
+    /// `input:` のブロック。宣言の名前に、読む値の型を入れる。
     fn input(&mut self, decls: &[InputDecl]) {
         for d in decls {
-            let t = match &d.ty {
-                InputType::Int | InputType::Int1 => Some(Type::Int),
-                InputType::Float => Some(Type::Float),
-                InputType::Str => Some(Type::Str),
-                InputType::Array(..) => {
-                    self.unsupported("リスト", d.span);
-                    None
-                }
-                InputType::Tuple(_) => {
-                    self.unsupported("この型注釈", d.span);
-                    None
-                }
-                InputType::Error => None,
-            };
+            let t = self.input_type(&d.ty);
             for n in &d.names {
                 let Some(Ref::Var(v)) = self.res.refs.get(&n.id).copied() else {
                     continue;
@@ -364,6 +351,36 @@ impl Infer<'_> {
                 };
                 self.store_var(v, &vt, &value, n.span);
             }
+        }
+    }
+
+    /// `input:` の型が読む値の型。`[T; n]` は list[T]、`(T1, T2, ...)` はタプル。構文のエラーを
+    /// 含めば None（診断は構文解析が出した）。数 n の型が合わなくても、リストの型は決まる。
+    fn input_type(&mut self, t: &InputType) -> Option<Type> {
+        match t {
+            InputType::Int | InputType::Int1 => Some(Type::Int),
+            InputType::Float => Some(Type::Float),
+            InputType::Str => Some(Type::Str),
+            InputType::Array(elem, len) => {
+                self.input_count(len);
+                Some(Type::list(self.input_type(elem)?))
+            }
+            InputType::Tuple(items) => {
+                let items: Vec<Option<Type>> = items.iter().map(|t| self.input_type(t)).collect();
+                Some(Type::Tuple(items.into_iter().collect::<Option<_>>()?))
+            }
+            InputType::Error => None,
+        }
+    }
+
+    /// `[T; n]` の数 n。int の式（range の引数と同じく bool も使える）。決まっていなければ int にする。
+    fn input_count(&mut self, len: &Expr) {
+        let t = self.expr(len);
+        if self.is_poisoned(&t) || self.store.resolve(&t) == Type::Bool {
+            return;
+        }
+        if let Err(err) = self.store.unify(&Type::Int, &t, len.span) {
+            self.mismatch(&err.left, &err.right, len.span, None);
         }
     }
 

@@ -67,6 +67,8 @@ class List {
   const T& get(i64 i) const { return v()[detail::list_pos(i, len())].v; }
   void set(i64 i, T x) const { v()[detail::list_pos(i, len())].v = std::move(x); }
   void append(T x) const { v().push_back({std::move(x)}); }
+  // 要素 n 個分の領域を先に取る（io.hpp の read_list が使う）。
+  void reserve(i64 n) const { v().reserve(static_cast<std::size_t>(n)); }
   T pop() const {
     if (checked && v().empty()) [[unlikely]]
       fail(msg::pop_empty);

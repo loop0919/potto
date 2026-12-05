@@ -432,23 +432,79 @@ impl<'a> Gen<'a> {
 
     // ---- input: ----
 
+    /// `input:` のブロック。宣言ごとに、配列の数を外側の配列から順に（タプルの中は左から）1回ずつ
+    /// 評価してから、トークンを読む。名前を並べた宣言（`a, b: [int; n]`）も数の評価は1回で、
+    /// 名前ごとに読む。
     fn input(&mut self, decls: &[InputDecl]) {
         for d in decls {
             if self.mode == Mode::Run {
                 let mark = self.mark_line(d.span);
                 self.line(&format!("{mark};"));
             }
-            let read = match d.ty {
-                InputType::Int => "pt::read_int()".to_string(),
-                // int1 は読んだ値から 1 を引く。
-                InputType::Int1 => format!("pt::sub(pt::read_int(), {})", int_lit(1)),
-                InputType::Float => "pt::read_float()".to_string(),
-                InputType::Str => "pt::read_token()".to_string(),
-                _ => panic!("型検査を通らない input: の型"),
-            };
+            let mut counts = Vec::new();
+            self.input_counts(&d.ty, &mut counts);
+            let (read, _) = read_code(&d.ty, &mut counts.into_iter());
             for n in &d.names {
                 self.store(n.id, read.clone());
             }
         }
+    }
+
+    /// t の中の配列の数を、外側から順に評価して counts に並べる。整数リテラルはそのまま使い、
+    /// ほかは一時変数に入れる（後の数の評価や、要素を読む間に変わらないように）。
+    fn input_counts(&mut self, t: &InputType, counts: &mut Vec<String>) {
+        match t {
+            InputType::Array(elem, len) => {
+                let n = match int_literal(len) {
+                    Some(v) => int_lit(v),
+                    None => {
+                        let code = as_int(self.expr(len), self.ty(len));
+                        let n = self.temp();
+                        self.line(&format!("const pt::i64 {n} = {code};"));
+                        n
+                    }
+                };
+                counts.push(n);
+                self.input_counts(elem, counts);
+            }
+            InputType::Tuple(items) => {
+                for t in items {
+                    self.input_counts(t, counts);
+                }
+            }
+            InputType::Int
+            | InputType::Int1
+            | InputType::Float
+            | InputType::Str
+            | InputType::Error => {}
+        }
+    }
+}
+
+/// t の値を読む式と、その型。配列の数は、`input_counts` が並べた順に counts から取る。
+/// 配列は `pt::read_list(数, 要素を1つ読む関数)`、タプルは波かっこの初期化（要素を左から読む）。
+fn read_code(t: &InputType, counts: &mut impl Iterator<Item = String>) -> (String, Type) {
+    match t {
+        InputType::Int => ("pt::read_int()".to_string(), Type::Int),
+        // int1 は読んだ値から 1 を引く。
+        InputType::Int1 => (
+            format!("pt::sub(pt::read_int(), {})", int_lit(1)),
+            Type::Int,
+        ),
+        InputType::Float => ("pt::read_float()".to_string(), Type::Float),
+        InputType::Str => ("pt::read_token()".to_string(), Type::Str),
+        InputType::Array(elem, _) => {
+            let n = counts.next().expect("数は input_counts が評価した");
+            let (item, ty) = read_code(elem, counts);
+            let code = format!("pt::read_list({n}, [&] {{ return {item}; }})");
+            (code, Type::list(ty))
+        }
+        InputType::Tuple(items) => {
+            let (codes, types): (Vec<String>, Vec<Type>) =
+                items.iter().map(|t| read_code(t, counts)).unzip();
+            let ty = Type::Tuple(types);
+            (format!("{}{{{}}}", cpp_type(&ty), codes.join(", ")), ty)
+        }
+        InputType::Error => panic!("型検査を通らない input: の型"),
     }
 }
