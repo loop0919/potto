@@ -421,14 +421,20 @@ impl Infer<'_> {
                 self.elem_arg(elem, &(x, *span))
             }
             // 要素（key の戻り値）を並べられるかは `Rule::Sortable` が確かめる。
+            // 名前つき引数はすべて当てはめてから、最初の誤りを返す（reverse= の誤りで key の無名関数の
+            // 引数の型を決めそこねない）。
             L::Sort => {
+                let mut first = Ok(());
                 for (k, arg) in &call.kw {
-                    match *k {
-                        "key" => self.key_fn(elem, arg)?,
-                        _ => self.bool_arg(arg)?,
+                    let r = match *k {
+                        "key" => self.key_fn(elem, arg),
+                        _ => self.bool_arg(arg),
+                    };
+                    if first.is_ok() {
+                        first = r;
                     }
                 }
-                Ok(())
+                first
             }
             L::Reverse | L::Copy | L::Clear => Ok(()),
         }

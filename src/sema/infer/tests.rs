@@ -2530,6 +2530,14 @@ fn key_arguments() {
         errs("b = sorted([1], key=x => x, reverse=\"x\")\n"),
         vec!["型が合いません：bool と str"]
     );
+    // reverse= の誤りが key= より前に書いてあっても、key の無名関数の引数に unresolved を重ねない。
+    for src in [
+        "a = [1]\na.sort(reverse=\"x\", key=x => x)\n",
+        "a = [1]\na.sort(key=x => x, reverse=\"x\")\n",
+        "b = sorted([1], reverse=\"x\", key=x => x)\n",
+    ] {
+        assert_eq!(errs(src), vec!["型が合いません：bool と str"], "{src}");
+    }
     assert_eq!(
         errs("b = min(1, 2.5, key=abs)\n"),
         vec!["min と max には int と float を混ぜて渡せません"]
