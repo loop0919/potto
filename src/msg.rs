@@ -445,6 +445,10 @@ pub fn detail_duplicate_param(name: &str) -> String {
 pub fn detail_used_before_declaration(keyword: &str, name: &str) -> String {
     format!("{keyword} {name} より前に {name} を使っています")
 }
+/// 関数の引数の名前に global を書いた（Python では文法エラー）。
+pub fn detail_global_param(name: &str) -> String {
+    format!("引数 {name} に global を書いています")
+}
 /// 同じ関数で、同じ名前に global と nonlocal の両方を書いた（Python では文法エラー）。
 pub fn detail_global_and_nonlocal(name: &str) -> String {
     format!("{name} に global と nonlocal の両方を書いています")

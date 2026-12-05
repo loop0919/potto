@@ -81,7 +81,7 @@ pub fn resolve(module: &Module, src: &SourceFile) -> (Resolution, Vec<Diagnostic
     r.collect_defs(&module.body);
     let mut names = Names::default();
     collect_names(&module.body, &mut names);
-    let bad = r.check_declarations(&module.body, &names, false);
+    let bad = r.check_declarations(&module.body, &[], &names, false);
     r.module_assigned = names
         .assigned
         .into_iter()
@@ -969,7 +969,7 @@ impl<'a> Resolver<'a> {
         let mut names = Names::default();
         collect_names(&f.body.stmts, &mut names);
         // Python が文法エラーにする global・nonlocal の名前は、以降何も言わない名前にする。
-        let bad = self.check_declarations(&f.body.stmts, &names, true);
+        let bad = self.check_declarations(&f.body.stmts, &f.params, &names, true);
         let mut cx = Cx::new(Owner::Def(id));
         cx.outer = outer;
         for (name, span) in &names.defs {

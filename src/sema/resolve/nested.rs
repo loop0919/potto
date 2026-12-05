@@ -192,10 +192,12 @@ impl<'a> Resolver<'a> {
             || matches!(self.outer_lookup(name), Outer::Func(_))
     }
 
-    /// Python が文法エラーにする global・nonlocal の書き方を確かめ（R43）、誤りのあった名前を返す。
-    /// 名前ごとに診断は1つで、次の順に1つ目を出す。`in_def` が false（モジュール直下）なら3つ目だけを
-    /// 見る（モジュール直下の nonlocal は `stmt` が nonlocal_unbound にし、global の型注釈は Python も
-    /// 通す）。
+    /// Python が文法エラーにする global・nonlocal の書き方を確かめ（R43・R45）、誤りのあった名前を
+    /// 返す。`params` は関数の引数（モジュール直下では空）。名前ごとに診断は1つで、次の順に1つ目を
+    /// 出す。`in_def` が false（モジュール直下）なら最後のものだけを見る（モジュール直下の nonlocal は
+    /// `stmt` が nonlocal_unbound にし、global の型注釈は Python も通す）。
+    /// - 引数の名前に global を書いた（最初の global の名前に。引数の nonlocal は `nonlocal_ident` が
+    ///   nonlocal_unbound にする）。
     /// - 同じ関数で global と nonlocal の両方を書いた（後に書いた方の名前に）。
     /// - global・nonlocal と書いた名前に型注釈を書いた（値がなくても。最初の型注釈に）。
     /// - global・nonlocal の文より前に、同じ関数（かモジュール）でその名前を使った（読んでも
@@ -204,6 +206,7 @@ impl<'a> Resolver<'a> {
     pub(super) fn check_declarations(
         &mut self,
         body: &[Stmt],
+        params: &[Param],
         names: &Names,
         in_def: bool,
     ) -> HashSet<String> {
@@ -240,7 +243,11 @@ impl<'a> Resolver<'a> {
             let same: Vec<&(&Ident, &str)> = decls.iter().filter(|(m, _)| m.name == name).collect();
             let other = same.iter().find(|(_, k)| *k != same[0].1);
             let annotated = names.annotated.iter().find(|(a, _)| a == name);
-            let (detail, at) = if let (true, Some((m, _))) = (in_def, other) {
+            let global = same.iter().find(|(_, k)| *k == "global");
+            let param = params.iter().any(|p| p.name.name == name);
+            let (detail, at) = if let (true, Some((m, _))) = (param, global) {
+                (msg::detail_global_param(name), m.span)
+            } else if let (true, Some((m, _))) = (in_def, other) {
                 (msg::detail_global_and_nonlocal(name), m.span)
             } else if let (true, Some((_, at))) = (in_def, annotated) {
                 (msg::detail_annotated_declaration(same[0].1, name), *at)
@@ -615,6 +622,17 @@ mod tests {
         assert_eq!(
             errs("x = 0\ndef f():\n  global x\n  x: int = 5\nf()\n"),
             syntax("global の x には型注釈を書けません")
+        );
+        // 引数に global（モジュール直下の def と入れ子の def）。
+        assert_eq!(
+            errs("x = 5\ndef f(x):\n  global x\n  print(x)\nf(1)\n"),
+            syntax("引数 x に global を書いています")
+        );
+        assert_eq!(
+            errs(
+                "x = 5\ndef f():\n  def g(x):\n    global x\n    return x\n  return g(1)\nprint(f())\n"
+            ),
+            syntax("引数 x に global を書いています")
         );
         // Python が通すもの：無名関数・内包表記の中・入れ子の def の中で前に使う、モジュール直下の
         // global の型注釈。
