@@ -576,7 +576,7 @@ fn unsupported_constructs() {
     one("t = (1, 2)\nprint(*t)\n", "* による展開");
     one("t = (1, 2)\nu = (*t, 3)\n", "* による展開");
     one("t = (1, 2)\nk = 0\nprint(t[k])\n", "この添字");
-    one("x: list[int] = 1\n", "この型注釈");
+    one("x: Callable = 1\n", "この型注釈");
     one("input:\n  a: [int; 3]\n", "リスト");
     one("input:\n  p: (int, int)\n", "この型注釈");
     one("f = print\n", "関数を値として使うこと");
@@ -1031,5 +1031,21 @@ fn keyword_values_are_checked() {
             "書き方が正しくありません：`sep=` を2回以上書いています",
             "+ は int と str の組み合わせに使えません"
         ]
+    );
+}
+
+#[test]
+fn container_annotations() {
+    assert_eq!(
+        errs("def f(a: list[int], d: dict[str, set[int]]):\n    return 0\nx: int = f(1, 2)\n")[0],
+        "型が合いません：list[int] と int"
+    );
+    assert_eq!(
+        errs("x: tuple[int, ...] = 1\n"),
+        vec!["型が合いません：tuple[int, ...] と int"]
+    );
+    assert_eq!(
+        errs("def f(a: Callable):\n    pass\n"),
+        vec!["この型注釈にはまだ対応していません"]
     );
 }

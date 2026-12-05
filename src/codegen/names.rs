@@ -48,6 +48,16 @@ pub(super) fn cpp_type(t: &Type) -> String {
             let items: Vec<String> = items.iter().map(cpp_type).collect();
             format!("std::tuple<{}>", items.join(", "))
         }
+        Type::List(t) => format!("pt::List<{}>", cpp_type(t)),
+        Type::Dict(k, v) => format!("pt::Dict<{}, {}>", cpp_type(k), cpp_type(v)),
+        Type::Set(t) => format!("pt::Set<{}>", cpp_type(t)),
+        Type::VarTuple(t) => format!("pt::VTuple<{}>", cpp_type(t)),
+        Type::Func(ps, r) => {
+            let ps: Vec<String> = ps.iter().map(cpp_type).collect();
+            format!("std::function<{}({})>", cpp_type(r), ps.join(", "))
+        }
+        // 一時変数にだけ使う。
+        Type::Iter(_) => "auto".to_string(),
         // Checked の型に型変数は残らない。
         Type::Var(_) => unreachable!("型が決まっていない式を生成しようとした"),
     }
@@ -109,6 +119,23 @@ mod tests {
             "std::tuple<pt::i64, std::tuple<pt::Str, pt::None>>"
         );
         assert_eq!(cpp_type(&Type::Tuple(vec![])), "std::tuple<>");
+        assert_eq!(
+            cpp_type(&Type::list(Type::list(Type::Int))),
+            "pt::List<pt::List<pt::i64>>"
+        );
+        assert_eq!(
+            cpp_type(&Type::dict(Type::Str, Type::Int)),
+            "pt::Dict<pt::Str, pt::i64>"
+        );
+        assert_eq!(cpp_type(&Type::set(Type::Bool)), "pt::Set<bool>");
+        assert_eq!(
+            cpp_type(&Type::var_tuple(Type::Float)),
+            "pt::VTuple<double>"
+        );
+        assert_eq!(
+            cpp_type(&Type::func(vec![Type::Int, Type::Str], Type::Bool)),
+            "std::function<bool(pt::i64, pt::Str)>"
+        );
         assert_eq!(cpp_type(&Type::Float), "double");
     }
 

@@ -14,6 +14,36 @@ pub enum Type {
     Str,
     None,
     Tuple(Vec<Type>),
+    List(Box<Type>),
+    Dict(Box<Type>, Box<Type>),
+    Set(Box<Type>),
+    /// 長さの決まらないタプル（`tuple(a)`、`tuple[int, ...]`）。
+    VarTuple(Box<Type>),
+    /// 関数の値。引数の型と戻り値の型。
+    Func(Vec<Type>, Box<Type>),
+    /// その場で使う繰り返し（map の結果など）。要素の型。
+    Iter(Box<Type>),
+}
+
+impl Type {
+    pub fn list(t: Type) -> Type {
+        Type::List(Box::new(t))
+    }
+    pub fn dict(k: Type, v: Type) -> Type {
+        Type::Dict(Box::new(k), Box::new(v))
+    }
+    pub fn set(t: Type) -> Type {
+        Type::Set(Box::new(t))
+    }
+    pub fn var_tuple(t: Type) -> Type {
+        Type::VarTuple(Box::new(t))
+    }
+    pub fn func(params: Vec<Type>, ret: Type) -> Type {
+        Type::Func(params, Box::new(ret))
+    }
+    pub fn iter(t: Type) -> Type {
+        Type::Iter(Box::new(t))
+    }
 }
 
 /// 単一化の失敗。どちらも zonk 済み。
@@ -57,6 +87,14 @@ impl TypeStore {
     pub fn zonk(&self, t: &Type) -> Type {
         match self.resolve(t) {
             Type::Tuple(items) => Type::Tuple(items.iter().map(|i| self.zonk(i)).collect()),
+            Type::List(t) => Type::list(self.zonk(&t)),
+            Type::Dict(k, v) => Type::dict(self.zonk(&k), self.zonk(&v)),
+            Type::Set(t) => Type::set(self.zonk(&t)),
+            Type::VarTuple(t) => Type::var_tuple(self.zonk(&t)),
+            Type::Func(ps, r) => {
+                Type::func(ps.iter().map(|p| self.zonk(p)).collect(), self.zonk(&r))
+            }
+            Type::Iter(t) => Type::iter(self.zonk(&t)),
             other => other,
         }
     }
@@ -108,6 +146,20 @@ impl TypeStore {
                 }
                 Ok(())
             }
+            (Type::List(x), Type::List(y))
+            | (Type::Set(x), Type::Set(y))
+            | (Type::VarTuple(x), Type::VarTuple(y))
+            | (Type::Iter(x), Type::Iter(y)) => self.unify_inner(x, y, at, trail),
+            (Type::Dict(k1, v1), Type::Dict(k2, v2)) => {
+                self.unify_inner(k1, k2, at, trail)?;
+                self.unify_inner(v1, v2, at, trail)
+            }
+            (Type::Func(p1, r1), Type::Func(p2, r2)) if p1.len() == p2.len() => {
+                for (x, y) in p1.iter().zip(p2) {
+                    self.unify_inner(x, y, at, trail)?;
+                }
+                self.unify_inner(r1, r2, at, trail)
+            }
             _ => Err(()),
         }
     }
@@ -116,6 +168,9 @@ impl TypeStore {
         match self.resolve(t) {
             Type::Var(w) => v == w,
             Type::Tuple(items) => items.iter().any(|i| self.occurs(v, i)),
+            Type::List(t) | Type::Set(t) | Type::VarTuple(t) | Type::Iter(t) => self.occurs(v, &t),
+            Type::Dict(k, val) => self.occurs(v, &k) || self.occurs(v, &val),
+            Type::Func(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
             _ => false,
         }
     }
@@ -136,6 +191,11 @@ impl TypeStore {
         match self.resolve(t) {
             Type::Var(_) => false,
             Type::Tuple(items) => items.iter().all(|i| self.is_resolved(i)),
+            Type::List(t) | Type::Set(t) | Type::VarTuple(t) | Type::Iter(t) => {
+                self.is_resolved(&t)
+            }
+            Type::Dict(k, v) => self.is_resolved(&k) && self.is_resolved(&v),
+            Type::Func(ps, r) => ps.iter().all(|p| self.is_resolved(p)) && self.is_resolved(&r),
             _ => true,
         }
     }
@@ -152,6 +212,15 @@ impl TypeStore {
                 let inner: Vec<String> = items.iter().map(|i| self.display(i)).collect();
                 format!("tuple[{}]", inner.join(", "))
             }
+            Type::List(t) => format!("list[{}]", self.display(&t)),
+            Type::Dict(k, v) => format!("dict[{}, {}]", self.display(&k), self.display(&v)),
+            Type::Set(t) => format!("set[{}]", self.display(&t)),
+            Type::VarTuple(t) => format!("tuple[{}, ...]", self.display(&t)),
+            Type::Func(ps, r) => {
+                let ps: Vec<String> = ps.iter().map(|p| self.display(p)).collect();
+                format!("({}) => {}", ps.join(", "), self.display(&r))
+            }
+            Type::Iter(t) => format!("Iterator[{}]", self.display(&t)),
         }
     }
 }
@@ -251,5 +320,49 @@ mod tests {
         s.unify(&a, &Type::Bool, Span::default()).unwrap();
         assert!(s.is_resolved(&t));
         assert_eq!(s.zonk(&a), Type::Bool);
+    }
+
+    #[test]
+    fn container_and_function_types() {
+        let mut s = TypeStore::new();
+        let sp = Span::default();
+        let a = s.fresh();
+        s.unify(&Type::list(a.clone()), &Type::list(Type::Int), sp)
+            .unwrap();
+        assert_eq!(s.display(&a), "int");
+        assert_eq!(
+            s.display(&Type::dict(Type::Str, Type::list(Type::Int))),
+            "dict[str, list[int]]"
+        );
+        assert_eq!(s.display(&Type::set(Type::Int)), "set[int]");
+        assert_eq!(s.display(&Type::var_tuple(Type::Int)), "tuple[int, ...]");
+        assert_eq!(
+            s.display(&Type::func(vec![Type::Int, Type::Str], Type::Bool)),
+            "(int, str) => bool"
+        );
+        assert_eq!(s.display(&Type::func(vec![], Type::Int)), "() => int");
+        assert_eq!(s.display(&Type::iter(Type::Int)), "Iterator[int]");
+        assert!(
+            s.unify(&Type::list(Type::Int), &Type::set(Type::Int), sp)
+                .is_err()
+        );
+        assert!(
+            s.unify(
+                &Type::var_tuple(Type::Int),
+                &Type::Tuple(vec![Type::Int]),
+                sp
+            )
+            .is_err()
+        );
+        assert!(
+            s.unify(
+                &Type::func(vec![Type::Int], Type::Int),
+                &Type::func(vec![], Type::Int),
+                sp
+            )
+            .is_err()
+        );
+        let c = s.fresh();
+        assert!(s.unify(&c, &Type::list(c.clone()), sp).is_err());
     }
 }

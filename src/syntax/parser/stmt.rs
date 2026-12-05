@@ -358,6 +358,18 @@ impl Parser {
 
     /// 型注釈。`int`・`list[int]`・`tuple[int, str]` の形。
     fn parse_type(&mut self) -> TypeExpr {
+        // `tuple[int, ...]` の `...`。名前 "..." として持つ。
+        if self.at_op(Op::Dot)
+            && matches!(self.peek_at(1), TokenKind::Op(Op::Dot))
+            && matches!(self.peek_at(2), TokenKind::Op(Op::Dot))
+        {
+            let start = self.span();
+            self.bump();
+            self.bump();
+            let end = self.bump().span;
+            let span = Span::new(start.start as usize, end.end as usize);
+            return TypeExpr::Name(self.ident("...".to_string(), span));
+        }
         let t = match self.peek().clone() {
             TokenKind::Name(n) => self.bump_type_name(n),
             TokenKind::Kw(Keyword::None) => self.bump_type_name("None".to_string()),

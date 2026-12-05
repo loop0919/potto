@@ -248,17 +248,35 @@ impl Infer<'_> {
                 "bool" => Some(Type::Bool),
                 "str" => Some(Type::Str),
                 "None" => Some(Type::None),
+                "list" => Some(Type::list(self.store.fresh())),
+                "dict" => Some(Type::dict(self.store.fresh(), self.store.fresh())),
+                "set" => Some(Type::set(self.store.fresh())),
                 _ => {
                     self.unsupported("この型注釈", n.span);
                     None
                 }
             },
             TypeExpr::Generic(n, args) if n.name == "tuple" => {
+                if let [elem, TypeExpr::Name(dots)] = args.as_slice()
+                    && dots.name == "..."
+                {
+                    return Some(Type::var_tuple(self.ann_type(elem)?));
+                }
                 let mut items = Vec::new();
                 for a in args {
                     items.push(self.ann_type(a)?);
                 }
                 Some(Type::Tuple(items))
+            }
+            TypeExpr::Generic(n, args) if n.name == "list" && args.len() == 1 => {
+                Some(Type::list(self.ann_type(&args[0])?))
+            }
+            TypeExpr::Generic(n, args) if n.name == "set" && args.len() == 1 => {
+                Some(Type::set(self.ann_type(&args[0])?))
+            }
+            TypeExpr::Generic(n, args) if n.name == "dict" && args.len() == 2 => {
+                let k = self.ann_type(&args[0])?;
+                Some(Type::dict(k, self.ann_type(&args[1])?))
             }
             TypeExpr::Generic(..) => {
                 self.unsupported("この型注釈", type_expr_span(ann));
