@@ -1,5 +1,7 @@
 //! 繰り返しの生成。`each` は、繰り返すもの1つを回す C++ のループを書く唯一の場所である
-//! （`for`、`print(*x)`、リストへの `+=`、繰り返しの値の `in`）。
+//! （`for`、`print(*x)`、リストへの `+=`、繰り返しの値の `in`）。繰り返しを作る・受け取る組み込み関数
+//! （`list`・`sorted`・`sum`・`enumerate`・`zip` など、`iter_builtin`）は、ループを書かずに、
+//! runtime/iter.hpp の関数に繰り返し（`source`）を渡す。
 //!
 //! - `range(...)` は計画1のループ（`range_for`）にする。
 //! - リスト・可変長タプル・文字列・辞書（キー）・集合は `pt::iter` の `next(out)` で回す。リストの
@@ -12,9 +14,10 @@
 //!   取り出しと代入の誤りが `for` の行を示すように）。`pt::iter` は取り出しの直前に、range と
 //!   タプルは本体の頭で戻す。
 
-use super::expr::{arg_expr, range_args};
-use super::names::{cpp_type, str_lit};
+use super::expr::{Use, arg_expr, as_int, range_args, wrap};
+use super::names::{cpp_type, int_lit, str_lit};
 use super::{Gen, Mode};
+use crate::sema::checked::BuiltinCall;
 use crate::sema::types::Type;
 use crate::syntax::ast::*;
 
@@ -29,7 +32,131 @@ fn elem_type(t: &Type) -> &Type {
     }
 }
 
+/// 繰り返すもの（型 ty の値を読む式 code）を、runtime/iter.hpp の受け取る関数に渡す形にする。繰り返しの
+/// 値はそのまま、決まった長さのタプルは `pt::tuple_iter`、ほかは `pt::iter`。`elem` は空のタプルの
+/// 要素の型（タプルの型からはわからないので、呼ぶ側が結果の型から決める）。
+fn source(code: &str, ty: &Type, elem: &Type) -> String {
+    match ty {
+        Type::Iter(_) => code.to_string(),
+        Type::Tuple(items) => {
+            let elem = cpp_type(items.first().unwrap_or(elem));
+            format!("pt::tuple_iter<{elem}>({code})")
+        }
+        _ => format!("pt::iter({code})"),
+    }
+}
+
+/// 繰り返しを受け取る関数 b の i 番目の引数の要素の型を、結果の型 ty から決める（`source` の `elem`）。
+/// 要素の型が結果に出ない関数（any・all）は int（要素はないので、何でもよい）。
+fn elem_from_result(b: BuiltinCall, ty: &Type, i: usize) -> Type {
+    use BuiltinCall as C;
+    let item = |t: &Type, k: usize| match t {
+        Type::Tuple(items) => items[k].clone(),
+        _ => panic!("結果の要素の型がタプルでない: {t:?}"),
+    };
+    match (b, ty) {
+        (C::List | C::Sorted, Type::List(t))
+        | (C::Tuple, Type::VarTuple(t))
+        | (C::Set, Type::Set(t)) => (**t).clone(),
+        (C::Dict, Type::Dict(k, v)) => Type::Tuple(vec![(**k).clone(), (**v).clone()]),
+        (C::Sum | C::MinIter | C::MaxIter, t) => t.clone(),
+        (C::Enumerate, Type::Iter(t)) => item(t, 1),
+        (C::Zip, Type::Iter(t)) => item(t, i),
+        _ => Type::Int,
+    }
+}
+
 impl<'a> Gen<'a> {
+    /// 繰り返しを作る・受け取る組み込み関数の呼び出し e（`BuiltinCall::List` から `Range` まで）。引数は
+    /// 書いた順に1回ずつ評価し、runtime/iter.hpp の関数に渡す。リストを受け取る `list(a)` は複製、
+    /// `tuple(a)` は list.hpp の `to_vtuple`、辞書を受け取る `dict(d)` は複製にする。
+    pub(super) fn iter_builtin(&mut self, e: &Expr, b: BuiltinCall, args: &[Arg]) -> String {
+        use BuiltinCall as C;
+        let ty = self.ty(e);
+        match b {
+            C::Range => return self.range_iter("pt::range_iter", args),
+            C::ReversedRange => {
+                let range = arg_expr(&args[0]);
+                let inner = range_args(&self.checked.res.refs, range)
+                    .expect("reversed の引数は range の呼び出し");
+                return self.range_iter("pt::reversed_range", inner);
+            }
+            // 引数のない list()・tuple()・set()・dict()。
+            _ if args.is_empty() => return format!("{}{{}}", cpp_type(ty)),
+            _ => {}
+        }
+        let xs: Vec<&Expr> = args.iter().map(arg_expr).collect();
+        let items: Vec<(&Expr, Use)> = xs.iter().map(|x| (*x, Use::Once)).collect();
+        let (pre, c) = self.seq(&items);
+        let (x, xt) = (&c[0], self.ty(xs[0]));
+        let src = |i: usize| source(&c[i], self.ty(xs[i]), &elem_from_result(b, ty, i));
+        let code = match b {
+            C::List if matches!(xt, Type::List(_)) => format!("{x}.copy()"),
+            C::List => format!("pt::to_list({})", src(0)),
+            C::Tuple if matches!(xt, Type::List(_)) => format!("pt::to_vtuple({x})"),
+            C::Tuple => format!("pt::to_vtuple({})", src(0)),
+            C::Set => format!("pt::to_set({})", src(0)),
+            C::Dict if matches!(xt, Type::Dict(..)) => format!("{x}.copy()"),
+            C::Dict => format!("pt::to_dict({})", src(0)),
+            C::Sorted => {
+                // 名前つき引数は reverse= だけ。
+                let reverse = match xs.get(1) {
+                    Some(r) if *self.ty(r) == Type::Bool => c[1].clone(),
+                    Some(_) => format!("pt::truthy({})", c[1]),
+                    None => "false".to_string(),
+                };
+                format!("pt::sorted({}, {reverse})", src(0))
+            }
+            C::Sum if *ty == Type::Float => format!("pt::sum_float({})", src(0)),
+            C::Sum => format!("pt::sum_int({})", src(0)),
+            C::MinIter => format!("pt::min_of({})", src(0)),
+            C::MaxIter => format!("pt::max_of({})", src(0)),
+            C::Any => format!("pt::any({})", src(0)),
+            C::All => format!("pt::all({})", src(0)),
+            C::Enumerate => {
+                let start = match xs.get(1) {
+                    Some(s) => as_int(c[1].clone(), self.ty(s)),
+                    None => int_lit(0),
+                };
+                format!("pt::enumerate_iter({}, {start})", src(0))
+            }
+            C::Zip => {
+                let srcs: Vec<String> = (0..xs.len()).map(src).collect();
+                format!("pt::zip_iter({})", srcs.join(", "))
+            }
+            C::Reversed => format!("pt::reversed({x})"),
+            _ => panic!("繰り返しを受け取る組み込み関数ではない: {b:?}"),
+        };
+        wrap(pre, code)
+    }
+
+    /// `range(...)` の値（f は `pt::range_iter`）か `reversed(range(...))`（`pt::reversed_range`）。
+    /// args は range の引数で、始まり・終わり・step の順に1回ずつ評価する。終わりに `=` があれば、
+    /// 終わりも含む。
+    fn range_iter(&mut self, f: &str, args: &[Arg]) -> String {
+        let xs: Vec<&Expr> = args.iter().map(arg_expr).collect();
+        let items: Vec<(&Expr, Use)> = xs.iter().map(|x| (*x, Use::Once)).collect();
+        let (pre, c) = self.seq(&items);
+        let ints: Vec<String> = c
+            .into_iter()
+            .zip(&xs)
+            .map(|(c, x)| as_int(c, self.ty(x)))
+            .collect();
+        let stop_index = if ints.len() == 1 { 0 } else { 1 };
+        let start = match ints.len() {
+            1 => int_lit(0),
+            _ => ints[0].clone(),
+        };
+        let step = ints.get(2).cloned().unwrap_or_else(|| int_lit(1));
+        let inclusive = if matches!(args[stop_index], Arg::Inclusive(_)) {
+            ", true"
+        } else {
+            ""
+        };
+        let stop = &ints[stop_index];
+        wrap(pre, format!("{f}({start}, {stop}, {step}{inclusive})"))
+    }
+
     /// iter の要素を1つずつ取り出すループを `{ }` の中に書き、body に要素を読む式を渡す。
     /// body の中では `break` と `continue` がそのまま使える。
     pub(super) fn each(&mut self, iter: &Expr, body: &mut dyn FnMut(&mut Gen<'a>, &str)) {

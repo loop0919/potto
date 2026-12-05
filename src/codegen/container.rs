@@ -12,7 +12,7 @@
 //!   辞書ならキーのまま渡す（`index_code`）。
 
 use super::Gen;
-use super::expr::{Use, arg_expr, as_int, wrap};
+use super::expr::{Use, arg_expr, as_int, range_args, wrap};
 use super::names::cpp_type;
 use crate::sema::checked::{DictMethod, ListMethod, MethodCall, OpImpl, SetMethod, SetOp};
 use crate::sema::types::Type;
@@ -339,12 +339,17 @@ impl<'a> Gen<'a> {
     }
 
     /// `l in r`。l と r は値を読む式（評価済みか、l、r の順に評価してよい式）、re は右辺の式。
-    /// どう探すかは右辺の型で決める。辞書（キー）と集合は、ランタイムの `contains` で探す。
+    /// どう探すかは右辺の型で決める。辞書（キー）と集合は、ランタイムの `contains` で探す。右辺に
+    /// 直接書いた `range(...)` も、ランタイムの `contains` が数で決める（Python と同じく、回さない）。
+    /// ほかの繰り返しの値は、先頭から探す。
     pub(super) fn contains(&mut self, l: &str, r: &str, re: &Expr, negate: bool) -> String {
         let not = if negate { "!" } else { "" };
         match self.ty(re) {
             Type::Dict(..) | Type::Set(_) => format!("({not}{r}.contains({l}))"),
             Type::Tuple(_) => self.contains_tuple(l, r, negate),
+            Type::Iter(_) if range_args(&self.checked.res.refs, re).is_some() => {
+                format!("({not}{r}.contains({l}))")
+            }
             ty @ Type::Iter(_) => self.contains_iter(l, r, ty, negate),
             _ => self.contains_seq(l, r, negate),
         }

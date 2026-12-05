@@ -302,6 +302,137 @@ static void unpack() {
   CHECK(p == 7 && q == 8);
 }
 
+// 繰り返しの要素を str() で空白区切りにつなぐ。
+template <class It>
+static Str joined(It&& it) {
+  Str s;
+  pt::for_each(it, [&s](const auto& x) {
+    if (!s.empty()) s += ' ';
+    s += pt::to_str(x);
+    return true;
+  });
+  return s;
+}
+
+// 何回 next を呼ばれたかを数える繰り返し（0, 1, ..., n - 1）。
+struct Counting {
+  using value_type = i64;
+  i64 n;
+  i64* calls;
+  i64 i = 0;
+  bool next(i64& out) {
+    ++*calls;
+    if (i >= n) return false;
+    out = i++;
+    return true;
+  }
+};
+
+static void ranges() {
+  constexpr i64 max = std::numeric_limits<i64>::max();
+  constexpr i64 min = std::numeric_limits<i64>::min();
+  CHECK(joined(pt::range_iter(5, -1, -2)) == "5 3 1");
+  CHECK(joined(pt::reversed_range(0, 5, 2)) == "4 2 0");
+  CHECK(joined(pt::range_iter(1, 3, 1, true)) == "1 2 3");
+  CHECK(joined(pt::range_iter(3, 1, -1, true)) == "3 2 1");
+  CHECK(joined(pt::range_iter(1, 0, 1, true)).empty() && joined(pt::range_iter(5, 5, 1)).empty());
+  CHECK(joined(pt::reversed_range(1, 3, 1, true)) == "3 2 1");
+  CHECK(joined(pt::reversed_range(0, 10, 3)) == "9 6 3 0");
+  CHECK(joined(pt::reversed_range(10, 0, -4)) == "2 6 10");
+  CHECK(joined(pt::reversed_range(5, 0, 1)).empty());
+  // 64 ビットの端でもあふれない。
+  CHECK(joined(pt::range_iter(max - 1, max, 1, true)) == "9223372036854775806 9223372036854775807");
+  CHECK(joined(pt::range_iter(min + 1, min, -1, true)) == "-9223372036854775807 -9223372036854775808");
+  CHECK(joined(pt::range_iter(0, max, max / 2 + 1, true)) == "0 4611686018427387904");
+  CHECK(joined(pt::reversed_range(min, max, max)) == "9223372036854775806 -1 -9223372036854775808");
+  CHECK(joined(pt::reversed_range(max, min, min)) == "-1 9223372036854775807");
+  // in は数で決める（要素を回さない）。
+  CHECK(pt::range_iter(1, 10, 3).contains(7) && !pt::range_iter(1, 10, 3).contains(8));
+  CHECK(!pt::range_iter(1, 10, 3).contains(10) && !pt::range_iter(1, 10, 3).contains(-2));
+  CHECK(pt::range_iter(10, 0, -3).contains(1) && !pt::range_iter(10, 0, -3).contains(0));
+  CHECK(!pt::range_iter(10, 0, -3).contains(13) && !pt::range_iter(10, 0, -3).contains(5));
+  CHECK(pt::range_iter(0, 9, 3, true).contains(9) && !pt::range_iter(0, 9, 3).contains(9));
+  CHECK(pt::range_iter(1, 1000000000000000000, 1).contains(100000000000000000));
+  CHECK(pt::range_iter(min, max, 1, true).contains(max) && pt::range_iter(min, max, 1, true).contains(min));
+  CHECK(!pt::range_iter(min, max, 1).contains(max) && !pt::range_iter(5, 1, 1).contains(3));
+  CHECK(pt::reversed_range(0, 10, 3).contains(9) && !pt::reversed_range(0, 10, 3).contains(10));
+}
+
+static void iter_parts() {
+  CHECK(joined(pt::enumerate_iter(pt::iter(Str("ab")), 1)) == "(1, 'a') (2, 'b')");
+  CHECK(joined(pt::enumerate_iter(pt::iter(pt::List<i64>{}), 0)).empty());
+  CHECK(joined(pt::zip_iter(pt::iter(pt::List<i64>{1, 2, 3}), pt::iter(Str("ab")))) == "(1, 'a') (2, 'b')");
+  CHECK(joined(pt::zip_iter(pt::range_iter(0, 2, 1))) == "(0,) (1,)");
+  // zip は、先の繰り返しが終わったら、後の繰り返しを進めない（Python と同じ）。
+  i64 calls = 0;
+  CHECK(joined(pt::zip_iter(pt::range_iter(0, 1, 1), Counting{5, &calls})) == "(0, 0)");
+  CHECK(calls == 1);
+  // reversed は、毎回いまの長さを見る。足した要素は出さず、短くなれば止まる。
+  pt::List<i64> a{1, 2, 3};
+  auto r = pt::reversed(a);
+  i64 x = 0;
+  CHECK(r.next(x) && x == 3);
+  a.pop();
+  a.pop();
+  CHECK(!r.next(x));
+  pt::List<i64> b{1, 2};
+  auto rb = pt::reversed(b);
+  b.append(9);
+  CHECK(joined(rb) == "2 1");
+  CHECK(joined(pt::reversed(Str("abc"))) == "c b a");
+  CHECK(joined(pt::reversed(pt::to_vtuple(pt::List<i64>{4, 5}))) == "5 4");
+  CHECK(joined(pt::tuple_iter<i64>(std::tuple<i64, i64>{7, 8})) == "7 8");
+  CHECK(joined(pt::tuple_iter<i64>(std::tuple<>{})).empty());
+}
+
+static void iter_consumers() {
+  CHECK(pt::to_str(pt::sorted(pt::iter(pt::List<f64>{0.0, -0.0, 0.0}), true)) == "[0.0, -0.0, 0.0]");
+  CHECK(pt::to_str(pt::sorted(pt::iter(Str("cab")), false)) == "['a', 'b', 'c']");
+  CHECK(pt::to_str(pt::to_list(pt::range_iter(0, 3, 1))) == "[0, 1, 2]");
+  CHECK(pt::to_str(pt::to_vtuple(pt::iter(Str("a")))) == "('a',)");
+  CHECK(pt::to_str(pt::to_vtuple(pt::List<i64>{1, 2})) == "(1, 2)");
+  CHECK(pt::to_str(pt::to_set(pt::iter(pt::List<i64>{3, 1, 3, 2}))) == "{3, 1, 2}");
+  auto d = pt::to_dict(pt::zip_iter(pt::iter(Str("aba")), pt::range_iter(0, 3, 1)));
+  CHECK(pt::to_str(d) == "{'a': 2, 'b': 1}");
+  CHECK(pt::sum_int(pt::iter(pt::List<bool>{true, true, false})) == 2);
+  CHECK(pt::sum_int(pt::range_iter(1, 101, 1)) == 5050);
+  // float の和は Python 3.12 からの補正つきの足し算と同じ。
+  CHECK(pt::to_str(pt::sum_float(pt::iter(pt::List<f64>{0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1}))) == "1.0");
+  CHECK(pt::to_str(pt::sum_float(pt::iter(pt::List<f64>{1e100, 1.0, -1e100}))) == "1.0");
+  CHECK(pt::to_str(pt::sum_float(pt::iter(pt::List<f64>{-0.0}))) == "0.0");
+  const f64 inf = std::numeric_limits<f64>::infinity();
+  CHECK(pt::to_str(pt::sum_float(pt::iter(pt::List<f64>{inf, 1.0}))) == "inf");
+  CHECK(pt::to_str(pt::sum_float(pt::iter(pt::List<f64>{1.0, inf, -inf}))) == "nan");
+  CHECK(pt::to_str(pt::sum_float(pt::iter(pt::List<f64>{}))) == "0.0");
+  // 同じ値なら最初のもの。
+  CHECK(pt::to_str(pt::min_of(pt::iter(pt::List<f64>{0.0, -0.0}))) == "0.0");
+  CHECK(pt::to_str(pt::max_of(pt::iter(pt::List<f64>{-0.0, 0.0}))) == "-0.0");
+  CHECK(pt::min_of(pt::iter(Str("hello"))) == "e" && pt::max_of(pt::range_iter(3, 0, -1)) == 3);
+  using P = std::tuple<i64, Str>;
+  CHECK(pt::to_str(pt::min_of(pt::iter(pt::List<P>{{2, "a"}, {1, "b"}, {1, "a"}}))) == "(1, 'a')");
+  CHECK(!pt::any(pt::iter(pt::List<i64>{})) && pt::all(pt::iter(pt::List<i64>{})));
+  CHECK(pt::any(pt::iter(pt::List<Str>{"", "x"})) && !pt::all(pt::iter(pt::List<Str>{"", "x"})));
+  // any・all は、決まったところで止まる。
+  i64 calls = 0;
+  CHECK(pt::any(Counting{5, &calls}) && calls == 2);
+  calls = 0;
+  CHECK(!pt::all(Counting{5, &calls}) && calls == 1);
+  auto [p, q] = pt::unpack_iter<2>(pt::reversed(pt::List<i64>{1, 2}));
+  CHECK(p == 2 && q == 1);
+}
+
+// 可変長タプルを辞書のキーと集合の要素にする。
+static void vtuple_keys() {
+  pt::Dict<pt::VTuple<i64>, i64> d;
+  d.set(pt::to_vtuple(pt::List<i64>{1, 2}), 5);
+  d.set(pt::to_vtuple(pt::List<i64>{}), 6);
+  CHECK(d.get(pt::to_vtuple(pt::range_iter(1, 3, 1))) == 5 && d.contains(pt::to_vtuple(pt::List<i64>{})));
+  CHECK(!d.contains(pt::to_vtuple(pt::List<i64>{2, 1})));
+  pt::Set<pt::VTuple<Str>> s{pt::to_vtuple(pt::iter(Str("ab")))};
+  s.add(pt::to_vtuple(pt::List<Str>{"a", "b"}));
+  CHECK(s.len() == 1 && pt::to_str(s) == "{('a', 'b')}");
+}
+
 int main() {
   list_basic();
   extend_loop();
@@ -318,6 +449,10 @@ int main() {
   set_basic();
   set_update();
   copy_after_removal();
+  ranges();
+  iter_parts();
+  iter_consumers();
+  vtuple_keys();
   if (failures != 0) {
     std::fprintf(stderr, "%d 件の CHECK が失敗しました\n", failures);
     return 1;

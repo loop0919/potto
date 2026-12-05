@@ -1,8 +1,9 @@
 //! 型検査の結果。コード生成はこれと構文木を読む。
 //!
 //! - `Body::expr_types` には、たどった式の型がすべて入る。入らないのは、呼び出しの
-//!   関数の位置の式（`print`、`sys.exit` とその `sys`、def した関数の名前）と、`for` の反復対象の
-//!   `range(...)` の呼び出しとその `range` である（値を持たないので型がない）。
+//!   関数の位置の式（`print`、`sys.exit` とその `sys`、def した関数の名前）と、`for` の反復対象と
+//!   `reversed(...)` の引数に直接書いた `range(...)` の呼び出しとその `range` である（値を持たないので
+//!   型がない）。
 //! - def の既定値の式（定数）の型は `main.expr_types` に入る。呼び出しで既定値を使うときは、
 //!   その式を呼び出しの位置で書けばよい（型は `Function::params` と同じ）。
 //! - 関数の型は def ごとに1つ。使う def（モジュール直下のコードから呼び出しをたどって届く def）
@@ -12,15 +13,21 @@
 //! - メソッドの呼び出し `a.append(x)` は、受け手 `a` と引数の式に型が入る（関数の位置の
 //!   `a.append` には入らない）。`OpImpl::Method` は呼び出しの式の id に入る。引数は位置引数と、
 //!   `sort` の `reverse=` だけ。値を返さないメソッドの呼び出しの型は None。
-//! - `d.keys()`・`d.values()`・`d.items()` の型は `Iterator[...]`。型が Iterator の式は、`for` の
-//!   反復対象、`in` の右辺、`print(*x)` の x、`a.extend(x)` と `a += x` の x（a はリスト）にだけある
-//!   （型検査が確かめた）。`in` の右辺の `d.keys()` は、`d` の `in` と同じに生成してよい。
+//! - `d.keys()`・`d.values()`・`d.items()`、`range(...)`（`for` の外）・`enumerate`・`zip`・`reversed` の
+//!   呼び出しの型は `Iterator[...]`。型が Iterator の式は、`for` の反復対象、`in` の右辺、`print(*x)` の
+//!   x、`a.extend(x)` と `a += x` の x（a はリスト）、分解の右辺、繰り返しを受け取る組み込み関数
+//!   （`list`・`tuple`・`set`・`dict`・`sorted`・`sum`・繰り返し1つの `min`・`max`・`any`・`all`・
+//!   `enumerate`・`zip`）の引数にだけある（型検査が確かめた）。`in` の右辺の `d.keys()` は、`d` の `in` と
+//!   同じに生成してよい。
+//! - 繰り返しを受け取る組み込み関数の引数の型は、繰り返せる型（`elem_of` が要素の型を決めた）。
+//!   `reversed` の引数はリスト・文字列・可変長タプル。`enumerate` の start は、2番目の位置引数か、
+//!   名前つき引数 `start=` のどちらか（なければ 0）。`sorted` の名前つき引数は `reverse=` だけ。
 //! - `Body::ops` の鍵は、単項・二項演算子、`and`・`or`、比較、呼び出し（メソッドの呼び出しを含む）、
 //!   添字の式の id。
 //!   代入の左辺と `del` の添字（`a[i] = v`、`a[i] += v`、`del a[i]`、`del d[k]`）も、その添字の式の
 //!   id に読み出しと同じ OpImpl を入れる。`x += v` と `s |= t` は文の id（`Stmt::id`）を鍵にする。
 //! - 代入の左辺の添字の式の型は、要素の型。分解の左辺（タプルの式）の型は、右辺の型（タプル・
-//!   リスト・可変長タプル）。
+//!   リスト・可変長タプル・Iterator）。
 //! - `print(*x)` の x の型は繰り返せる型（`elem_of` が要素の型を決めた）。
 //! - `print` の名前つき引数は `sep=`・`end=`・`flush=`。`flush=` は型（bool）を確かめただけで、
 //!   生成するコードでは飛ばす（ランタイムは入力を読む前と終わりに必ず出力を流す）。
@@ -259,11 +266,34 @@ pub enum BuiltinCall {
     LenTuple,
     /// リスト・辞書・集合・可変長タプルの長さ。
     Len,
-    /// 引数のない `set()`。空の集合。
-    Set,
-    /// 引数のない `dict()`。空の辞書。
-    Dict,
     Ord,
     Chr,
     Exit,
+    /// `list(x)`。引数がなければ空のリスト。
+    List,
+    /// `tuple(x)`（`tuple[T, ...]`）。引数がなければ空。
+    Tuple,
+    /// `set(x)`。引数がなければ空の集合。
+    Set,
+    /// `dict(x)`（x は2要素のタプルの繰り返しか、辞書）。引数がなければ空の辞書。
+    Dict,
+    /// `sorted(x)` と `sorted(x, reverse=b)`。
+    Sorted,
+    /// `sum(x)`。要素は int・bool（結果は int）か float（結果は float）。
+    Sum,
+    /// 繰り返し1つの `min(x)`・`max(x)`（値を2つ以上並べた形は `Min`・`Max`）。
+    MinIter,
+    MaxIter,
+    Any,
+    All,
+    /// `enumerate(x)`・`enumerate(x, s)`・`enumerate(x, start=s)`。
+    Enumerate,
+    /// `zip(x, ...)`（1つ以上）。
+    Zip,
+    /// `reversed(x)`（x はリスト・文字列・可変長タプル）。
+    Reversed,
+    /// `reversed(range(...))`。range の呼び出しは値を持たない（`for` の反復対象と同じ）。
+    ReversedRange,
+    /// `for` の外の `range(...)`（`Iterator[int]`）。引数の書き方は `for` と同じ（`=` も付けられる）。
+    Range,
 }

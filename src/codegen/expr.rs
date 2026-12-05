@@ -468,8 +468,21 @@ impl<'a> Gen<'a> {
         let once: Vec<(&Expr, Use)> = xs.iter().map(|x| (*x, Use::Once)).collect();
         match b {
             C::Input => "pt::input_line()".to_string(),
-            // 引数のない set() と dict()。
-            C::Set | C::Dict => format!("{}{{}}", cpp_type(self.ty(e))),
+            C::List
+            | C::Tuple
+            | C::Set
+            | C::Dict
+            | C::Sorted
+            | C::Sum
+            | C::MinIter
+            | C::MaxIter
+            | C::Any
+            | C::All
+            | C::Enumerate
+            | C::Zip
+            | C::Reversed
+            | C::ReversedRange
+            | C::Range => self.iter_builtin(e, b, args),
             C::IntFromStr => format!("pt::int_from_str({})", self.expr(xs[0])),
             C::IntFromStrBase => {
                 let (pre, c) = self.seq(&once);

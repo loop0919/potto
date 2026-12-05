@@ -1,6 +1,7 @@
 //! 文の型。代入、型注釈、`input:`、`for`、`del`。
 
 use super::expr::{Allow, CallArgs};
+use super::iter::unpacked_elems;
 use super::{Infer, Rule};
 use crate::diag::Diagnostic;
 use crate::msg;
@@ -128,7 +129,8 @@ impl Infer<'_> {
         self.diags.push(d);
     }
 
-    /// タプルへの分解。値は同じ要素数のタプルか、リストか可変長タプル（数は実行時に確かめる）。
+    /// タプルへの分解。値は同じ要素数のタプルか、リスト・可変長タプル・繰り返しの値（数は実行時に
+    /// 確かめる）。
     fn unpack(&mut self, target: &Expr, xs: &[Expr], t: &Type, value: Option<&Expr>, at: Span) {
         let head = self.store.resolve(t);
         // `*a, b = t` は構文解析が診断を出した。
@@ -138,7 +140,8 @@ impl Infer<'_> {
         }
         let items = match head {
             Type::Tuple(items) if items.len() == xs.len() => items,
-            Type::List(elem) | Type::VarTuple(elem) => vec![*elem; xs.len()],
+            // リスト・可変長タプル・繰り返しの値（数は実行時に確かめる）。
+            h if let Some(items) = unpacked_elems(&h, xs.len()) => items,
             // 値の型が決まるまで待つ（`Rule::Unpack`）。決まらないまま既定の型を入れるなら、値を
             // 代入先の数のタプルにする。
             Type::Var(_) => {
@@ -372,7 +375,7 @@ impl Infer<'_> {
     }
 
     /// 反復対象が組み込みの range の呼び出しなら、その引数。
-    fn range_call<'e>(&self, iter: &'e Expr) -> Option<&'e [Arg]> {
+    pub(super) fn range_call<'e>(&self, iter: &'e Expr) -> Option<&'e [Arg]> {
         if let ExprKind::Call { func, args } = &iter.kind
             && let ExprKind::Name(_) = func.kind
             && self.res.refs.get(&func.id) == Some(&Ref::Builtin(Builtin::Range))
@@ -383,8 +386,10 @@ impl Infer<'_> {
     }
 
     /// range の引数。1〜3個の int で、始まりと終わりには `=` を付けられる。
-    /// range の呼び出しとその名前の式には型を記録しない（値として使わないため）。
-    fn range_args(&mut self, call: &Expr, args: &[Arg]) {
+    /// range の呼び出しとその名前の式には型を記録しない（`for` の反復対象と `reversed` の引数の
+    /// range は、値として使わないため。`for` の外の range の呼び出しの型は、iter.rs の `range_value`
+    /// を呼んだ `expr` が記録する）。
+    pub(super) fn range_args(&mut self, call: &Expr, args: &[Arg]) {
         let name = Builtin::Range.name();
         let Some(CallArgs { pos, .. }) = self.call_args(name, args, &[], Allow::Inclusive) else {
             return;

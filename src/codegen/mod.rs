@@ -1,6 +1,7 @@
 //! C++ の生成。構文木と型検査の結果（`Checked`）から、1つの C++ のプログラムを作る。
 //! 名前・型・リテラルは names.rs、式は expr.rs、文は stmt.rs、コンテナのリテラル・添字・
-//! 演算・メソッドは container.rs、繰り返し（`each`）と `print(*x)` は iter.rs。
+//! 演算・メソッドは container.rs、繰り返し（`each`）と `print(*x)`、繰り返しを作る・受け取る組み込み
+//! 関数は iter.rs。
 //!
 //! 生成する C++ の並び：`#include "potto.hpp"`（Run のときだけ）、モジュールの変数
 //! （`static 型 g_x{};`）、使う def の関数の宣言、その定義、`static int potto_main()`

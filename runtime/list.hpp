@@ -183,6 +183,15 @@ auto operator<=>(const List<T>& a, const List<T>& b) {
   return static_cast<R>(a.len() <=> b.len());
 }
 
+template <class T>
+class VTuple;
+
+namespace detail {
+// ほかのどこからも指されていないリスト l を、複製せずにタプルにする。
+template <class T>
+VTuple<T> adopt_vtuple(List<T> l);
+}  // namespace detail
+
 // 長さの決まらないタプル（tuple[T, ...]）。読み出しだけで、作った後は変えない。
 template <class T>
 class VTuple {
@@ -196,22 +205,29 @@ class VTuple {
 
  private:
   explicit VTuple(List<T> l) : l_(std::move(l)) {}
-  template <class U>
-  friend VTuple<U> to_vtuple(const List<U>&);
+  friend VTuple detail::adopt_vtuple<T>(List<T>);
   List<T> l_;
 };
 
-// tuple(a)。タプルは作った後に変わらないので、リストを複製する。
+namespace detail {
+template <class T>
+VTuple<T> adopt_vtuple(List<T> l) {
+  return VTuple<T>(std::move(l));
+}
+}  // namespace detail
+
+// tuple(a)。タプルは作った後に変わらないので、リストを複製する。ほかの繰り返しからは iter.hpp の to_vtuple で作る。
 template <class T>
 VTuple<T> to_vtuple(const List<T>& a) {
-  return VTuple<T>(a.copy());
+  return detail::adopt_vtuple(a.copy());
 }
 
-// 繰り返し。next(out) は次の要素を out に入れて true、なければ false。
+// 繰り返し。next(out) は次の要素を out に入れて true、なければ false。要素の型は value_type。
 // リストの繰り返しは元のハンドルのコピーを持ち、毎回いまの長さと比べる（Python のリストの反復子と同じ）。
 template <class T, class C>
 class IndexIter {
  public:
+  using value_type = T;
   explicit IndexIter(C c) : c_(std::move(c)) {}
   bool next(T& out) {
     if (i_ >= c_.len()) return false;
@@ -235,6 +251,7 @@ auto iter(const VTuple<T>& a) {
 // 文字列は1バイトずつの Str。回している間に元の変数が変わっても影響しないよう、複製を持つ。
 class StrIter {
  public:
+  using value_type = Str;
   explicit StrIter(Str s) : s_(std::move(s)) {}
   bool next(Str& out) {
     if (i_ >= s_.size()) return false;

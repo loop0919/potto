@@ -1,6 +1,6 @@
 //! 型推論。式は expr.rs、文は stmt.rs、関数（def ごとに1つの型）は func.rs、
-//! コンテナのリテラル・添字・代入の左辺は container.rs、メソッドは method.rs、繰り返しの要素の型と
-//! 繰り返しの値の置き場所は iter.rs。
+//! コンテナのリテラル・添字・代入の左辺は container.rs、メソッドは method.rs、繰り返しの要素の型、
+//! 繰り返しを作る・受け取る組み込み関数と、繰り返しの値の置き場所は iter.rs。
 //!
 //! モジュールを上から順にたどり、式ごとに型を決めて、今たどっているコードの `Body` に書く。
 //! 演算子や組み込み関数の引数の型がその時点でまだ変数なら、制約（`Deferred`）として保留し、
@@ -109,8 +109,13 @@ pub(super) enum Rule {
     /// ListRepeatInPlace）。ほかは `Binary` と同じ。
     AugAssign(BinOp),
     /// 引数の型で中身を選ぶ組み込み関数（1引数の int・float・abs・len・pow・divmod・min・max）。
-    /// min と max の引数は、すべての引数を単一化した型1つ。
+    /// min と max の引数は、すべての引数を単一化した型1つ。結果の型だけを決める（ops には書かない）
+    /// ものもある：sum（引数は繰り返すものとその要素の型）、reversed（引数は繰り返すもの）、dict
+    /// （引数は繰り返すものと、結果の辞書の型）。
     Call(Builtin),
+    /// sorted と、繰り返し1つの min・max の要素を並べられるか。引数は繰り返すものと、その要素の型。
+    /// 要素の型がすべて決まってから確かめる。ops には書かない。
+    Orderable(Builtin),
     /// メソッドの呼び出し `受け手.name(...)`。引数は、受け手、位置引数、名前つき引数（`kws` の順）。
     /// 受け手の型の外側が決まるまで待つ（ほかの引数は、決まっていなくても当てはめる）。
     Method {
@@ -122,7 +127,8 @@ pub(super) enum Rule {
     /// 先に決める）。ops には書かない。
     Sortable,
     /// n 個の代入先への分解（`x, y = v`、`for x, y in a`）。引数は分解する値1つ。結果は、要素の型の
-    /// タプル（同じ要素数のタプルはそのまま、リストと可変長タプルは要素の型を n 個並べたもの）。
+    /// タプル（同じ要素数のタプルはそのまま、リスト・可変長タプル・繰り返しの値は要素の型を n 個
+    /// 並べたもの。iter.rs の `unpacked_elems`）。
     /// それ以外の型は結果のタプルと合わない。どれも決まっていないときに既定の型を入れるなら、
     /// 値を結果のタプルにする。ops には書かない。
     Unpack(usize),
@@ -644,9 +650,14 @@ impl<'a> Infer<'a> {
         let span = d.span;
         let mut fills = Vec::new();
         for (k, (t, _)) in d.args.iter().enumerate() {
-            // 分解する値は、代入先の数のタプル（結果の型）にする。
             let def = match d.rule {
+                // 分解する値は、代入先の数のタプル（結果の型）にする。
                 Rule::Unpack(_) => Some(d.result.clone()),
+                // sum の要素は、結果がもう float に決まっていれば float にする（`float_result` と同じ
+                // 理由。空のままのリストの `sum(x) + 1.5`）。ほかは空のリテラルの既定の int に任せる。
+                Rule::Call(Builtin::Sum) => {
+                    (k == 1 && self.store.resolve(&d.result) == Type::Float).then_some(Type::Float)
+                }
                 _ => default_arg(&d.rule, k, known),
             };
             if matches!(self.store.resolve(t), Type::Var(_))
@@ -751,7 +762,13 @@ impl<'a> Infer<'a> {
 fn default_arg(rule: &Rule, k: usize, known: Option<&Type>) -> Option<Type> {
     Some(match rule {
         // 分解（`Rule::Unpack`）は `fill_defaults` が入れる。
-        Rule::AndOr | Rule::Method { .. } | Rule::Sortable | Rule::Unpack(_) | Rule::Hashable => {
+        Rule::AndOr
+        | Rule::Method { .. }
+        | Rule::Sortable
+        | Rule::Orderable(_)
+        | Rule::Unpack(_)
+        | Rule::Hashable
+        | Rule::Call(Builtin::Sum | Builtin::Reversed | Builtin::Dict) => {
             return None;
         }
         // 代入と del の対象は、何にしても誤りになりうるので決めない（読み出しは str にする）。

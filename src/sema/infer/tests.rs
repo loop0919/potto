@@ -567,8 +567,8 @@ fn builtin_calls() {
     );
     assert_eq!(errs("print(len(5))\n"), vec!["len は int に使えません"]);
     assert_eq!(
-        errs("print(min(1))\n"),
-        vec!["min の引数の数が合いません（2 個のところに 1 個）"]
+        errs("print(min())\n"),
+        vec!["min の引数の数が合いません（1 個のところに 0 個）"]
     );
     assert_eq!(
         errs("s = input(\"> \")\n"),
@@ -618,7 +618,7 @@ fn range_arguments() {
     );
     assert_eq!(
         errs("r = range(3)\n"),
-        vec!["リストにはまだ対応していません"]
+        vec!["range の値は、for や sum などにそのまま渡してください"]
     );
     assert_eq!(
         errs("for a, b in \"ab\":\n  pass\n"),
@@ -1834,10 +1834,10 @@ fn dict_and_set_errors() {
         errs("s = {(1, \"a\", True)}\ndef f(v: tuple[int, ...]):\n    return {v: 1}\n").is_empty()
     );
     assert!(errs("d = {}\ndel d[1]\n").is_empty());
-    // set() と dict() の引数（繰り返し）は Task 8 で入れる。
+    // set() と dict() の引数は、繰り返し1つまで。
     one(
-        "s = set(\"ab\")\n",
-        "set の引数の数が合いません（0 個のところに 1 個）",
+        "s = set(\"ab\", \"c\")\n",
+        "set の引数の数が合いません（1 個のところに 2 個）",
     );
 }
 
@@ -1929,4 +1929,242 @@ fn in_fixed_tuple() {
         vec!["in は str と tuple[int, int] の組み合わせに使えません"]
     );
     assert!(errs("b = 1 in ()\n").is_empty());
+}
+
+// ---- 繰り返しを作る関数と受け取る関数（計画の Step 1） ----
+
+#[test]
+fn iter_builtins() {
+    assert_eq!(
+        types(
+            "a = [3, 1]\nb = sorted(a)\nc = list(range(3))\nd = tuple(a)\ne = sum(a)\nf = max(\"b\", \"ab\")\n"
+        ),
+        "a: list[int]\nb: list[int]\nc: list[int]\nd: tuple[int, ...]\ne: int\nf: str"
+    );
+    assert_eq!(
+        types(
+            "p = list(enumerate(\"ab\"))\nq = list(zip([1], [\"x\"]))\nr = dict(zip(\"ab\", [1, 2]))\n"
+        ),
+        "p: list[tuple[int, str]]\nq: list[tuple[int, str]]\nr: dict[str, int]"
+    );
+    assert_eq!(
+        errs("r = range(3)\n"),
+        vec!["range の値は、for や sum などにそのまま渡してください"]
+    );
+    assert_eq!(
+        errs("a = [1]\nprint(zip(a, a))\n"),
+        vec!["zip の値は、for や sum などにそのまま渡してください"]
+    );
+    assert_eq!(
+        errs("print(sum([\"a\"]))\n"),
+        vec!["sum は list[str] に使えません"]
+    );
+}
+
+// ---- 繰り返しを作る関数と受け取る関数（計画の外のテスト） ----
+
+#[test]
+fn iter_builtin_ops_and_types() {
+    let src = "a = [3, 1]\ns = \"ab\"\nd = {1: 2.5}\nb1 = list(a)\nb2 = tuple(s)\nb3 = set(a)\nb4 = dict(d)\nb5 = sorted(s, reverse=True)\nb6 = sum(d.values())\nb7 = min(a)\nb8 = max(s)\nb9 = any(a)\nc1 = all(d)\nc2 = list(enumerate(a, start=1))\nc3 = list(zip(a, s, a))\nc4 = list(reversed(a))\nc5 = list(reversed(range(1, =3)))\nc6 = 3 in range(5)\nc7 = list()\nc8 = tuple()\nc9 = min(1, 2)\n";
+    let ops = [
+        ("list(a)", "Builtin(List)"),
+        ("tuple(s)", "Builtin(Tuple)"),
+        ("set(a)", "Builtin(Set)"),
+        ("dict(d)", "Builtin(Dict)"),
+        ("sorted(s, reverse=True)", "Builtin(Sorted)"),
+        ("sum(d.values())", "Builtin(Sum)"),
+        ("min(a)", "Builtin(MinIter)"),
+        ("max(s)", "Builtin(MaxIter)"),
+        ("any(a)", "Builtin(Any)"),
+        ("all(d)", "Builtin(All)"),
+        ("enumerate(a, start=1)", "Builtin(Enumerate)"),
+        ("zip(a, s, a)", "Builtin(Zip)"),
+        ("reversed(a)", "Builtin(Reversed)"),
+        ("reversed(range(1, =3))", "Builtin(ReversedRange)"),
+        ("range(5)", "Builtin(Range)"),
+        ("list()", "Builtin(List)"),
+        ("tuple()", "Builtin(Tuple)"),
+        ("min(1, 2)", "Builtin(Min)"),
+    ];
+    for (text, op) in ops {
+        assert_eq!(op_of(src, text), op, "{text}");
+    }
+    has_types(
+        src,
+        &[
+            "b1: list[int]",
+            "b2: tuple[str, ...]",
+            "b3: set[int]",
+            "b4: dict[int, float]",
+            "b5: list[str]",
+            "b6: float",
+            "b7: int",
+            "b8: str",
+            "b9: bool",
+            "c1: bool",
+            "c2: list[tuple[int, int]]",
+            "c3: list[tuple[int, str, int]]",
+            "c4: list[int]",
+            "c5: list[int]",
+            "c6: bool",
+            "c7: list[int]",
+            "c8: tuple[int, ...]",
+            "c9: int",
+        ],
+    );
+    assert_eq!(
+        type_of(src, "zip(a, s, a)"),
+        "Iterator[tuple[int, str, int]]"
+    );
+    assert_eq!(type_of(src, "range(5)"), "Iterator[int]");
+    // range の呼び出しは、reversed の引数に直接書いたときも値を持たない（for と同じ）。
+    assert_eq!(
+        untyped("x = list(reversed(range(3)))\n"),
+        vec!["list", "reversed", "range(3)", "range"]
+    );
+    // sum は bool を int として足し、空のリストの要素は int にする。
+    assert_eq!(types("x = sum([True])\ny = sum([])\n"), "x: int\ny: int");
+    // 決まった長さのタプル、文字列、辞書、集合も受け取る。
+    assert_eq!(
+        types(
+            "a = sorted((2, 1))\nb = set(\"ab\")\nc = list({1: \"x\"})\nd = max({2, 7})\ne = min((2.5, 1.5))\n"
+        ),
+        "a: list[int]\nb: set[str]\nc: list[int]\nd: int\ne: float"
+    );
+    // dict の引数は2要素のタプルの繰り返しか、辞書（複製）。
+    assert_eq!(
+        types("d = dict([(1, \"a\")])\ne = dict({\"k\": [1]}.items())\nf = {tuple([1]): 1}\n"),
+        "d: dict[int, str]\ne: dict[str, list[int]]\nf: dict[tuple[int, ...], int]"
+    );
+}
+
+#[test]
+fn iter_builtins_wait_for_arguments() {
+    // 引数の型が後で決まっても、要素の型から結果の型を決める。
+    assert_eq!(
+        types(
+            "def f(a):\n    return sorted(a)\ndef g(a):\n    return sum(a)\ndef h(a):\n    return list(reversed(a))\nx = f([2, 1])\ny = g([1.5])\nz = h(\"ab\")\nw = dict(enumerate(z))\n"
+        ),
+        "x: list[int]\ny: float\nz: list[str]\nw: dict[int, str]"
+    );
+    // 空のままのリストの sum の結果が float に決まっていれば、要素も float にする（Python では通る）。
+    assert_eq!(
+        types("x = []\ny = sum(x) + 1.5\n"),
+        "x: list[float]\ny: float"
+    );
+    // min・max の繰り返しの要素は、決まってから並べられるかを確かめる。
+    assert_eq!(
+        errs("a = [[]]\nb = min(a)\na[0].append({1})\n"),
+        vec!["min は list[list[set[int]]] に使えません"]
+    );
+}
+
+#[test]
+fn iter_builtin_errors() {
+    let one = |src: &str, want: &str| assert_eq!(errs(src), vec![want.to_string()], "{src}");
+    one("print(sum(\"ab\"))\n", "sum は str に使えません");
+    one(
+        "print(sorted([{1}]))\n",
+        "sorted は list[set[int]] に使えません",
+    );
+    one(
+        "print(max([{1: 2}]))\n",
+        "max は list[dict[int, int]] に使えません",
+    );
+    one("print(list(5))\n", "int は繰り返しに使えません");
+    one("print(min(1))\n", "int は繰り返しに使えません");
+    one("print(any(1.5))\n", "float は繰り返しに使えません");
+    one(
+        "for x in reversed({1}):\n    print(x)\n",
+        "reversed は set[int] に使えません",
+    );
+    one(
+        "for x in reversed((1, 2)):\n    print(x)\n",
+        "reversed は tuple[int, int] に使えません",
+    );
+    one("print(dict([1, 2]))\n", "dict は list[int] に使えません");
+    one(
+        "print(set([[1]]))\n",
+        "list[int] は辞書のキーや集合の要素にできません",
+    );
+    one(
+        "print(dict([([1], 2)]))\n",
+        "list[int] は辞書のキーや集合の要素にできません",
+    );
+    one(
+        "for i, c in enumerate(\"ab\", \"x\"):\n    pass\n",
+        "enumerate は str に使えません",
+    );
+    one(
+        "for i, c in enumerate(\"ab\", 1, start=2):\n    pass\n",
+        "enumerate の引数の数が合いません（2 個のところに 3 個）",
+    );
+    one(
+        "print(sorted([1], True))\n",
+        "sorted の引数の数が合いません（1 個のところに 2 個）",
+    );
+    one(
+        "print(sorted([1], reverse=\"x\"))\n",
+        "型が合いません：bool と str",
+    );
+    one(
+        "for p in zip():\n    pass\n",
+        "zip の引数の数が合いません（1 個のところに 0 個）",
+    );
+    one("print(list(range(1.5)))\n", "range は float に使えません");
+    one(
+        "print(list(range(1, 9, =2)))\n",
+        "= を付けられるのは range の始まりと終わりだけです",
+    );
+    one(
+        "print(list([1], [2]))\n",
+        "list の引数の数が合いません（1 個のところに 2 個）",
+    );
+    one(
+        "print(sum([1], 2))\n",
+        "sum の引数の数が合いません（1 個のところに 2 個）",
+    );
+    one(
+        "print(max([1], key=1))\n",
+        "max に key という引数はありません",
+    );
+    // 作った繰り返しの値は、そのまま渡す。
+    one(
+        "x = enumerate(\"ab\")\n",
+        "enumerate の値は、for や sum などにそのまま渡してください",
+    );
+    one(
+        "x = reversed([1])\n",
+        "reversed の値は、for や sum などにそのまま渡してください",
+    );
+    one(
+        "x = reversed(range(3))\n",
+        "reversed の値は、for や sum などにそのまま渡してください",
+    );
+    one(
+        "a = [range(3)]\n",
+        "range の値は、for や sum などにそのまま渡してください",
+    );
+    // 受け取る関数の引数には、繰り返しの値をそのまま置ける。
+    for ok in [
+        "d = {1: 2}\nprint(sorted(d.items()), sum(d.values()), min(d.keys()), list(range(3)))\n",
+        "a = [1]\nfor i, (x, y) in enumerate(zip(a, reversed(a))):\n    print(i, x, y)\n",
+        "print(any(range(3)), all(zip([1], [2])), set(enumerate(\"a\")), tuple(range(2)))\n",
+        "a = [0]\na.extend(range(3))\na += reversed(a)\nprint(*range(5), 3 in range(5), (1,) in zip(a))\n",
+    ] {
+        assert_eq!(errs(ok), Vec::<String>::new(), "{ok}");
+    }
+}
+
+#[test]
+fn unpacking_iterators() {
+    assert_eq!(
+        types("x, y = reversed([1, 2])\na, b = range(2)\n[c, d] = zip(\"ab\", [1, 2])\n"),
+        "x: int\ny: int\na: int\nb: int\nc: tuple[str, int]\nd: tuple[str, int]"
+    );
+    // 値の型が後で決まっても、同じ規則で分ける。
+    assert_eq!(
+        types("def f(a):\n    x, y = reversed(a)\n    return x\nz = f([\"s\"])\n"),
+        "z: str"
+    );
 }

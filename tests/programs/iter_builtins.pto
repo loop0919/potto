@@ -1,0 +1,97 @@
+# expect: python
+a = [3, 1, 4, 1, 5]
+b = ["x", "y", "z"]
+s = "hello"
+d = {"b": 2, "a": 1, "c": 3}
+g = {1: "a", 5: "b"}
+
+# list・tuple・set・dict
+c = list(a)
+c.append(9)
+print(a, c, list(s), list(d), list(range(3)), list(), list(d.items()))
+t = tuple(a)
+print(t, tuple(s), tuple(range(1)), tuple(), len(t), t[0], t[-1])
+u = set(a)
+print(len(u), sorted(u), 4 in u, sorted(set(s)), len(set()), set(range(1)))
+e = dict(zip(b, a))
+print(e, dict(enumerate("ab")), dict(d), dict(e.items()), dict([(1, 2), (1, 3)]))
+f = dict(d)
+f["z"] = 0
+print(len(d), len(f))
+
+# sorted
+print(sorted(a), sorted(a, reverse=True), sorted(s), sorted(d), sorted(d, reverse=True))
+print(sorted([(2, "b"), (1, "z"), (2, "a")]), sorted(range(5), reverse=True), sorted(d.values()))
+print(sorted([0.0, -0.0, 0.0], reverse=True), sorted([[2, 1], [1, 9], [2]]))
+
+# sum・min・max・any・all
+print(sum(a), sum(range(101)), sum(g), sum(d.values()), sum([0.1] * 10), sum([True, True, False]))
+print(min(a), max(a), min(s), max(s), min(range(3, 9)), max(range(3, 9)), min(d), max(d), min(g), max(g.values()))
+print(any(a), all(a), any([0, 0]), all([1, 0]), any(""), all(""), any(s), all(range(1, 4)), any(range(0)), all(d), any({0: 1}))
+print(min([(2, 1), (1, 5)]), max([(2, 1), (1, 5)]), max("b", "ab"), min("b", "ab"), min(2.5, 1.5, 3.5))
+print(min([0.0, -0.0]), max([-0.0, 0.0]), sum([1e100, 1.0, -1e100]), sum([-0.0]))
+
+# enumerate
+for i, x in enumerate(b):
+    print(i, x, end=" ")
+print()
+for i, x in enumerate(b, start=1):
+    print(i, x, end=" ")
+print()
+for i, ch in enumerate(s, 10):
+    print(i, ch, end=" ")
+print()
+print(*enumerate("ab"))
+print(list(enumerate(range(3), start=-1)))
+
+# zip
+for x, y, z in zip(a, b, s):
+    print(x, y, z)
+print(list(zip(a, b)), list(zip(range(2), "abc", [True, False, True])), list(zip(a)))
+for i, (x, y) in enumerate(zip(a, b)):
+    print(i, x, y)
+
+# reversed
+print(list(reversed(a)), list(reversed(s)), list(reversed(range(5))), list(reversed(range(1, 10, 3))), list(reversed(t)))
+x, y = reversed([1, 2])
+print(x, y)
+p, q, r = range(3)
+print(p, q, r)
+for v in reversed(range(0, -6, -2)):
+    print(v, end=" ")
+print()
+
+# range の値と in
+print(*range(5))
+print(*range(10, 0, -3), sep=",")
+print(3 in range(5), 5 in range(5), 4 in range(0, 10, 2), 5 in range(0, 10, 2), -3 in range(0, -10, -3), 3 not in range(3))
+big = 10 ** 17
+print(big in range(1, 10 ** 18), big + 1 in range(0, 10 ** 18, 2), -big in range(0, -(10 ** 18), -1))
+a.extend(range(3))
+a += reversed(range(2))
+print(a)
+print((2, "y") in zip(range(5), b), 2 in reversed(a), "l" in reversed(s), (1, 1) in enumerate(a))
+print(sorted(a), a.pop(), sum(a))
+print(*reversed(a), a.pop())
+
+# 回している途中の変更（reversed は毎回いまの長さを見る）
+w = [1, 2, 3]
+for v in reversed(w):
+    if v == 3:
+        w.pop()
+        w.pop()
+    print(v)
+w = [1, 2]
+for v in reversed(w):
+    w.append(v)
+print(w)
+
+# 可変長タプルを辞書のキーと集合の要素に
+m = {}
+m[tuple(a)] = 1
+m[tuple([1, 2])] = 2
+m[tuple(range(1, 3))] += 10
+print(m, tuple([1, 2]) in m, tuple([2, 1]) in m, m[tuple(range(1, 3))])
+st = {tuple("ab"), tuple(["a", "b"]), tuple("ba")}
+st.add(tuple(""))
+print(len(st), sorted(st), tuple("ba") in st)

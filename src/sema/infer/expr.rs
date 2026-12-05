@@ -1,5 +1,6 @@
 //! 式の型。演算子と組み込み関数の規則もここに置く。
 
+use super::iter::unpacked_elems;
 use super::{Access, Impl, IndexLit, Infer, Outcome, Rule};
 use crate::diag::Diagnostic;
 use crate::msg;
@@ -358,13 +359,22 @@ impl Infer<'_> {
     }
 
     fn builtin_call(&mut self, e: &Expr, b: Builtin, name: &str, args: &[Arg]) -> Type {
+        // for の反復対象の range は stmt.rs が扱う。ほかの場所の range と、引数に range(...) を直接
+        // 書いた reversed は iter.rs。
         if b == Builtin::Range {
-            // for の反復対象の range は stmt.rs が扱う。ほかの場所ではリストになる。
-            return self.unsupported("リスト", e.span);
+            return self.range_value(e, args);
+        }
+        if b == Builtin::Reversed
+            && let [Arg::Positional(x)] = args
+            && let Some(range) = self.range_call(x)
+        {
+            return self.reversed_range(e, x, range);
         }
         let kws: &[&str] = match b {
             Builtin::Print => &["sep", "end", "flush"],
             Builtin::Int => &["base"],
+            Builtin::Sorted => &["reverse"],
+            Builtin::Enumerate => &["start"],
             _ => &[],
         };
         let allow = if b == Builtin::Print {
@@ -388,16 +398,19 @@ impl Infer<'_> {
                 (BuiltinCall::Print, Type::None)
             }
             Builtin::Input => (BuiltinCall::Input, Type::Str),
-            // 引数のない set() と dict()。空のリテラルと同じく、要素の型は empty_elems に覚える。
-            Builtin::Set => {
-                let elem = self.empty_elem(e.span);
-                self.hashable(&elem, e.span);
-                (BuiltinCall::Set, Type::set(elem))
-            }
-            Builtin::Dict => {
-                let (k, v) = (self.empty_elem(e.span), self.empty_elem(e.span));
-                self.hashable(&k, e.span);
-                (BuiltinCall::Dict, Type::dict(k, v))
+            Builtin::List
+            | Builtin::Tuple
+            | Builtin::Set
+            | Builtin::Dict
+            | Builtin::Sorted
+            | Builtin::Sum
+            | Builtin::Any
+            | Builtin::All
+            | Builtin::Enumerate
+            | Builtin::Zip
+            | Builtin::Reversed => return self.iter_builtin(e, b, args, &pos, &kw),
+            Builtin::Min | Builtin::Max if pos.len() == 1 => {
+                return self.iter_builtin(e, b, args, &pos, &kw);
             }
             Builtin::Str => (BuiltinCall::StrOf, Type::Str),
             Builtin::Bool => (BuiltinCall::BoolOf, Type::Bool),
@@ -436,7 +449,7 @@ impl Infer<'_> {
             | Builtin::Len
             | Builtin::Pow
             | Builtin::Divmod => return self.rule(e.id, e.span, Rule::Call(b), pos),
-            Builtin::Range => return self.poison(),
+            Builtin::Range => unreachable!("上で扱った"),
         };
         self.put_op(e.id, OpImpl::Builtin(call));
         t
@@ -528,14 +541,13 @@ impl Infer<'_> {
             Rule::Index(lit, access) => self.index_rule(*lit, *access, args, &heads, span),
             Rule::Call(b) => self.builtin_rule(*b, &heads, span),
             Rule::Sortable => self.sortable_rule(&heads[0], span),
+            Rule::Orderable(b) => self.orderable_rule(*b, args, &heads[0], span),
             Rule::Hashable => self.hashable_rule(&args[0].0, span),
             // 合わない型（要素数の違うタプルも）はそのまま返し、結果のタプルとの単一化で診断を出す。
-            Rule::Unpack(n) => match &heads[0] {
-                Type::List(e) | Type::VarTuple(e) => {
-                    Outcome::Done(Type::Tuple(vec![(**e).clone(); *n]), Impl::None)
-                }
-                head => Outcome::Done(head.clone(), Impl::None),
-            },
+            Rule::Unpack(n) => {
+                let t = unpacked_elems(&heads[0], *n).map_or_else(|| heads[0].clone(), Type::Tuple);
+                Outcome::Done(t, Impl::None)
+            }
             Rule::Method { .. } => unreachable!("上で当てはめた"),
         }
     }
@@ -716,6 +728,20 @@ impl Infer<'_> {
                     self.fail_op(b.name(), a, None, span)
                 }
             }
+            // 引数は繰り返すものと要素の型。bool は int として足す。
+            Builtin::Sum => match &heads[1] {
+                Type::Int | Type::Bool => Outcome::Done(Type::Int, Impl::None),
+                Type::Float => Outcome::Done(Type::Float, Impl::None),
+                _ => self.fail_op(b.name(), a, None, span),
+            },
+            Builtin::Reversed => match a {
+                Type::List(t) | Type::VarTuple(t) => {
+                    Outcome::Done(Type::iter((**t).clone()), Impl::None)
+                }
+                Type::Str => Outcome::Done(Type::iter(Type::Str), Impl::None),
+                _ => self.fail_op(b.name(), a, None, span),
+            },
+            Builtin::Dict => self.dict_rule(a, &heads[1], span),
             _ => Outcome::Silent,
         }
     }

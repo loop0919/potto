@@ -20,6 +20,15 @@ pub enum Builtin {
     Range,
     Set,
     Dict,
+    List,
+    Tuple,
+    Sorted,
+    Sum,
+    Any,
+    All,
+    Enumerate,
+    Zip,
+    Reversed,
 }
 
 impl Builtin {
@@ -37,12 +46,19 @@ impl Builtin {
             | Builtin::Len
             | Builtin::Ord
             | Builtin::Chr => (1, Some(1)),
-            Builtin::Min | Builtin::Max => (2, None),
+            // 繰り返し1つか、2つ以上の値。
+            Builtin::Min | Builtin::Max => (1, None),
             Builtin::Pow => (2, Some(3)),
             Builtin::Divmod => (2, Some(2)),
             Builtin::Range => (1, Some(3)),
-            // 繰り返しを受け取る set(x)・dict(x) は Task 8 で入れる。
-            Builtin::Set | Builtin::Dict => (0, Some(0)),
+            // 引数のない set()・dict()・list()・tuple() は空のコンテナ。
+            Builtin::Set | Builtin::Dict | Builtin::List | Builtin::Tuple => (0, Some(1)),
+            Builtin::Sorted | Builtin::Sum | Builtin::Any | Builtin::All | Builtin::Reversed => {
+                (1, Some(1))
+            }
+            // 始まりの番号は、位置でも start= でもよい。
+            Builtin::Enumerate => (1, Some(2)),
+            Builtin::Zip => (1, None),
         }
     }
 
@@ -67,6 +83,15 @@ impl Builtin {
             Builtin::Range => "range",
             Builtin::Set => "set",
             Builtin::Dict => "dict",
+            Builtin::List => "list",
+            Builtin::Tuple => "tuple",
+            Builtin::Sorted => "sorted",
+            Builtin::Sum => "sum",
+            Builtin::Any => "any",
+            Builtin::All => "all",
+            Builtin::Enumerate => "enumerate",
+            Builtin::Zip => "zip",
+            Builtin::Reversed => "reversed",
         }
     }
 }
@@ -92,6 +117,15 @@ pub fn builtin_by_name(name: &str) -> Option<Builtin> {
         "range" => Builtin::Range,
         "set" => Builtin::Set,
         "dict" => Builtin::Dict,
+        "list" => Builtin::List,
+        "tuple" => Builtin::Tuple,
+        "sorted" => Builtin::Sorted,
+        "sum" => Builtin::Sum,
+        "any" => Builtin::Any,
+        "all" => Builtin::All,
+        "enumerate" => Builtin::Enumerate,
+        "zip" => Builtin::Zip,
+        "reversed" => Builtin::Reversed,
         _ => return None,
     })
 }
@@ -129,7 +163,9 @@ mod tests {
         assert_eq!(builtin_by_name("range"), Some(Builtin::Range));
         assert_eq!(builtin_by_name("set"), Some(Builtin::Set));
         assert_eq!(builtin_by_name("dict"), Some(Builtin::Dict));
-        assert_eq!(builtin_by_name("sum"), None);
+        assert_eq!(builtin_by_name("sum"), Some(Builtin::Sum));
+        assert_eq!(builtin_by_name("sorted"), Some(Builtin::Sorted));
+        assert_eq!(builtin_by_name("map"), None);
         assert_eq!(builtin_by_name("sys"), None);
     }
 }

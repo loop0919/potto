@@ -5,6 +5,7 @@
 #include "float.hpp"
 #include "io.hpp"
 #include "dict.hpp"
+#include "iter.hpp"
 #include "list.hpp"
 #include "str.hpp"
 
@@ -141,6 +142,12 @@ bool truthy(const Dict<K, V>& d) {
 template <class T>
 bool truthy(const Set<T>& s) {
   return s.len() != 0;
+}
+
+// 宣言は iter.hpp（any・all が使う）。
+template <class T>
+bool detail::is_truthy(const T& x) {
+  return pt::truthy(x);
 }
 
 namespace detail {

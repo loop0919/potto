@@ -148,3 +148,15 @@ fn key_in_keys_is_key_in_dict() {
     assert!(cpp.contains("g_d.contains(INT64_C(1))"), "{cpp}");
     assert!(cpp.contains("g_d.contains(INT64_C(2))"), "{cpp}");
 }
+
+#[test]
+fn in_range_does_not_loop() {
+    // R28：range(...) を直接書いた in は、数で決める（要素を回さない）。Python と同じく、
+    // `x in range(1, 10 ** 18)` もすぐに終わる。
+    let cpp = build("x = int(input())\nprint(x in range(1, 10 ** 18), x not in range(0, =x, 3))\n");
+    assert!(!cpp.contains("while (") && !cpp.contains("for ("), "{cpp}");
+    assert_eq!(cpp.matches(".contains(").count(), 2, "{cpp}");
+    // ほかの繰り返しの値は、先頭から探す。
+    let cpp = build("a = [1]\nprint(1 in reversed(a))\n");
+    assert!(cpp.contains("while ("), "{cpp}");
+}

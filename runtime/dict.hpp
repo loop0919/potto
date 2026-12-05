@@ -272,6 +272,7 @@ template <class K, class V, IterMode M, bool IsSet>
 class DictIter {
  public:
   using Out = std::conditional_t<M == IterMode::keys, K, std::conditional_t<M == IterMode::values, V, std::tuple<K, V>>>;
+  using value_type = Out;
   explicit DictIter(Dict<K, V> d) : d_(std::move(d)) {}
   bool next(Out& out) {
     const auto& bx = *d_.box_;

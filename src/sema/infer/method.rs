@@ -332,7 +332,7 @@ impl Infer<'_> {
     }
 
     /// bool（か int）の引数。決まっていなければ bool にする。
-    fn bool_arg(&mut self, (t, span): &(Type, Span)) -> Result<(), Diagnostic> {
+    pub(super) fn bool_arg(&mut self, (t, span): &(Type, Span)) -> Result<(), Diagnostic> {
         match self.store.resolve(t) {
             Type::Var(_) => {
                 let _ = self.store.unify(t, &Type::Bool, *span);

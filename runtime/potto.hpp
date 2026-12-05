@@ -8,6 +8,7 @@
 #include "str.hpp"
 #include "list.hpp"
 #include "dict.hpp"
+#include "iter.hpp"
 #include "io.hpp"
 #include "print.hpp"
 #include "main.hpp"

@@ -191,8 +191,8 @@ impl<'a> Gen<'a> {
 
     /// 代入先（名前・添字か、それらのタプル）に値を入れる。名前でない代入先には、評価済みの
     /// 値（一時変数か、それを読む式）を渡す。タプルは値を一時変数に入れてから、左から順に分けて
-    /// 入れる（`a, b = b, a` は右辺をすべて評価してから入れる）。値がリストか可変長タプルなら、
-    /// 数を確かめて（build でも止める）配列にしてから分ける。
+    /// 入れる（`a, b = b, a` は右辺をすべて評価してから入れる）。値がリスト・可変長タプル・繰り返しの
+    /// 値なら、数を確かめて（build でも止める）配列にしてから分ける。
     pub(super) fn assign_to(&mut self, target: &Expr, value: String) {
         match &target.kind {
             ExprKind::Name(_) => self.store(target.id, value),
@@ -202,6 +202,7 @@ impl<'a> Gen<'a> {
                     Type::List(_) | Type::VarTuple(_) => {
                         format!("auto {t} = pt::unpack<{}>({value});", xs.len())
                     }
+                    Type::Iter(_) => format!("auto {t} = pt::unpack_iter<{}>({value});", xs.len()),
                     ty => format!("{} {t} = {value};", cpp_type(ty)),
                 };
                 self.line(&decl);
