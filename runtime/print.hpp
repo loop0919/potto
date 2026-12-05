@@ -4,6 +4,7 @@
 #pragma once
 #include "float.hpp"
 #include "io.hpp"
+#include "dict.hpp"
 #include "list.hpp"
 #include "str.hpp"
 
@@ -26,6 +27,10 @@ template <class T>
 Str to_str(const List<T>& a);
 template <class T>
 Str to_str(const VTuple<T>& a);
+template <class K, class V>
+Str to_str(const Dict<K, V>& d);
+template <class T>
+Str to_str(const Set<T>& s);
 
 // repr(x)。str だけ引用符をつけ、ほかは str(x) と同じ。宣言は list.hpp。
 template <class T>
@@ -76,6 +81,40 @@ Str to_str(const VTuple<T>& a) {
   return s;
 }
 
+// {'a': 1}、空なら {}。キーと値は repr で表示する。
+template <class K, class V>
+Str to_str(const Dict<K, V>& d) {
+  Str s = "{";
+  auto it = pt::dict_items(d);
+  std::tuple<K, V> kv;
+  bool first = true;
+  while (it.next(kv)) {
+    if (!first) s += ", ";
+    first = false;
+    s += pt::repr(std::get<0>(kv));
+    s += ": ";
+    s += pt::repr(std::get<1>(kv));
+  }
+  s += '}';
+  return s;
+}
+// {1, 2}、空なら set()。
+template <class T>
+Str to_str(const Set<T>& st) {
+  if (st.len() == 0) return "set()";
+  Str s = "{";
+  auto it = pt::iter(st);
+  T x;
+  bool first = true;
+  while (it.next(x)) {
+    if (!first) s += ", ";
+    first = false;
+    s += pt::repr(x);
+  }
+  s += '}';
+  return s;
+}
+
 // bool(x)。
 inline bool truthy(i64 x) { return x != 0; }
 inline bool truthy(f64 x) { return x != 0.0; }  // NaN は True
@@ -94,6 +133,14 @@ bool truthy(const List<T>& a) {
 template <class T>
 bool truthy(const VTuple<T>& a) {
   return a.len() != 0;
+}
+template <class K, class V>
+bool truthy(const Dict<K, V>& d) {
+  return d.len() != 0;
+}
+template <class T>
+bool truthy(const Set<T>& s) {
+  return s.len() != 0;
 }
 
 namespace detail {
@@ -119,6 +166,14 @@ void put(const List<T>& a) {
 template <class T>
 void put(const VTuple<T>& a) {
   put(pt::to_str(a));
+}
+template <class K, class V>
+void put(const Dict<K, V>& d) {
+  put(pt::to_str(d));
+}
+template <class T>
+void put(const Set<T>& s) {
+  put(pt::to_str(s));
 }
 }  // namespace detail
 

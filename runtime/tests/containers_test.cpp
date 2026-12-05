@@ -131,6 +131,115 @@ static void iteration() {
   CHECK(seen == 3);
 }
 
+static void dict_basic() {
+  pt::Dict<Str, i64> d{{"b", 1}, {"a", 2}};
+  d.set("b", 3);
+  d.set("c", 4);
+  CHECK(pt::to_str(d) == "{'b': 3, 'a': 2, 'c': 4}");  // 上書きは順を変えない
+  d.erase("b");
+  d.set("b", 5);
+  CHECK(pt::to_str(d) == "{'a': 2, 'c': 4, 'b': 5}");  // 消して入れ直すと最後
+  CHECK(d.get_or("z", 7) == 7 && d.pop_or("z", 8) == 8 && d.setdefault("a", 9) == 2);
+  CHECK(d.setdefault("n", 6) == 6 && d.pop("n") == 6 && !d.contains("n") && d.len() == 3);
+  auto e = d;  // 共有
+  e.set("q", 1);
+  CHECK(d.len() == 4);
+  auto c = d.copy();
+  c.clear();
+  CHECK(d.len() == 4 && c.len() == 0 && pt::to_str(c) == "{}" && !pt::truthy(c) && pt::truthy(d));
+  pt::Dict<i64, i64> big;
+  for (i64 i = 0; i < 100000; ++i) {
+    big.set(i, i);
+    if (i % 2) big.erase(i - 1);
+  }
+  CHECK(big.len() == 50000 && big.get(99999) == 99999 && !big.contains(0));
+  CHECK((pt::Dict<i64, i64>{{1, 2}, {3, 4}} == pt::Dict<i64, i64>{{3, 4}, {1, 2}}));
+  CHECK(!(pt::Dict<i64, i64>{{1, 2}} == pt::Dict<i64, i64>{{1, 3}}));
+  CHECK(pt::to_str(pt::Dict<std::tuple<i64, Str>, bool>{{{1, "a"}, true}}) == "{(1, 'a'): True}");
+  CHECK(pt::to_str(pt::Dict<i64, pt::List<i64>>{}) == "{}");
+  CHECK(pt::to_str(pt::Dict<i64, Str>{{1, "x"}}) == "{1: 'x'}");
+}
+
+static void dict_churn() {
+  // 入れて消すことを繰り返しても、順と中身が保たれる。
+  pt::Dict<i64, i64> d;
+  std::vector<i64> order;
+  for (i64 r = 0; r < 20; ++r) {
+    for (i64 i = 0; i < 1000; ++i) d.set(r * 1000 + i, i);
+    for (i64 i = 0; i < 1000; i += 3) d.erase(r * 1000 + i);
+  }
+  auto it = pt::iter(d);
+  i64 k, prev = -1, n = 0;
+  while (it.next(k)) {
+    CHECK(k > prev && k % 1000 % 3 != 0);
+    prev = k;
+    ++n;
+  }
+  CHECK(n == d.len() && n == 20 * 666);
+  auto vs = pt::dict_values(pt::Dict<i64, Str>{{1, "x"}, {2, "y"}});
+  Str v;
+  CHECK(vs.next(v) && v == "x" && vs.next(v) && v == "y" && !vs.next(v));
+}
+
+static void dict_items() {
+  auto it = pt::dict_items(pt::Dict<i64, Str>{{1, "x"}});
+  std::tuple<i64, Str> kv;
+  CHECK(it.next(kv) && (kv == std::tuple<i64, Str>{1, "x"}) && !it.next(kv));
+  pt::Dict<pt::VTuple<i64>, i64> d;
+  d.set(pt::to_vtuple(pt::List<i64>{1, 2}), 5);
+  CHECK(d.get(pt::to_vtuple(pt::List<i64>{1, 2})) == 5 && !d.contains(pt::to_vtuple(pt::List<i64>{2, 1})));
+  pt::Dict<i64, pt::List<i64>> g;
+  g.setdefault(1, pt::List<i64>{}).append(4);
+  g.get(1).append(5);
+  CHECK(pt::to_str(g) == "{1: [4, 5]}");
+}
+
+static void set_basic() {
+  pt::Set<i64> s{3, 1};
+  s.add(2);
+  s.add(1);
+  CHECK(pt::to_str(s) == "{3, 1, 2}");
+  pt::Set<i64> t{5, 2, 7};
+  CHECK(pt::to_str(pt::Set<i64>{2} | t) == "{2, 5, 7}" && pt::to_str(t & pt::Set<i64>{7, 5}) == "{5, 7}");
+  CHECK(pt::to_str(t - pt::Set<i64>{2}) == "{5, 7}" && pt::to_str(t ^ pt::Set<i64>{7, 9}) == "{5, 2, 9}");
+  CHECK(pt::to_str(pt::Set<i64>{}) == "set()" && (pt::Set<i64>{1, 2} == pt::Set<i64>{2, 1}));
+  CHECK(!(pt::Set<i64>{1, 2} == pt::Set<i64>{1, 3}) && !pt::truthy(pt::Set<i64>{}) && pt::truthy(t));
+  t.remove(2);
+  t.discard(2);
+  t.discard(5);
+  CHECK(pt::to_str(t) == "{7}" && t.len() == 1 && t.contains(7) && !t.contains(5));
+  auto u = s.copy();
+  u.clear();
+  CHECK(s.len() == 3 && u.len() == 0);
+  auto w = s;
+  w.add(9);
+  CHECK(s.len() == 4);
+}
+
+static void set_update() {
+  pt::Set<i64> a{1, 2, 3, 4};
+  a.update_or(pt::Set<i64>{4, 5});
+  CHECK(pt::to_str(a) == "{1, 2, 3, 4, 5}");
+  a.update_and(pt::Set<i64>{5, 3, 9});
+  CHECK(pt::to_str(a) == "{3, 5}");
+  a.update_sub(pt::Set<i64>{3});
+  CHECK(pt::to_str(a) == "{5}");
+  a.update_xor(pt::Set<i64>{5, 6});
+  CHECK(pt::to_str(a) == "{6}");
+  a.update_or(a);
+  a.update_and(a);
+  CHECK(pt::to_str(a) == "{6}");
+  a.update_xor(a);
+  CHECK(a.len() == 0);
+  pt::Set<Str> s{"a", "b"};
+  CHECK(pt::to_str(s) == "{'a', 'b'}");
+  pt::Set<std::tuple<i64, i64>> p{{1, 2}, {1, 2}, {2, 1}};
+  CHECK(p.len() == 2 && p.contains({2, 1}));
+  auto it = pt::iter(p);
+  std::tuple<i64, i64> x;
+  CHECK(it.next(x) && (x == std::tuple<i64, i64>{1, 2}) && it.next(x) && !it.next(x));
+}
+
 static void unpack() {
   auto [p, q] = pt::unpack<2>(pt::List<i64>{7, 8});
   CHECK(p == 7 && q == 8);
@@ -145,6 +254,11 @@ int main() {
   vtuple();
   iteration();
   unpack();
+  dict_basic();
+  dict_churn();
+  dict_items();
+  set_basic();
+  set_update();
   if (failures != 0) {
     std::fprintf(stderr, "%d 件の CHECK が失敗しました\n", failures);
     return 1;

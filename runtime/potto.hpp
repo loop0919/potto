@@ -7,6 +7,7 @@
 #include "float.hpp"
 #include "str.hpp"
 #include "list.hpp"
+#include "dict.hpp"
 #include "io.hpp"
 #include "print.hpp"
 #include "main.hpp"

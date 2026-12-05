@@ -57,6 +57,11 @@ inline Str list_index_out_of_range(i64 i, i64 n) {
 }
 // r は Python の repr。
 inline Str not_in_list(std::string_view r) { return "リストにない値です：" + Str(r); }
+// r は Python の repr。
+inline Str key_not_in_dict(std::string_view r) { return "辞書にないキーです：" + Str(r); }
+inline Str not_in_set(std::string_view r) { return "集合にない要素です：" + Str(r); }
+inline constexpr std::string_view dict_changed_in_iteration = "繰り返しの途中で辞書のキーを足したり消したりしました";
+inline constexpr std::string_view set_changed_in_iteration = "繰り返しの途中で集合の要素を足したり消したりしました";
 inline Str unpack_count(i64 expected, i64 actual) {
   return "値の数が合いません（" + std::to_string(expected) + " 個のところに " + std::to_string(actual) + " 個）";
 }
