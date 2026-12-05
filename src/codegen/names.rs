@@ -1,12 +1,14 @@
 //! C++ の名前・型・リテラルの書き方。
 //!
 //! - モジュールの変数は `g_<名前>`、関数の中の変数と引数は `v_<名前>`、関数は
-//!   `f_<名前>_<番号>`。英数字と `_` 以外の文字は `_u<16進>_` に置き換える。
-//! - 生成するコードの一時変数は `t_<番号>` で、利用者の名前（どれも `g_`・`v_`・`f_` で始まる）と
+//!   `f_<名前>_<番号>`、入れ子の def は `n_<名前>_<def 文の id>`。英数字と `_` 以外の文字は
+//!   `_u<16進>_` に置き換える。
+//! - 生成するコードの一時変数は `t_<番号>` で、利用者の名前（どれも `g_`・`v_`・`f_`・`n_` で始まる）と
 //!   重ならない。
 
 use crate::sema::resolve::{VarInfo, VarKind};
 use crate::sema::types::Type;
+use crate::syntax::ast::NodeId;
 
 /// 名前の中の、英数字と `_` 以外の文字を `_u<16進>_` に置き換える。
 pub(super) fn mangle(name: &str) -> String {
@@ -35,6 +37,11 @@ pub(super) fn var_name(info: &VarInfo) -> String {
 /// 関数名。番号は `Checked::functions` の番号。
 pub(super) fn func_name(name: &str, index: usize) -> String {
     format!("f_{}_{index}", mangle(name))
+}
+
+/// 入れ子の def のラムダの変数名。id は def 文の id。
+pub(super) fn nested_name(name: &str, id: NodeId) -> String {
+    format!("n_{}_{}", mangle(name), id.0)
 }
 
 pub(super) fn cpp_type(t: &Type) -> String {
@@ -130,6 +137,7 @@ mod tests {
         assert_eq!(mangle("名前"), "_u540d__u524d_");
         assert_eq!(func_name("fib", 3), "f_fib_3");
         assert_eq!(func_name("あ", 0), "f__u3042__0");
+        assert_eq!(nested_name("dfs", NodeId(12)), "n_dfs_12");
     }
 
     #[test]

@@ -11,8 +11,9 @@
 //!   無名関数が取り込んだ変数より長く生きないように）。式をたどるときに、その場所の式を `func_ok` に
 //!   覚え、型がすべて決まった後、型が `Func` に決まった名前と無名関数のうち、覚えていないものに
 //!   `func_escape` を出す（`check_func_values`）。
-//! - `Func` の型の変数への代入は1か所だけ。引数には本体で代入しない。モジュールの変数には、def の
-//!   中から代入しない。
+//! - `Func` の型の変数への代入は1か所だけ。引数には本体で代入しない。変数には、その持ち主でない
+//!   コードから代入しない（モジュールの変数に def の中から、外側の関数の変数に入れ子の def の中から。
+//!   入れ子の def を、外側の関数より長く生きる場所に置かないように）。
 //! - 上の検査で何も見つからなければ、念のため、生成するコードの式の型の中の `Func`（コンテナの要素と
 //!   `Func` の戻り値）も確かめる（`a = []` の要素を、後で関数として呼んだ場合など）。
 
@@ -22,7 +23,7 @@ use crate::diag::{Diagnostic, Severity, has_errors};
 use crate::msg;
 use crate::sema::builtins::Builtin;
 use crate::sema::checked::{BuiltinCall, OpImpl};
-use crate::sema::resolve::{Ref, VarId, VarKind};
+use crate::sema::resolve::{Owner, Ref, VarId, VarKind};
 use crate::sema::types::Type;
 use crate::source::Span;
 use crate::syntax::ast::*;
@@ -42,8 +43,8 @@ pub(super) struct VarStore {
     ty: Type,
     /// 値の位置。
     span: Span,
-    /// 代入を書いたコードの slots の番号。
-    body: usize,
+    /// 代入を書いたコードの持ち主（モジュール直下か、どの def の本体か）。
+    owner: Owner,
 }
 
 /// 値として使える組み込み関数か。
@@ -92,7 +93,7 @@ impl Infer<'_> {
             var: v,
             ty: vt.clone(),
             span: at,
-            body: self.cur,
+            owner: self.cur_owner,
         });
     }
 
@@ -118,22 +119,23 @@ impl Infer<'_> {
         Type::Func(ps, Box::new(r))
     }
 
-    /// 値として使う def の名前。
+    /// 値として使う def の名前（モジュール直下か入れ子）。
     pub(super) fn def_value(&mut self, e: &Expr, def: NodeId) -> Type {
-        let Some(info) = self.defs.get(&def) else {
-            return self.poison();
+        let Some((t, op, has_default)) = self.def_value_sig(def) else {
+            // 入れ子の def の本体で、後で定義する入れ子の def を値として使った（設計判断10）。
+            self.early_refs.insert(def);
+            return self.unsupported("後で定義する入れ子の def を値として使うこと", e.span);
         };
-        let (params, ret, func) = (info.params.clone(), info.ret.clone(), info.func);
-        if info.f.params.iter().any(|p| p.default.is_some()) {
+        if has_default {
             // 引数の数の食い違いに、既定値は省けないというヒントを添える（`mismatch_diag`）。
             self.default_refs.insert(e.span);
         }
         self.note_func_expr(e);
         // 使わない関数の本体の中の名前（そのコードは Checked に入れない）には書かない。
-        if let Some(func) = func {
-            self.put_op(e.id, OpImpl::FuncRef { func });
+        if let Some(op) = op {
+            self.put_op(e.id, op);
         }
-        Type::Func(params, Box::new(ret))
+        t
     }
 
     /// 値として使う組み込み関数の名前。引数1つの `Func`。
@@ -331,17 +333,16 @@ impl Infer<'_> {
             }
             found |= self.func_escape(&t, x.span);
         }
-        // 引数への代入と、def の中からのモジュールの変数への代入は、どれも置けない。ほかの代入は、
-        // 変数ごとに最初の1つだけを置ける。
+        // 引数への代入と、変数の持ち主でないコードからの代入（def の中からのモジュールの変数、入れ子の
+        // def の中からの外側の関数の変数）は、どれも置けない。ほかの代入は、変数ごとに最初の1つだけを
+        // 置ける。
         let mut seen: Vec<VarId> = Vec::new();
         for s in std::mem::take(&mut self.var_stores) {
             if !matches!(self.store.resolve(&s.ty), Type::Func(..)) || self.is_poisoned(&s.ty) {
                 continue;
             }
             let info = &self.res.vars[s.var.0 as usize];
-            let bad = info.kind == VarKind::Param
-                || (info.kind == VarKind::Global && s.body != 0)
-                || seen.contains(&s.var);
+            let bad = info.kind == VarKind::Param || info.owner != s.owner || seen.contains(&s.var);
             if bad {
                 found |= self.func_escape(&s.ty, s.span);
             } else {
@@ -377,13 +378,21 @@ impl Infer<'_> {
                 }
             }
         }
-        for info in self.defs.values() {
-            let ret = self.store.zonk(&info.ret);
-            if info.func.is_some()
-                && nested_func(&ret, true)
-                && bad.is_none_or(|b| info.f.name.span.start < b.start)
-            {
-                bad = Some(info.f.name.span);
+        let rets = self
+            .defs
+            .values()
+            .filter(|info| info.func.is_some())
+            .map(|info| (&info.ret, info.f.name.span))
+            .chain(
+                self.nested
+                    .values()
+                    .filter(|info| info.used)
+                    .map(|info| (&info.ret, info.f.name.span)),
+            );
+        for (ret, at) in rets {
+            let ret = self.store.zonk(ret);
+            if nested_func(&ret, true) && bad.is_none_or(|b| at.start < b.start) {
+                bad = Some(at);
             }
         }
         if let Some(span) = bad {

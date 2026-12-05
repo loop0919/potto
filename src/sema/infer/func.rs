@@ -3,10 +3,10 @@
 //! - `collect_defs` が、モジュール直下の def ごとに、引数の型と戻り値の型を作る（新しい型変数で、
 //!   型注釈があればその型と単一化する）。既定値の定数の型は、渡されたかどうかにかかわらず、引数の
 //!   型と単一化する（`def f(a, k=0)` の k は int）。
-//! - 使う関数は、モジュール直下のコードから、def を指す名前をたどって届く def。def の本体ごとに
-//!   呼び出す名前と値として使う名前（`Ref::Func`）を集め、幅優先でたどる。def ごとにコード（slot）を
-//!   1つ作る。使わない関数の slot は `report_unresolved` が false で、診断は出すが、既定の型を入れず、
-//!   unresolved も出さず、Checked にも入れない。
+//! - 使う関数は、モジュール直下のコードから、def を指す名前をたどって届く def（入れ子の def も）。
+//!   def の本体ごとに呼び出す名前と値として使う名前（`Ref::Func`）を集め、幅優先でたどる。モジュール
+//!   直下の def ごとにコード（slot）を1つ作る。使わない関数の slot は `report_unresolved` が false で、
+//!   診断は出すが、既定の型を入れず、unresolved も出さず、Checked にも入れない。
 //! - def の本体は1回だけ、def 文の位置（`def_stmt`）で、その def の slot で検査する。最後まで
 //!   到達できる使う関数の戻り値が None でもよいかは、呼び出しで型が決まってから確かめる
 //!   （`fall_off_end`、mod.rs の `fall_off_round`）。
@@ -23,7 +23,7 @@ use crate::diag::Diagnostic;
 use crate::msg;
 use crate::sema::builtins::{Builtin, LibModule};
 use crate::sema::checked::OpImpl;
-use crate::sema::resolve::Ref;
+use crate::sema::resolve::{Owner, Ref};
 use crate::sema::types::Type;
 use crate::source::Span;
 use crate::syntax::ast::*;
@@ -42,8 +42,25 @@ pub(super) struct DefInfo<'a> {
     pub(super) func: Option<usize>,
 }
 
+/// 呼び出しと値として使う def（モジュール直下か入れ子）の型と既定値。
+pub(super) struct DefSig<'a> {
+    f: &'a FuncDef,
+    params: Vec<Type>,
+    defaults: Vec<Option<DefaultValue>>,
+    ret: Type,
+    kind: DefKind,
+}
+
+#[derive(Clone, Copy)]
+enum DefKind {
+    /// モジュール直下の def。使う関数なら `Checked::functions` の番号。
+    Module(Option<usize>),
+    /// 入れ子の def。
+    Nested,
+}
+
 #[derive(Clone)]
-enum DefaultValue {
+pub(super) enum DefaultValue {
     /// 定数の型と位置。
     Const(Type, Span),
     /// 定数でないか、型注釈と合わない（診断は出した）。
@@ -60,33 +77,10 @@ impl<'a> Infer<'a> {
             if !self.res.funcs.contains(&s.id) {
                 continue;
             }
-            if let Some(d) = f.decorators.first() {
-                self.error(msg::unsupported("デコレータ"), d.span);
-            }
-            let mut params = Vec::new();
-            let mut defaults = Vec::new();
-            for p in &f.params {
-                let ann = p.ann.as_ref().and_then(|a| self.ann_with_span(a));
-                let default = p
-                    .default
-                    .as_ref()
-                    .map(|d| self.default_value(d, ann.as_ref()));
-                // t は新しい型変数なので、型注釈との単一化は失敗しない。型注釈があれば、既定値の
-                // 型がそれと同じことを default_value が確かめた（合わなければ Bad）。
-                let t = self.store.fresh();
-                if let Some((a, at)) = &ann {
-                    let _ = self.store.unify(&t, a, *at);
-                }
-                if let Some(DefaultValue::Const(c, at)) = &default {
-                    let _ = self.store.unify(&t, c, *at);
-                }
-                params.push(t);
-                defaults.push(default);
-            }
-            let ret = self.store.fresh();
-            if let Some((a, at)) = f.ret.as_ref().and_then(|a| self.ann_with_span(a)) {
-                let _ = self.store.unify(&ret, &a, at);
-            }
+            each_def_in(&f.body.stmts, &mut |s, f| {
+                self.nested_defs.insert(s.id, f);
+            });
+            let (params, defaults, ret) = self.signature(f);
             let info = DefInfo {
                 f,
                 params,
@@ -99,11 +93,17 @@ impl<'a> Infer<'a> {
             order.push(s.id);
         }
         let used = self.used_defs(module);
+        self.used_nested = used
+            .iter()
+            .copied()
+            .filter(|d| self.nested_defs.contains_key(d))
+            .collect();
         let mut funcs = 0;
         for id in order {
             let used = used.contains(&id);
             let slot = self.slots.len();
             self.slots.push(Slot::new(used));
+            self.owner_slot.insert(id, slot);
             let info = self.defs.get_mut(&id).expect("上で入れた def");
             info.slot = slot;
             if used {
@@ -111,6 +111,42 @@ impl<'a> Infer<'a> {
                 funcs += 1;
             }
         }
+    }
+
+    /// def の引数ごとの型と既定値と、戻り値の型を作る（新しい型変数で、型注釈があればその型と
+    /// 単一化する）。デコレータの診断もここで出す。
+    pub(super) fn signature(
+        &mut self,
+        f: &FuncDef,
+    ) -> (Vec<Type>, Vec<Option<DefaultValue>>, Type) {
+        if let Some(d) = f.decorators.first() {
+            self.error(msg::unsupported("デコレータ"), d.span);
+        }
+        let mut params = Vec::new();
+        let mut defaults = Vec::new();
+        for p in &f.params {
+            let ann = p.ann.as_ref().and_then(|a| self.ann_with_span(a));
+            let default = p
+                .default
+                .as_ref()
+                .map(|d| self.default_value(d, ann.as_ref()));
+            // t は新しい型変数なので、型注釈との単一化は失敗しない。型注釈があれば、既定値の
+            // 型がそれと同じことを default_value が確かめた（合わなければ Bad）。
+            let t = self.store.fresh();
+            if let Some((a, at)) = &ann {
+                let _ = self.store.unify(&t, a, *at);
+            }
+            if let Some(DefaultValue::Const(c, at)) = &default {
+                let _ = self.store.unify(&t, c, *at);
+            }
+            params.push(t);
+            defaults.push(default);
+        }
+        let ret = self.store.fresh();
+        if let Some((a, at)) = f.ret.as_ref().and_then(|a| self.ann_with_span(a)) {
+            let _ = self.store.unify(&ret, &a, at);
+        }
+        (params, defaults, ret)
     }
 
     fn ann_with_span(&mut self, ann: &TypeExpr) -> Option<(Type, Span)> {
@@ -132,24 +168,30 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// 使う関数：モジュール直下のコードから、def を指す名前をたどって届く def（幅優先）。
+    /// 使う関数：モジュール直下のコードから、def を指す名前をたどって届く def（幅優先）。モジュール
+    /// 直下の def と入れ子の def の両方。
     fn used_defs(&self, module: &Module) -> HashSet<NodeId> {
         let mut used = HashSet::new();
         let mut queue = VecDeque::new();
         self.func_refs(&module.body, &mut queue);
         while let Some(def) = queue.pop_front() {
-            if let Some(info) = self.defs.get(&def)
-                && used.insert(def)
-            {
-                self.func_refs(&info.f.body.stmts, &mut queue);
+            let f = match self.defs.get(&def) {
+                Some(info) => info.f,
+                None => match self.nested_defs.get(&def) {
+                    Some(f) => *f,
+                    None => continue,
+                },
+            };
+            if used.insert(def) {
+                self.func_refs(&f.body.stmts, &mut queue);
             }
         }
         used
     }
 
     /// 文の並びの中で def を指す名前（`Ref::Func`）を out に足す。呼び出しの関数の位置の名前も、
-    /// 値として使う名前（`g = f`、`map(f, a)`）も数える。def 文の中には入らない（モジュール直下の
-    /// def の本体は `used_defs` がたどり、入れ子の def は名前解決が報告した）。
+    /// 値として使う名前（`g = f`、`map(f, a)`）も数える。def 文の中には入らない（def の本体は
+    /// `used_defs` がたどる）。
     fn func_refs(&self, ss: &[Stmt], out: &mut VecDeque<NodeId>) {
         each_expr_in(ss, &mut |e| {
             if let ExprKind::Name(_) = e.kind
@@ -160,12 +202,22 @@ impl<'a> Infer<'a> {
         });
     }
 
-    /// モジュール直下の def 文。既定値の式の型をモジュール直下のコードに記録し、本体を検査する。
-    /// 入れ子の def（名前解決が報告した）は何もしない。
+    /// def 文。既定値の式の型を今のコードに記録し、本体を検査する。入れ子の def は nested.rs。
+    /// モジュールのブロックの中の def（名前解決が報告した）は何もしない。
     pub(super) fn def_stmt(&mut self, id: NodeId, f: &FuncDef) {
-        if !self.defs.contains_key(&id) {
-            return;
+        if self.nested_defs.contains_key(&id) {
+            return self.nested_def(id);
         }
+        let Some(info) = self.defs.get(&id) else {
+            return;
+        };
+        let (slot, params, ret) = (info.slot, info.params.clone(), info.ret.clone());
+        self.default_exprs(f);
+        self.check_def_body(id, f, slot, &params, &ret);
+    }
+
+    /// def の既定値の式（定数）の型を、今のコードに記録する。
+    pub(super) fn default_exprs(&mut self, f: &FuncDef) {
         for p in &f.params {
             if let Some(d) = &p.default
                 && const_type(d).is_some()
@@ -173,19 +225,66 @@ impl<'a> Infer<'a> {
                 self.expr(d);
             }
         }
-        self.check_body(id);
+    }
+
+    /// 呼び出しか値として使う def の型と既定値。入れ子の def で、def 文をまだ検査していなければ
+    /// None（後で定義する入れ子の def）。
+    fn def_sig(&self, def: NodeId) -> Option<DefSig<'a>> {
+        if let Some(info) = self.defs.get(&def) {
+            return Some(DefSig {
+                f: info.f,
+                params: info.params.clone(),
+                defaults: info.defaults.clone(),
+                ret: info.ret.clone(),
+                kind: DefKind::Module(info.func),
+            });
+        }
+        let info = self.nested.get(&def)?;
+        Some(DefSig {
+            f: info.f,
+            params: info.params.clone(),
+            defaults: info.defaults.clone(),
+            ret: info.ret.clone(),
+            kind: DefKind::Nested,
+        })
+    }
+
+    /// 値として使う def の名前の型（引数の型と戻り値の型の `Func`）と、名前の式の id に書く
+    /// OpImpl（使わない関数の本体の中の名前には書かない）。既定値があれば true も返す。後で定義する
+    /// 入れ子の def なら None。
+    pub(super) fn def_value_sig(&self, def: NodeId) -> Option<(Type, Option<OpImpl>, bool)> {
+        let sig = self.def_sig(def)?;
+        let op = match sig.kind {
+            DefKind::Module(func) => func.map(|func| OpImpl::FuncRef { func }),
+            DefKind::Nested => Some(OpImpl::NestedRef { def }),
+        };
+        let has_default = sig.defaults.iter().any(Option::is_some);
+        Some((Type::Func(sig.params, Box::new(sig.ret)), op, has_default))
     }
 
     // ---- 呼び出し ----
 
     /// 関数の呼び出し。引数を埋めて def の引数の型と単一化する。式の型は def の戻り値の型。
-    pub(super) fn infer_user_call(&mut self, e: &Expr, def: NodeId, args: &[Arg]) -> Type {
-        let Some(info) = self.defs.get(&def) else {
-            // 名前解決は、モジュール直下の def だけを Ref::Func にする。ここには来ない。
-            return self.poison();
+    /// callee は関数の位置の名前。
+    pub(super) fn infer_user_call(
+        &mut self,
+        e: &Expr,
+        callee: &Expr,
+        def: NodeId,
+        args: &[Arg],
+    ) -> Type {
+        let Some(DefSig {
+            f,
+            params,
+            defaults,
+            ret,
+            kind,
+        }) = self.def_sig(def)
+        else {
+            // 入れ子の def の本体から、後で定義する入れ子の def を呼んだ（設計判断10）。
+            self.early_refs.insert(def);
+            return self.unsupported("後で定義する入れ子の def の呼び出し", callee.span);
         };
-        let (f, params, defaults) = (info.f, info.params.clone(), info.defaults.clone());
-        let (ret, func) = (info.ret.clone(), info.func);
         let name = f.name.name.as_str();
         let names: Vec<&str> = f.params.iter().map(|p| p.name.name.as_str()).collect();
         // 引数には、関数の値を置ける（value.rs）。
@@ -267,9 +366,11 @@ impl<'a> Infer<'a> {
             }
             return self.bad_call(&params);
         }
-        // 使わない関数を呼ぶのは、使わない関数の本体だけ（そのコードは Checked に入れない）。
-        if let Some(func) = func {
-            self.put_op(e.id, OpImpl::Call { func });
+        match kind {
+            DefKind::Module(Some(func)) => self.put_op(e.id, OpImpl::Call { func }),
+            // 使わない関数を呼ぶのは、使わない関数の本体だけ（そのコードは Checked に入れない）。
+            DefKind::Module(None) => {}
+            DefKind::Nested => self.put_op(e.id, OpImpl::NestedCall { def }),
         }
         ret
     }
@@ -284,14 +385,21 @@ impl<'a> Infer<'a> {
         self.poison()
     }
 
-    /// def の本体を、その def の slot のコードとして検査する。
-    fn check_body(&mut self, def: NodeId) {
-        let info = &self.defs[&def];
-        let (f, slot, params, ret) = (info.f, info.slot, info.params.clone(), info.ret.clone());
-        let saved = (self.cur, self.ret.replace(ret.clone()));
-        self.cur = slot;
-        self.saw_return = false;
-        for (p, t) in f.params.iter().zip(&params) {
+    /// def（id）の本体を、slot のコードとして検査する。params と ret はその def の引数と戻り値の型。
+    /// 入れ子の def の本体は、外側の関数の本体の途中で検査するので、今のコードの状態を戻す。
+    pub(super) fn check_def_body(
+        &mut self,
+        id: NodeId,
+        f: &FuncDef,
+        slot: usize,
+        params: &[Type],
+        ret: &Type,
+    ) {
+        let saved_cur = std::mem::replace(&mut self.cur, slot);
+        let saved_ret = self.ret.replace(ret.clone());
+        let saved_return = std::mem::replace(&mut self.saw_return, false);
+        let saved_owner = std::mem::replace(&mut self.cur_owner, Owner::Def(id));
+        for (p, t) in f.params.iter().zip(params) {
             if let Some(Ref::Var(v)) = self.res.refs.get(&p.name.id).copied() {
                 // 引数の変数の型は、ここで初めて作る型変数なので、単一化は失敗しない。
                 let vt = self.var_type(v);
@@ -300,11 +408,14 @@ impl<'a> Infer<'a> {
         }
         self.stmts(&f.body.stmts);
         if self.falls_through(&f.body.stmts) {
-            self.fall_off_end(&f.body.stmts, &params, &ret);
+            self.fall_off_end(&f.body.stmts, params, ret);
         } else if !self.saw_return {
-            self.never_returns(&f.body.stmts, &ret);
+            self.never_returns(&f.body.stmts, ret);
         }
-        (self.cur, self.ret) = saved;
+        self.cur = saved_cur;
+        self.ret = saved_ret;
+        self.saw_return = saved_return;
+        self.cur_owner = saved_owner;
     }
 
     /// 最後まで到達できず return もない関数（`exit()` で終わる、`while True` から出ない）は、
@@ -1248,11 +1359,7 @@ mod tests {
 
     #[test]
     fn other_defs_are_skipped_quietly() {
-        // 入れ子の def は名前解決が報告した。
-        assert_eq!(
-            errs("def f():\n  def g():\n    pass\n  return 1\nprint(f())\n"),
-            vec!["入れ子の def にはまだ対応していません"]
-        );
+        // モジュールのブロックの中の def は名前解決が報告した。
         assert_eq!(
             errs("c = 1\nif c:\n  def g(a=[]):\n    pass\n"),
             vec!["入れ子の def にはまだ対応していません"]

@@ -1,7 +1,13 @@
 //! 名前解決。名前の出現ごとに、それが指す変数・関数・組み込み・モジュールを決める。
 //! 変数は for・while・if の枝ごとのブロックに属する（設計書「1. ブロックスコープ」）。
+//!
+//! 入れ子の def（def の中の def）の本体は、外側の関数の本体をたどり終えてから、def 文の位置で見えて
+//! いたブロック（`Frame`）の中でたどる。ブロックは `Resolver::scopes` に残しておくので、def 文より後で
+//! 外側の関数が作った変数も見える（Python と同じく、入れ子の def は呼んだときの値を読む）。そのかわり、
+//! 外側のコードで入れ子の def を使う位置では、その def が読み書きする外側の関数の変数に、もう値が
+//! 入っていること（`nested_checks`）。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::diag::Diagnostic;
 use crate::msg;
@@ -19,7 +25,7 @@ pub enum VarKind {
     Param,
 }
 
-/// `Def` の NodeId は def 文の `Stmt.id`。
+/// `Def` の NodeId は def 文の `Stmt.id`（入れ子の def も）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Owner {
     Module,
@@ -34,6 +40,7 @@ pub struct VarInfo {
     pub owner: Owner,
 }
 
+/// `Func` は def 文の id。モジュール直下の def と入れ子の def のどちらも指す。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ref {
     Var(VarId),
@@ -46,7 +53,7 @@ pub enum Ref {
 pub struct Resolution {
     /// VarId の番号順。
     pub vars: Vec<VarInfo>,
-    /// Name 式の id と、def の名前・Param・InputDecl・global・無名関数の引数の Ident の id。
+    /// Name 式の id と、def の名前・Param・InputDecl・global・nonlocal・無名関数の引数の Ident の id。
     pub refs: HashMap<NodeId, Ref>,
     /// そこで変数を新しく作る代入先（Name 式・Ident）の id。
     pub declares: HashSet<NodeId>,
@@ -54,31 +61,41 @@ pub struct Resolution {
     pub hoisted: HashMap<NodeId, Vec<VarId>>,
     /// モジュール直下の def 文の id（出現順）。
     pub funcs: Vec<NodeId>,
+    /// 入れ子の def が値を入れる、外側の関数の変数（入れ子の def を呼ぶと変わりうる）。
+    pub outer_writes: HashSet<VarId>,
+    /// 文の id → その文の前で（値を入れずに）宣言する変数。入れ子の def が使う外側の関数の変数のうち、
+    /// def 文より後で作るもの。文は、変数が属するブロックの最初の文。これらの変数は `declares` にも
+    /// `hoisted` にも入らない（もとの代入は宣言なしの代入になる）。
+    pub predeclared: HashMap<NodeId, Vec<VarId>>,
 }
 
 /// `src` は local_before_assign の行番号を求めるのに使う。
 /// モジュール直下を上から順にたどり、def の本体は最後にたどる（def より下で作る
-/// モジュールの変数も見えるように）。診断は位置の順に並べて返す。
+/// モジュールの変数も見えるように）。入れ子の def の本体は、外側の関数の本体の後にたどる。
+/// 診断は位置の順に並べて返す。
 pub fn resolve(module: &Module, src: &SourceFile) -> (Resolution, Vec<Diagnostic>) {
     let mut r = Resolver::new(src);
     r.collect_defs(&module.body);
-    let mut assigned = Vec::new();
-    collect_assigned(&module.body, &mut assigned, &mut HashSet::new());
-    r.module_assigned = assigned
+    let mut names = Names::default();
+    collect_names(&module.body, &mut names);
+    r.module_assigned = names
+        .assigned
         .into_iter()
         .map(|(name, _)| name)
         .filter(|name| !r.def_names.contains_key(name))
         .collect();
+    let top = r.new_scope(ScopeKind::Top, module.body.first());
+    r.cx.scopes.push(top);
     r.stmts(&module.body);
     r.module_block = r.block_locals();
-    r.module_top = std::mem::take(&mut r.cx.scopes[0].names);
+    r.module_top = std::mem::take(&mut r.scopes[top].names);
     r.module_gone = std::mem::take(&mut r.cx.gone);
     r.module_poison = std::mem::take(&mut r.cx.poison);
     for n in std::mem::take(&mut r.module_globals) {
         r.global_ident(n);
     }
     for (id, f) in std::mem::take(&mut r.pending_defs) {
-        r.def_body(id, f);
+        r.def_body(id, f, Vec::new());
     }
     r.finish()
 }
@@ -111,30 +128,46 @@ type Temp = u32;
 struct Scope {
     kind: ScopeKind,
     names: HashMap<String, Temp>,
+    /// このブロックで定義した入れ子の def（名前 → def 文の id と、名前の位置）。
+    funcs: HashMap<String, (NodeId, Span)>,
     /// このブロックの直下で作った変数（中の if から外へ出たものも含む）。作った順。
     created: Vec<(String, Temp, Span)>,
     /// 内包表記のブロックで、どこかの for が値を入れる名前。値が入る前（`names` にない間）に
     /// 読むと誤り（`read`）。
     comp_targets: HashSet<String>,
+    /// ブロックの最初の文の id（`Resolution::predeclared` の鍵）。無名関数と内包表記は None。
+    first: Option<NodeId>,
 }
 
-impl Scope {
-    fn new(kind: ScopeKind) -> Scope {
-        Scope {
-            kind,
-            names: HashMap::new(),
-            created: Vec::new(),
-            comp_targets: HashSet::new(),
-        }
-    }
+/// 入れ子の def から見た外側の関数。`chain` は def 文の位置で見えていたブロック（外から内へ。
+/// `Resolver::scopes` の番号）で、ほかは外側の関数をたどり終えたときのもの。
+#[derive(Clone)]
+struct Frame {
+    chain: Vec<usize>,
+    globals: HashSet<String>,
+    gone: HashMap<String, Gone>,
+    poison: HashSet<String>,
+}
+
+/// 外側の関数で見つけた名前（`outer_lookup`）。
+enum Outer {
+    Var(Temp),
+    Func(NodeId),
+    /// ブロックを出たために見えない。
+    Gone(Gone),
+    /// エラーをすでに出した名前。
+    Poison,
+    /// 外側の関数で global と書いた名前か、どの外側の関数にもない名前。モジュールで探す。
+    Module,
 }
 
 /// 今たどっているコード（モジュール直下か、1つの def の本体）。
-struct Cx {
+struct Cx<'a> {
     owner: Owner,
-    scopes: Vec<Scope>,
+    /// 見えているブロック（外から内へ。`Resolver::scopes` の番号）。
+    scopes: Vec<usize>,
     gone: HashMap<String, Gone>,
-    /// エラーをすでに出した名前（入れ子の def の名前）。以降の出現では何も言わない。
+    /// エラーをすでに出した名前。以降の出現では何も言わない。
     poison: HashSet<String>,
     /// def の本体で代入される名前（関数の変数）と、最初に代入した位置。
     locals: HashMap<String, Span>,
@@ -142,18 +175,28 @@ struct Cx {
     globals: HashSet<String>,
     /// 無名関数の中で、後で代入する名前として診断を出した名前（名前ごとに1つ）。
     lambda_later: HashSet<String>,
+    /// この関数の本体（深いブロックも）で定義する入れ子の def の名前と、最初の def の名前の位置。
+    nested_names: HashMap<String, Span>,
+    /// 外側の関数（外から内へ）。モジュール直下の def では空。
+    outer: Vec<Frame>,
+    /// 本体の後でたどる入れ子の def と、def 文の位置で見えていたブロック。
+    pending: Vec<(NodeId, &'a FuncDef, Vec<usize>)>,
 }
 
-impl Cx {
-    fn new(owner: Owner) -> Cx {
+impl Cx<'_> {
+    /// ブロックのない Cx。呼ぶ側が一番外のブロックを足す。
+    fn new(owner: Owner) -> Self {
         Cx {
             owner,
-            scopes: vec![Scope::new(ScopeKind::Top)],
+            scopes: Vec::new(),
             gone: HashMap::new(),
             poison: HashSet::new(),
             locals: HashMap::new(),
             globals: HashSet::new(),
             lambda_later: HashSet::new(),
+            nested_names: HashMap::new(),
+            outer: Vec::new(),
+            pending: Vec::new(),
         }
     }
 }
@@ -161,12 +204,14 @@ impl Cx {
 struct TempVar {
     info: VarInfo,
     alias: Option<Temp>,
+    /// 変数が属するブロックの最初の文の id（`Scope::first`）。
+    block: Option<NodeId>,
 }
 
 /// 今のブロックから見える名前。
 enum Visible {
     Var(Temp),
-    /// `global f` と書いた def の名前。
+    /// 入れ子の def の名前か、`global f` と書いたモジュール直下の def の名前。
     Func(NodeId),
     /// `global x` と書いたが、モジュールに x がない（エラーは global 文で出した）。
     Missing,
@@ -178,6 +223,8 @@ struct Resolver<'a> {
     res: Resolution,
     diags: Vec<Diagnostic>,
     vars: Vec<TempVar>,
+    /// すべてのブロック。閉じたブロックも残す（入れ子の def の本体を後でたどるため）。
+    scopes: Vec<Scope>,
     /// 変数を作った代入先。if の外へ出すときに declares から外す。
     declared_by: HashMap<Temp, NodeId>,
     /// if の外へ出した変数 → その if 文。さらに外の if へ出すときに付け替える。
@@ -197,7 +244,19 @@ struct Resolver<'a> {
     module_assigned: HashSet<String>,
     /// たどっている無名関数の深さ。
     lambda_depth: usize,
-    cx: Cx,
+    cx: Cx<'a>,
+    /// 入れ子の def → それを直接含む関数（def 文の id）と、def の名前。
+    nested: HashMap<NodeId, (NodeId, String)>,
+    /// 関数（def 文の id）の本体が読み書きする、外側の関数の変数。
+    uses: Vec<(NodeId, Temp)>,
+    /// 関数（def 文の id）の本体が、入れ子の def を使う（呼び出しか値）。
+    edges: Vec<(NodeId, NodeId)>,
+    /// 入れ子の def が値を入れた、外側の関数の変数。
+    outer_writes: Vec<Temp>,
+    /// 入れ子の def を、それを直接含む関数の本体で使った位置と、そこで見えていた変数。
+    outer_refs: Vec<(NodeId, Span, Vec<Temp>)>,
+    /// 入れ子の def と、その def 文の位置で、外側の関数に見えていた変数。
+    def_points: Vec<(NodeId, Vec<Temp>)>,
 }
 
 impl<'a> Resolver<'a> {
@@ -207,6 +266,7 @@ impl<'a> Resolver<'a> {
             res: Resolution::default(),
             diags: Vec::new(),
             vars: Vec::new(),
+            scopes: Vec::new(),
             declared_by: HashMap::new(),
             hoisted_at: HashMap::new(),
             def_names: HashMap::new(),
@@ -220,6 +280,12 @@ impl<'a> Resolver<'a> {
             module_assigned: HashSet::new(),
             lambda_depth: 0,
             cx: Cx::new(Owner::Module),
+            nested: HashMap::new(),
+            uses: Vec::new(),
+            outer_writes: Vec::new(),
+            edges: Vec::new(),
+            outer_refs: Vec::new(),
+            def_points: Vec::new(),
         }
     }
 
@@ -241,6 +307,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn finish(mut self) -> (Resolution, Vec<Diagnostic>) {
+        self.nested_checks();
         let mut new_id = vec![0u32; self.vars.len()];
         let mut vars = Vec::new();
         for (t, v) in self.vars.iter().enumerate() {
@@ -257,11 +324,20 @@ impl<'a> Resolver<'a> {
                 *v = canon[v.0 as usize];
             }
         }
-        for list in self.res.hoisted.values_mut() {
+        for list in self
+            .res
+            .hoisted
+            .values_mut()
+            .chain(self.res.predeclared.values_mut())
+        {
             for v in list.iter_mut() {
                 *v = canon[v.0 as usize];
             }
         }
+        self.res.outer_writes = std::mem::take(&mut self.outer_writes)
+            .into_iter()
+            .map(|t| canon[t as usize])
+            .collect();
         self.res.vars = vars;
         self.diags.sort_by_key(|d| d.primary_span().start);
         (self.res, self.diags)
@@ -274,29 +350,179 @@ impl<'a> Resolver<'a> {
         t
     }
 
-    // ---- ブロック ----
+    // ---- 入れ子の def ----
 
-    fn push(&mut self, kind: ScopeKind) {
-        self.cx.scopes.push(Scope::new(kind));
+    /// 入れ子の def が読み書きする外側の関数の変数（呼び出す入れ子の def が読み書きするものも）を
+    /// 求めて、次の3つをする。
+    /// - 入れ子の def を、それを直接含む関数の本体で使う位置で、その関数の変数のどれかがまだ見えて
+    ///   いなければ（値が入っていなければ）、`nested_before_assign` を1つ出す。Python では、そこで
+    ///   呼ぶと NameError になる。
+    /// - def 文の位置で見えていなかった変数は、属するブロックの最初の文の前で宣言する
+    ///   （`Resolution::predeclared`）。生成する C++ のラムダが、宣言の前の変数を取り込めないため。
+    fn nested_checks(&mut self) {
+        let mut req: HashMap<NodeId, BTreeSet<Temp>> = HashMap::new();
+        for &(d, t) in &self.uses {
+            req.entry(d).or_default().insert(self.find(t));
+        }
+        // 使う入れ子の def の変数のうち、自分の変数でないもの。再帰があるので、変わらなくなるまで。
+        loop {
+            let mut changed = false;
+            for &(from, to) in &self.edges {
+                let add: Vec<Temp> = req
+                    .get(&to)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|&t| self.vars[t as usize].info.owner != Owner::Def(from))
+                    .collect();
+                let set = req.entry(from).or_default();
+                for t in add {
+                    changed |= set.insert(t);
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // def を直接含む関数の変数のうち、seen にないもの（宣言の位置の順で最初のもの）。
+        let missing = |r: &Self, d: NodeId, seen: &[Temp]| -> Vec<Temp> {
+            let parent = Owner::Def(r.nested[&d].0);
+            let seen: HashSet<Temp> = seen.iter().map(|&t| r.find(t)).collect();
+            let mut out: Vec<Temp> = req
+                .get(&d)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&t| r.vars[t as usize].info.owner == parent && !seen.contains(&t))
+                .collect();
+            out.sort_by_key(|&t| r.vars[t as usize].info.decl.start);
+            out
+        };
+        for (d, span, seen) in std::mem::take(&mut self.outer_refs) {
+            if let Some(&t) = missing(self, d, &seen).first() {
+                let var = &self.vars[t as usize].info.name;
+                let message = msg::nested_before_assign(var, &self.nested[&d].1);
+                self.error(message, span);
+            }
+        }
+        let mut late: Vec<Temp> = Vec::new();
+        for (d, seen) in std::mem::take(&mut self.def_points) {
+            for t in missing(self, d, &seen) {
+                if !late.contains(&t) {
+                    late.push(t);
+                }
+            }
+        }
+        late.sort_by_key(|&t| self.vars[t as usize].info.decl.start);
+        for t in late {
+            if let Some(node) = self.declared_by.remove(&t) {
+                self.res.declares.remove(&node);
+            }
+            self.unhoist(t);
+            if let Some(first) = self.vars[t as usize].block {
+                self.res
+                    .predeclared
+                    .entry(first)
+                    .or_default()
+                    .push(VarId(t));
+            }
+        }
     }
 
-    /// ブロックを閉じ、直下で作った変数を返す。for・while・if の枝で作った名前は、
+    /// 今の関数のブロックで見えている変数。
+    fn own_temps(&self) -> Vec<Temp> {
+        self.cx
+            .scopes
+            .iter()
+            .flat_map(|&i| self.scopes[i].names.values().copied())
+            .collect()
+    }
+
+    /// 変数 t を読み書きした。外側の関数の変数なら、今の関数が使う変数として覚える。
+    fn note_var(&mut self, t: Temp) {
+        if let Owner::Def(cur) = self.cx.owner
+            && let Owner::Def(o) = self.vars[t as usize].info.owner
+            && o != cur
+        {
+            self.uses.push((cur, t));
+        }
+    }
+
+    /// 変数 t に値を入れた。外側の関数の変数なら覚える（`Resolution::outer_writes`）。
+    fn note_write(&mut self, t: Temp) {
+        self.note_var(t);
+        if let Owner::Def(cur) = self.cx.owner
+            && let Owner::Def(o) = self.vars[t as usize].info.owner
+            && o != cur
+        {
+            self.outer_writes.push(t);
+        }
+    }
+
+    /// def d を使った（呼び出しか値）。d が入れ子の def なら覚える。
+    fn note_func(&mut self, d: NodeId, span: Span) {
+        let (Some(&(parent, _)), Owner::Def(cur)) = (self.nested.get(&d), self.cx.owner) else {
+            return;
+        };
+        self.edges.push((cur, d));
+        if parent == cur {
+            let seen = self.own_temps();
+            self.outer_refs.push((d, span, seen));
+        }
+    }
+
+    // ---- ブロック ----
+
+    fn new_scope(&mut self, kind: ScopeKind, first: Option<&Stmt>) -> usize {
+        self.scopes.push(Scope {
+            kind,
+            names: HashMap::new(),
+            funcs: HashMap::new(),
+            created: Vec::new(),
+            comp_targets: HashSet::new(),
+            first: first.map(|s| s.id),
+        });
+        self.scopes.len() - 1
+    }
+
+    fn push(&mut self, kind: ScopeKind, first: Option<&Stmt>) {
+        let i = self.new_scope(kind, first);
+        self.cx.scopes.push(i);
+    }
+
+    /// 今のブロック。
+    fn cur_scope(&mut self) -> &mut Scope {
+        let i = *self.cx.scopes.last().expect("ブロックがない");
+        &mut self.scopes[i]
+    }
+
+    /// ブロックを閉じ、直下で作った変数を返す。for・while・if の枝で作った名前と入れ子の def は、
     /// この後は使えない名前として覚える。
     fn pop(&mut self) -> Vec<(String, Temp, Span)> {
-        let scope = self.cx.scopes.pop().expect("ブロックの数が合わない");
+        let i = self.cx.scopes.pop().expect("ブロックの数が合わない");
+        let scope = &self.scopes[i];
         let kind = match scope.kind {
             ScopeKind::For => "for",
             ScopeKind::While => "while",
             ScopeKind::Branch => "if",
-            ScopeKind::Top | ScopeKind::Expr => return scope.created,
+            ScopeKind::Top | ScopeKind::Expr => return scope.created.clone(),
         };
-        for (name, t, span) in &scope.created {
+        let created = scope.created.clone();
+        let funcs: Vec<(String, Span)> = scope
+            .funcs
+            .iter()
+            .map(|(name, &(_, span))| (name.clone(), span))
+            .collect();
+        for (name, t, span) in &created {
             self.cx.gone.insert(name.clone(), Gone::Block(kind, *span));
             if self.cx.owner == Owner::Module {
                 self.module_block_made.push((name.clone(), *t, kind, *span));
             }
         }
-        scope.created
+        for (name, span) in funcs {
+            self.cx.gone.insert(name, Gone::Block(kind, span));
+        }
+        created
     }
 
     /// モジュールのブロックの中で作り、if の外へ出してもモジュール直下に届かなかった変数の、
@@ -321,18 +547,21 @@ impl<'a> Resolver<'a> {
     /// 今のブロックに変数を作り、node の参照にする。
     fn new_var(&mut self, name: &str, node: NodeId, span: Span, kind: VarKind) -> Temp {
         let t = self.vars.len() as Temp;
+        let owner = self.cx.owner;
+        let scope = self.cur_scope();
+        scope.names.insert(name.to_string(), t);
+        scope.created.push((name.to_string(), t, span));
+        let block = scope.first;
         self.vars.push(TempVar {
             info: VarInfo {
                 name: name.to_string(),
                 kind,
                 decl: span,
-                owner: self.cx.owner,
+                owner,
             },
             alias: None,
+            block,
         });
-        let scope = self.cx.scopes.last_mut().expect("ブロックがない");
-        scope.names.insert(name.to_string(), t);
-        scope.created.push((name.to_string(), t, span));
         self.res.refs.insert(node, Ref::Var(VarId(t)));
         t
     }
@@ -360,7 +589,8 @@ impl<'a> Resolver<'a> {
     /// 書いた名前は、無名関数と内包表記の引数より外ではモジュールの変数を指す。
     fn visible(&self, name: &str) -> Option<Visible> {
         let mut checked_global = false;
-        for scope in self.cx.scopes.iter().rev() {
+        for &i in self.cx.scopes.iter().rev() {
+            let scope = &self.scopes[i];
             if scope.kind != ScopeKind::Expr && !checked_global {
                 checked_global = true;
                 if self.cx.globals.contains(name) {
@@ -376,8 +606,46 @@ impl<'a> Resolver<'a> {
             if let Some(&t) = scope.names.get(name) {
                 return Some(Visible::Var(t));
             }
+            if let Some(&(d, _)) = scope.funcs.get(name) {
+                return Some(Visible::Func(d));
+            }
         }
         None
+    }
+
+    /// 外側の関数（入れ子の def から見て）を、内の関数から外へ探す。それぞれの関数では、def 文の
+    /// 位置で見えていたブロックを内から外へ見て、なければ、ブロックを出た名前か、エラーを出した
+    /// 名前かを見る。
+    fn outer_lookup(&self, name: &str) -> Outer {
+        for frame in self.cx.outer.iter().rev() {
+            if frame.globals.contains(name) {
+                return Outer::Module;
+            }
+            for &i in frame.chain.iter().rev() {
+                let scope = &self.scopes[i];
+                if let Some(&t) = scope.names.get(name) {
+                    return Outer::Var(t);
+                }
+                if let Some(&(d, _)) = scope.funcs.get(name) {
+                    return Outer::Func(d);
+                }
+            }
+            if let Some(&g) = frame.gone.get(name) {
+                return Outer::Gone(g);
+            }
+            if frame.poison.contains(name) {
+                return Outer::Poison;
+            }
+        }
+        Outer::Module
+    }
+
+    /// name が def の名前（モジュール直下の def、この関数の入れ子の def、外側の関数から見える入れ子の
+    /// def）か。そこへの代入は、定義し直しのエラーにする。
+    fn func_named(&self, name: &str) -> bool {
+        self.def_names.contains_key(name)
+            || self.cx.nested_names.contains_key(name)
+            || matches!(self.outer_lookup(name), Outer::Func(_))
     }
 
     fn read(&mut self, name: &str, node: NodeId, span: Span) {
@@ -385,8 +653,14 @@ impl<'a> Resolver<'a> {
             return self.error(msg::comp_target_before(name), span);
         }
         let r = match self.visible(name) {
-            Some(Visible::Var(t)) => Some(Ref::Var(VarId(t))),
-            Some(Visible::Func(d)) => Some(Ref::Func(d)),
+            Some(Visible::Var(t)) => {
+                self.note_var(t);
+                Some(Ref::Var(VarId(t)))
+            }
+            Some(Visible::Func(d)) => {
+                self.note_func(d, span);
+                Some(Ref::Func(d))
+            }
             Some(Visible::Missing) => None,
             None => self.read_outside(name, span),
         };
@@ -401,7 +675,8 @@ impl<'a> Resolver<'a> {
     /// Python では、内包表記の変数は内包表記全体の変数なので、値が入る前に読むと UnboundLocalError に
     /// なる。前の for の `in`、前の if、その中の無名関数と内側の内包表記の最初の `in` が、ここに来る。
     fn comp_target_pending(&self, name: &str) -> bool {
-        for scope in self.cx.scopes.iter().rev() {
+        for &i in self.cx.scopes.iter().rev() {
+            let scope = &self.scopes[i];
             if scope.kind != ScopeKind::Expr || scope.names.contains_key(name) {
                 return false;
             }
@@ -418,6 +693,11 @@ impl<'a> Resolver<'a> {
             self.report_gone(name, g, span);
             return None;
         }
+        // 後で定義する入れ子の def（Python では UnboundLocalError）。
+        if let Some(&at) = self.cx.nested_names.get(name) {
+            self.report_local(name, at, span, false);
+            return None;
+        }
         // 無名関数の中で、後で（またはこの文で）代入する名前。Python では呼んだときの値を読むが、
         // 生成する C++ のラムダは、まだない変数を取り込めない。
         if self.lambda_depth > 0 && self.assigned_here(name) && !self.cx.poison.contains(name) {
@@ -429,11 +709,27 @@ impl<'a> Resolver<'a> {
             return None;
         }
         if let Some(&first) = self.cx.locals.get(name) {
-            self.report_local(name, first, span);
+            self.report_local(name, first, span, true);
             return None;
         }
         if self.cx.poison.contains(name) {
             return None;
+        }
+        match self.outer_lookup(name) {
+            Outer::Var(t) => {
+                self.note_var(t);
+                return Some(Ref::Var(VarId(t)));
+            }
+            Outer::Func(d) => {
+                self.note_func(d, span);
+                return Some(Ref::Func(d));
+            }
+            Outer::Gone(g) => {
+                self.report_gone(name, g, span);
+                return None;
+            }
+            Outer::Poison => return None,
+            Outer::Module => {}
         }
         if self.cx.owner != Owner::Module {
             if let Some(&t) = self.module_top.get(name) {
@@ -485,10 +781,17 @@ impl<'a> Resolver<'a> {
         self.diags.push(d);
     }
 
-    fn report_local(&mut self, name: &str, first: Span, span: Span) {
+    /// 関数の変数（`first` の位置で代入する）を、値が入る前に使った。`help` なら、外の変数を書き換える
+    /// 書き方を添える（外側の関数の変数なら nonlocal、そうでなければ global）。
+    fn report_local(&mut self, name: &str, first: Span, span: Span, help: bool) {
         let (line, _) = self.src.line_col(first.start as usize);
-        let d = Diagnostic::error(msg::local_before_assign(name, line), span)
-            .help(msg::local_before_assign_help(name));
+        let mut d = Diagnostic::error(msg::local_before_assign(name, line), span);
+        if help {
+            d = d.help(match self.outer_lookup(name) {
+                Outer::Var(_) => msg::local_before_assign_nonlocal_help(name),
+                _ => msg::local_before_assign_help(name),
+            });
+        }
         self.diags.push(d);
     }
 
@@ -496,13 +799,12 @@ impl<'a> Resolver<'a> {
     fn write(&mut self, name: &str, node: NodeId, span: Span) {
         match self.visible(name) {
             Some(Visible::Var(t)) => {
+                self.note_write(t);
                 self.res.refs.insert(node, Ref::Var(VarId(t)));
             }
             Some(Visible::Func(_)) => self.error(msg::redefined_func(name), span),
             Some(Visible::Missing) => {}
-            None if self.def_names.contains_key(name) => {
-                self.error(msg::redefined_func(name), span)
-            }
+            None if self.func_named(name) => self.error(msg::redefined_func(name), span),
             None if self.cx.poison.contains(name) => {}
             None => self.declare(name, node, span),
         }
@@ -513,6 +815,7 @@ impl<'a> Resolver<'a> {
     fn aug_write(&mut self, name: &str, node: NodeId, span: Span) {
         match self.visible(name) {
             Some(Visible::Var(t)) => {
+                self.note_write(t);
                 self.res.refs.insert(node, Ref::Var(VarId(t)));
                 return;
             }
@@ -520,7 +823,7 @@ impl<'a> Resolver<'a> {
             Some(Visible::Missing) => return,
             None => {}
         }
-        if self.def_names.contains_key(name) {
+        if self.func_named(name) {
             return self.error(msg::redefined_func(name), span);
         }
         if self.cx.poison.contains(name) {
@@ -529,7 +832,7 @@ impl<'a> Resolver<'a> {
         if let Some(&g) = self.cx.gone.get(name) {
             self.report_gone(name, g, span);
         } else if let Some(&first) = self.cx.locals.get(name) {
-            self.report_local(name, first, span);
+            self.report_local(name, first, span, true);
         } else {
             self.error(msg::undefined(name), span);
         }
@@ -554,6 +857,40 @@ impl<'a> Resolver<'a> {
         } else {
             self.error(msg::undefined(&n.name), n.span);
         }
+    }
+
+    /// 関数の本体の `nonlocal x`（本体のどこに書いたものも、本体をたどる前に）。x は、外側の関数の
+    /// 変数で、def 文の位置から見えるもの。今の関数の一番外のブロックに、その変数として置く
+    /// （新しい変数は作らない）。なければ nonlocal_unbound を出し、x は以降何も言わない名前にする。
+    fn nonlocal_ident(&mut self, n: &Ident) {
+        let own_param = self.cx.scopes.first().is_some_and(|&top| {
+            self.scopes[top].names.get(&n.name).is_some_and(|&t| {
+                self.vars[t as usize].info.owner == self.cx.owner
+                    && self.vars[t as usize].info.kind == VarKind::Param
+            })
+        });
+        let found = if own_param {
+            Outer::Module
+        } else {
+            self.outer_lookup(&n.name)
+        };
+        let top = self.cx.scopes[0];
+        match found {
+            Outer::Var(t) => {
+                self.scopes[top].names.insert(n.name.clone(), t);
+                self.res.refs.insert(n.id, Ref::Var(VarId(t)));
+                self.note_var(t);
+                return;
+            }
+            Outer::Func(d) => {
+                self.scopes[top].funcs.insert(n.name.clone(), (d, n.span));
+                return;
+            }
+            Outer::Gone(g) => self.report_gone(&n.name, g, n.span),
+            Outer::Poison => {}
+            Outer::Module => self.error(msg::nonlocal_unbound(&n.name), n.span),
+        }
+        self.cx.poison.insert(n.name.clone());
     }
 
     // ---- 文 ----
@@ -592,13 +929,13 @@ impl<'a> Resolver<'a> {
             StmtKind::If { branches, orelse } => self.if_stmt(s.id, branches, orelse.as_ref()),
             StmtKind::While { cond, body } => {
                 self.expr(cond);
-                self.push(ScopeKind::While);
+                self.push(ScopeKind::While, body.stmts.first());
                 self.stmts(&body.stmts);
                 self.pop();
             }
             StmtKind::For { target, iter, body } => {
                 self.expr(iter);
-                self.push(ScopeKind::For);
+                self.push(ScopeKind::For, body.stmts.first());
                 self.target(target);
                 self.stmts(&body.stmts);
                 self.pop();
@@ -621,7 +958,14 @@ impl<'a> Resolver<'a> {
                     }
                 }
             }
-            StmtKind::Nonlocal(_) => self.error(msg::unsupported("nonlocal"), s.span),
+            // def の本体の nonlocal は、本体をたどる前に解決した（`def_body`）。
+            StmtKind::Nonlocal(names) => {
+                if self.cx.owner == Owner::Module {
+                    for n in names {
+                        self.error(msg::nonlocal_unbound(&n.name), n.span);
+                    }
+                }
+            }
             StmtKind::Import { modules } => {
                 for m in modules {
                     let head = m.name.split('.').next().unwrap_or(&m.name);
@@ -657,7 +1001,7 @@ impl<'a> Resolver<'a> {
             .cx
             .scopes
             .iter()
-            .any(|s| matches!(s.kind, ScopeKind::For | ScopeKind::While));
+            .any(|&i| matches!(self.scopes[i].kind, ScopeKind::For | ScopeKind::While));
         if let (true, ExprKind::Name(name), Some(ann)) = (in_loop, &target.kind, ann.text()) {
             let d = Diagnostic::error(msg::bare_ann_in_loop(), span)
                 .help(msg::bare_ann_in_loop_help(name, &ann));
@@ -729,10 +1073,14 @@ impl<'a> Resolver<'a> {
                         self.vars[t as usize].alias = Some(rep);
                     }
                 }
-                self.vars[rep as usize].info.kind = self.block_kind();
-                let scope = self.cx.scopes.last_mut().expect("ブロックがない");
+                let kind = self.block_kind();
+                let scope = self.cur_scope();
                 scope.names.insert(name.clone(), rep);
                 scope.created.push((name.clone(), rep, *span));
+                let block = scope.first;
+                let var = &mut self.vars[rep as usize];
+                var.info.kind = kind;
+                var.block = block;
                 self.hoisted_at.insert(rep, id);
                 hoisted.push(VarId(rep));
                 hoisted_names.insert(name.as_str());
@@ -749,7 +1097,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn branch(&mut self, body: &'a Block) -> Vec<(String, Temp, Span)> {
-        self.push(ScopeKind::Branch);
+        self.push(ScopeKind::Branch, body.stmts.first());
         self.stmts(&body.stmts);
         self.pop()
     }
@@ -767,9 +1115,13 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// モジュール直下の def は、名前と既定値をここで解決し、本体は後でたどる。
+    /// def 文。モジュール直下の def は、名前と既定値をここで解決し、本体は後でたどる。モジュールの
+    /// for・while・if の中の def は、まだ対応していない。関数の中の def は `nested_def`。
     fn def_stmt(&mut self, id: NodeId, f: &'a FuncDef) {
-        if self.cx.owner != Owner::Module || self.cx.scopes.len() > 1 {
+        if let Owner::Def(parent) = self.cx.owner {
+            return self.nested_def(id, f, parent);
+        }
+        if self.cx.scopes.len() > 1 {
             self.error(msg::unsupported("入れ子の def"), f.name.span);
             self.cx.poison.insert(f.name.name.clone());
             return;
@@ -783,20 +1135,76 @@ impl<'a> Resolver<'a> {
         self.pending_defs.push((id, f));
     }
 
-    fn def_body(&mut self, id: NodeId, f: &'a FuncDef) {
-        let mut assigned = Vec::new();
-        let mut globals = HashSet::new();
-        collect_assigned(&f.body.stmts, &mut assigned, &mut globals);
-        let mut cx = Cx::new(Owner::Def(id));
-        for (name, span) in assigned {
-            if !globals.contains(&name) && !self.def_names.contains_key(&name) {
-                cx.locals.entry(name).or_insert(span);
+    /// 関数 parent の本体の中の def。名前は今のブロックの入れ子の def にする（同じ関数のブロックで
+    /// 見えている名前と同じなら、定義し直しのエラー）。既定値はここで解決し、本体は parent の本体の
+    /// 後でたどる（`nested_bodies`）。
+    fn nested_def(&mut self, id: NodeId, f: &'a FuncDef, parent: NodeId) {
+        let name = &f.name.name;
+        if self.visible(name).is_some() {
+            self.error(msg::redefined_func(name), f.name.span);
+        } else {
+            self.res.refs.insert(f.name.id, Ref::Func(id));
+            self.cur_scope()
+                .funcs
+                .insert(name.clone(), (id, f.name.span));
+        }
+        self.nested.insert(id, (parent, name.clone()));
+        for p in &f.params {
+            if let Some(d) = &p.default {
+                self.expr(d);
             }
         }
-        cx.globals = globals;
+        let seen = self.own_temps();
+        self.def_points.push((id, seen));
+        let chain = self.cx.scopes.clone();
+        self.cx.pending.push((id, f, chain));
+    }
+
+    /// def の本体。`outer` は外側の関数（モジュール直下の def では空）。
+    fn def_body(&mut self, id: NodeId, f: &'a FuncDef, outer: Vec<Frame>) {
+        let mut names = Names::default();
+        collect_names(&f.body.stmts, &mut names);
+        let mut cx = Cx::new(Owner::Def(id));
+        cx.outer = outer;
+        for (name, span) in names.defs {
+            cx.nested_names.entry(name).or_insert(span);
+        }
+        cx.globals = names.globals;
         self.cx = cx;
+        let top = self.new_scope(ScopeKind::Top, f.body.stmts.first());
+        self.cx.scopes.push(top);
+        let nonlocals: HashSet<&str> = names.nonlocals.iter().map(|n| n.name.as_str()).collect();
+        for (name, span) in names.assigned {
+            if !self.cx.globals.contains(&name)
+                && !nonlocals.contains(name.as_str())
+                && !self.func_named(&name)
+            {
+                self.cx.locals.entry(name).or_insert(span);
+            }
+        }
         self.params(f.params.iter().map(|p| &p.name));
+        for n in names.nonlocals {
+            self.nonlocal_ident(n);
+        }
         self.stmts(&f.body.stmts);
+        self.nested_bodies();
+    }
+
+    /// 今の関数の本体をたどり終えた後、その中の入れ子の def の本体をたどる（def 文の順）。
+    fn nested_bodies(&mut self) {
+        let pending = std::mem::take(&mut self.cx.pending);
+        for (id, f, chain) in pending {
+            let mut outer = self.cx.outer.clone();
+            outer.push(Frame {
+                chain,
+                globals: self.cx.globals.clone(),
+                gone: self.cx.gone.clone(),
+                poison: self.cx.poison.clone(),
+            });
+            let saved = std::mem::replace(&mut self.cx, Cx::new(Owner::Module));
+            self.def_body(id, f, outer);
+            self.cx = saved;
+        }
     }
 
     /// 引数の変数を作る。同じ名前が2回あれば、2つ目からは変数を作らずに診断を出す
@@ -839,7 +1247,7 @@ impl<'a> Resolver<'a> {
                 self.expr(orelse);
             }
             ExprKind::Lambda { params, body } => {
-                self.push(ScopeKind::Expr);
+                self.push(ScopeKind::Expr, None);
                 self.params(params.iter());
                 self.lambda_depth += 1;
                 self.expr(body);
@@ -904,13 +1312,12 @@ impl<'a> Resolver<'a> {
             return;
         };
         self.expr(&first.iter);
-        self.push(ScopeKind::Expr);
+        self.push(ScopeKind::Expr, None);
         let mut names = Vec::new();
         for g in gens {
             target_names(&g.target, &mut names);
         }
-        let scope = self.cx.scopes.last_mut().expect("ブロックがない");
-        scope.comp_targets = names.into_iter().map(|(n, _)| n).collect();
+        self.cur_scope().comp_targets = names.into_iter().map(|(n, _)| n).collect();
         for (i, g) in gens.iter().enumerate() {
             if i > 0 {
                 self.expr(&g.iter);
@@ -942,42 +1349,57 @@ impl<'a> Resolver<'a> {
     }
 }
 
-/// def の本体で代入される名前（位置つき、出現順）と、global と書いた名前を集める。
-/// 深いブロックの中も見る。入れ子の def の中は見ない。
-fn collect_assigned(stmts: &[Stmt], out: &mut Vec<(String, Span)>, globals: &mut HashSet<String>) {
+/// 本体の中の名前（`collect_names`）。
+#[derive(Default)]
+struct Names<'a> {
+    /// 代入される名前（位置つき、出現順）。
+    assigned: Vec<(String, Span)>,
+    /// global と書いた名前。
+    globals: HashSet<String>,
+    /// nonlocal と書いた名前（出現順）。
+    nonlocals: Vec<&'a Ident>,
+    /// def 文の名前と、その位置（出現順）。
+    defs: Vec<(String, Span)>,
+}
+
+/// 本体で代入される名前、global・nonlocal と書いた名前、def 文の名前を集める。深いブロックの中も
+/// 見る。def 文の中（入れ子の def の本体）は見ない。
+fn collect_names<'a>(stmts: &'a [Stmt], out: &mut Names<'a>) {
     for s in stmts {
         match &s.kind {
             StmtKind::Assign { targets, .. } => {
                 for t in targets {
-                    target_names(t, out);
+                    target_names(t, &mut out.assigned);
                 }
             }
             StmtKind::AnnAssign { target, .. } | StmtKind::AugAssign { target, .. } => {
-                target_names(target, out)
+                target_names(target, &mut out.assigned)
             }
             StmtKind::For { target, body, .. } => {
-                target_names(target, out);
-                collect_assigned(&body.stmts, out, globals);
+                target_names(target, &mut out.assigned);
+                collect_names(&body.stmts, out);
             }
-            StmtKind::While { body, .. } => collect_assigned(&body.stmts, out, globals),
+            StmtKind::While { body, .. } => collect_names(&body.stmts, out),
             StmtKind::If { branches, orelse } => {
                 for (_, b) in branches {
-                    collect_assigned(&b.stmts, out, globals);
+                    collect_names(&b.stmts, out);
                 }
                 if let Some(b) = orelse {
-                    collect_assigned(&b.stmts, out, globals);
+                    collect_names(&b.stmts, out);
                 }
             }
             StmtKind::Input(decls) => {
                 for n in decls.iter().flat_map(|d| &d.names) {
-                    out.push((n.name.clone(), n.span));
+                    out.assigned.push((n.name.clone(), n.span));
                 }
             }
             StmtKind::Global(names) => {
                 for n in names {
-                    globals.insert(n.name.clone());
+                    out.globals.insert(n.name.clone());
                 }
             }
+            StmtKind::Nonlocal(names) => out.nonlocals.extend(names),
+            StmtKind::Def(f) => out.defs.push((f.name.name.clone(), f.name.span)),
             _ => {}
         }
     }
@@ -1324,7 +1746,7 @@ mod tests {
         );
         assert_eq!(
             errs("def f():\n  def g():\n    pass\n"),
-            vec!["入れ子の def にはまだ対応していません"]
+            Vec::<String>::new()
         );
         assert_eq!(errs("return 1\n"), vec!["関数の外では return は使えません"]);
     }
@@ -1523,13 +1945,13 @@ mod tests {
         );
         assert_eq!(
             errs("def f():\n  nonlocal x\n"),
-            vec!["nonlocal にはまだ対応していません"]
+            vec!["x は外側の関数の変数ではありません"]
         );
-        // 入れ子の def の名前は、後で使ってもエラーを重ねない。
         assert_eq!(
-            errs("def f():\n  def g():\n    pass\n  g()\n"),
-            vec!["入れ子の def にはまだ対応していません"]
+            errs("nonlocal x\n"),
+            vec!["x は外側の関数の変数ではありません"]
         );
+        // モジュールの if の中の def は、まだ書けない。名前は、後で使ってもエラーを重ねない。
         assert_eq!(
             errs("c = 1\nif c:\n  def g():\n    pass\ng()\n"),
             vec!["入れ子の def にはまだ対応していません"]
@@ -1706,6 +2128,163 @@ mod tests {
         assert_eq!(
             errs("import numpy.linalg\nfrom collections import deque\nimport math, heapq\n"),
             vec!["numpy は使えません"]
+        );
+    }
+
+    #[test]
+    fn nested_defs() {
+        assert_eq!(
+            show("def f():\n  x = 1\n  def g(a):\n    return a + x\n  return g(2)\n"),
+            "f@1:5=func x@2:3=l0* g@3:7=func a@3:9=p1 a@4:12=p1 x@4:16=l0 g@5:10=func"
+        );
+        // nonlocal の名前は、外側の関数の変数を指す。
+        let src = "def f():\n  c = 0\n  def g():\n    nonlocal c\n    c += 1\n  g()\n  return c\n";
+        assert_eq!(
+            show(src),
+            "f@1:5=func c@2:3=l0* g@3:7=func c@4:14=l0 c@5:5=l0 g@6:3=func c@7:10=l0"
+        );
+        assert_eq!(errs(src), Vec::<String>::new());
+        assert_eq!(
+            errs("def f(n):\n  def g():\n    nonlocal n\n    n += 1\n  g()\n  return n\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errs("x = 1\ndef f():\n  def g():\n    nonlocal x\n    x = 2\n  g()\n"),
+            vec!["x は外側の関数の変数ではありません"]
+        );
+        assert_eq!(
+            errs("def f(x):\n  nonlocal x\n"),
+            vec!["x は外側の関数の変数ではありません"]
+        );
+        // 外側の関数の変数を nonlocal なしで書き換えると、入れ子の def の変数になる。
+        assert_eq!(
+            errs("def f():\n  x = 0\n  def g():\n    x += 1\n  g()\n"),
+            vec!["x はこの関数の変数です（4行目で代入しています）"]
+        );
+        assert_eq!(
+            show("def f():\n  x = 0\n  def g():\n    x = 1\n  g()\n"),
+            "f@1:5=func x@2:3=l0* g@3:7=func x@4:5=l1* g@5:3=func"
+        );
+    }
+
+    #[test]
+    fn nested_def_names() {
+        assert_eq!(
+            errs("def f():\n  g()\n  def g():\n    pass\n"),
+            vec!["g はこの関数の変数です（3行目で代入しています）"]
+        );
+        assert_eq!(
+            errs("def f():\n  def g():\n    pass\n  g = 1\n"),
+            vec!["g はすでに関数として定義されています"]
+        );
+        assert_eq!(
+            errs("def f():\n  def g():\n    pass\n  def g():\n    pass\n"),
+            vec!["g はすでに関数として定義されています"]
+        );
+        assert_eq!(
+            errs("def f():\n  def g():\n    pass\n  def h():\n    g = 1\n"),
+            vec!["g はすでに関数として定義されています"]
+        );
+        assert_eq!(
+            errs(
+                "def f():\n  for i in range(3):\n    def g():\n      return i\n    print(g())\n  g()\n"
+            ),
+            vec!["g は for の中でしか使えません"]
+        );
+        // 再帰と、外側の入れ子の def と、モジュール直下の def は、本体から呼べる。
+        assert_eq!(
+            show(
+                "def m():\n  pass\ndef f():\n  def g(n):\n    def h():\n      return g(n - 1) + m()\n    return h()\n  return g(3)\n"
+            ),
+            "m@1:5=func f@3:5=func g@4:7=func n@4:9=p0 h@5:9=func g@6:14=func n@6:16=p0 m@6:25=func h@7:12=func g@8:10=func"
+        );
+    }
+
+    #[test]
+    fn nested_def_reads_later_variables() {
+        // def 文より後で作る変数は、その変数のブロックの最初の文の前で宣言する。
+        let src = "def f():\n  def g():\n    return x\n  x = 1\n  return g()\n";
+        let (_, m, res, ds) = run(src);
+        assert!(ds.is_empty());
+        assert_eq!(
+            show(src),
+            "f@1:5=func g@2:7=func x@3:12=l0 x@4:3=l0 g@5:10=func"
+        );
+        let StmtKind::Def(f) = &m.body[0].kind else {
+            panic!()
+        };
+        let first = f.body.stmts[0].id;
+        assert_eq!(res.predeclared, HashMap::from([(first, vec![VarId(0)])]));
+        // 読むだけの変数は、入れ子の def を呼んでも変わらない。
+        assert!(res.outer_writes.is_empty());
+        let src = "def f():\n  c = 0\n  def g():\n    nonlocal c\n    c += 1\n  def h():\n    def k():\n      nonlocal c\n      c = 5\n    k()\n  g()\n  h()\n  return c\n";
+        let (_, _, res, ds) = run(src);
+        assert!(ds.is_empty());
+        assert_eq!(res.outer_writes, HashSet::from([VarId(0)]));
+        // ループごとの変数は、そのループの最初の文の前で宣言する。
+        let src = "def f():\n  for i in range(2):\n    def g():\n      return w\n    w = i\n    print(g())\n  for j in range(2):\n    def g():\n      return w\n    w = 1.5\n    print(g())\n";
+        let (_, m, res, ds) = run(src);
+        assert!(ds.is_empty());
+        let StmtKind::Def(f) = &m.body[0].kind else {
+            panic!()
+        };
+        let firsts: HashSet<NodeId> = f
+            .body
+            .stmts
+            .iter()
+            .map(|s| match &s.kind {
+                StmtKind::For { body, .. } => body.stmts[0].id,
+                _ => panic!(),
+            })
+            .collect();
+        assert_eq!(
+            res.predeclared.keys().copied().collect::<HashSet<_>>(),
+            firsts
+        );
+        // if の両方の枝で作る変数も。
+        let src = "def f(c):\n  def g():\n    return s\n  if c:\n    s = 'a'\n  else:\n    s = 'b'\n  return g()\n";
+        let (_, _, res, ds) = run(src);
+        assert!(ds.is_empty());
+        assert!(res.hoisted.is_empty());
+        assert_eq!(res.predeclared.values().flatten().count(), 1);
+    }
+
+    #[test]
+    fn nested_def_used_before_outer_assignment() {
+        assert_eq!(
+            errs("def f():\n  def g():\n    return x\n  print(g())\n  x = 1\n"),
+            vec!["x に値が入る前に g を使っています"]
+        );
+        // 呼ぶ入れ子の def が読む変数も。
+        assert_eq!(
+            errs(
+                "def f():\n  def g():\n    return x\n  def h():\n    return g()\n  print(h())\n  x = 1\n"
+            ),
+            vec!["x に値が入る前に h を使っています"]
+        );
+        // 値として使う位置と、無名関数の中の位置。
+        assert_eq!(
+            errs("def f():\n  def g():\n    return x\n  k = g\n  x = 1\n  return k()\n"),
+            vec!["x に値が入る前に g を使っています"]
+        );
+        assert_eq!(
+            errs("def f():\n  def g():\n    return x\n  h = y => g()\n  x = 1\n  return h(0)\n"),
+            vec!["x に値が入る前に g を使っています"]
+        );
+        // 使う位置ごとに1つ。
+        assert_eq!(
+            errs("def f():\n  def g():\n    return x + y\n  g()\n  g()\n  x = 1\n  y = 2\n"),
+            vec![
+                "x に値が入る前に g を使っています",
+                "x に値が入る前に g を使っています"
+            ]
+        );
+        // 値が入った後なら使える。
+        assert_eq!(
+            errs(
+                "def f():\n  def dfs(v):\n    nonlocal cnt\n    cnt += 1\n  cnt = 0\n  dfs(0)\n  return cnt\n"
+            ),
+            Vec::<String>::new()
         );
     }
 }

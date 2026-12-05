@@ -32,6 +32,17 @@ pub fn local_before_assign(name: &str, line: usize) -> String {
 pub fn local_before_assign_help(name: &str) -> String {
     format!("外の {name} を書き換えるなら、関数の先頭に global {name} と書いてください")
 }
+/// `local_before_assign` のヒント。外の name が、外側の関数の変数のとき。
+pub fn local_before_assign_nonlocal_help(name: &str) -> String {
+    format!("外の {name} を書き換えるなら、関数の先頭に nonlocal {name} と書いてください")
+}
+pub fn nonlocal_unbound(name: &str) -> String {
+    format!("{name} は外側の関数の変数ではありません")
+}
+/// 入れ子の def が読み書きする外側の関数の変数に、値が入る前に、その def を使った。
+pub fn nested_before_assign(name: &str, func: &str) -> String {
+    format!("{name} に値が入る前に {func} を使っています")
+}
 pub fn lambda_later(name: &str) -> String {
     format!("無名関数の中では、後で代入する {name} は使えません")
 }

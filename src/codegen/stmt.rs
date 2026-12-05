@@ -1,10 +1,11 @@
 //! 文の生成。potto のブロック（for・while・if の枝）は C++ のブロックにし、変数は名前解決が
-//! 決めた場所（`Resolution::declares`、`hoisted`）で宣言する。
+//! 決めた場所（`Resolution::declares`、`hoisted`、`predeclared`）で宣言する。
 
 use super::expr::as_int;
-use super::names::{UNUSED, cpp_type, int_lit};
+use super::names::{UNUSED, cpp_type, int_lit, nested_name, param_type};
 use super::{Gen, Mode};
 use crate::sema::checked::OpImpl;
+use crate::sema::resolve::VarId;
 use crate::sema::types::Type;
 use crate::syntax::ast::*;
 
@@ -35,9 +36,21 @@ fn int_literal(x: &Expr) -> Option<i64> {
 
 impl<'a> Gen<'a> {
     pub(super) fn stmts(&mut self, ss: &[Stmt]) {
+        let checked = self.checked;
         for s in ss {
+            // 入れ子の def が使う変数のうち、def 文より後で作るもの（ブロックの最初の文の前）。
+            for &v in checked.res.predeclared.get(&s.id).into_iter().flatten() {
+                self.declare_empty(v);
+            }
             self.stmt(s);
         }
+    }
+
+    /// 変数を、値を入れずに宣言する。
+    fn declare_empty(&mut self, v: VarId) {
+        let ty = cpp_type(self.var_type(v));
+        let decl = format!("{UNUSED}{ty} {}{{}};", self.var_code(v));
+        self.line(&decl);
     }
 
     fn block(&mut self, b: &Block) {
@@ -159,8 +172,8 @@ impl<'a> Gen<'a> {
                     self.del_item(t);
                 }
             }
-            StmtKind::Def(_)
-            | StmtKind::Global(_)
+            StmtKind::Def(f) => self.nested_def(s.id, f),
+            StmtKind::Global(_)
             | StmtKind::Nonlocal(_)
             | StmtKind::Import { .. }
             | StmtKind::Pass
@@ -179,11 +192,58 @@ impl<'a> Gen<'a> {
             return;
         }
         let code = self.expr(e);
-        if matches!(self.body.ops.get(&e.id), Some(OpImpl::Call { .. })) {
+        if matches!(
+            self.body.ops.get(&e.id),
+            Some(OpImpl::Call { .. } | OpImpl::NestedCall { .. })
+        ) {
             self.line(&format!("{code};"));
         } else {
             self.line(&format!("(void)({code});"));
         }
+    }
+
+    /// 入れ子の def 文。生成する def（今のコードの `Body::nested` にあるもの）を、参照で取り込むラムダの
+    /// 変数にする。本体の中の自分は `self`。本体の中に入れ子の def があれば、そこから呼べるように、
+    /// 本体の先頭で同じ名前の参照を作る（ラムダの変数は、自分の初期化の式の中では使えない）。
+    /// モジュール直下の def 文と、使わない入れ子の def は何も書かない。
+    fn nested_def(&mut self, id: NodeId, f: &FuncDef) {
+        let body = self.body;
+        let Some((params, ret)) = body.nested.get(&id) else {
+            return;
+        };
+        let name = nested_name(&f.name.name, id);
+        let mut ps = vec![format!("{UNUSED}this auto&& self")];
+        for (p, t) in f.params.iter().zip(params) {
+            let v = self.var_of(p.name.id);
+            ps.push(format!("{UNUSED}{} {}", param_type(t), self.var_code(v)));
+        }
+        self.line(&format!(
+            "{UNUSED}auto {name} = [&]({}) -> {} {{",
+            ps.join(", "),
+            cpp_type(ret)
+        ));
+        // 本体の行は、本体の中だけのもの。def 文の後の今の行は変えない。
+        let saved_line = self.cur_line;
+        self.depth += 1;
+        if self.mode == Mode::Run {
+            self.line("pt::LineGuard t_line;");
+        }
+        let mut inner = false;
+        each_def_in(&f.body.stmts, &mut |s, _| {
+            inner |= body.nested.contains_key(&s.id)
+        });
+        if inner {
+            self.line(&format!("{UNUSED}auto& {name} = self;"));
+        }
+        self.nested_stack.push(id);
+        self.stmts(&f.body.stmts);
+        self.nested_stack.pop();
+        if *ret == Type::None {
+            self.line("return pt::None{};");
+        }
+        self.depth -= 1;
+        self.cur_line = saved_line;
+        self.line("};");
     }
 
     // ---- 代入 ----
@@ -264,11 +324,12 @@ impl<'a> Gen<'a> {
 
     /// str の変数 target の後ろに value を足す（`name += value;`）。value を評価してから足すので、
     /// value が target を読んでも元の値を読む（`s = s + s` は2倍になる）。ただし、モジュールの
-    /// 変数に、それを書き換えうる関数の呼び出しの結果を足すときは、Python と同じく先に元の値を
-    /// 読む必要があるので、false を返す（呼び出し元が `x = x + v` として書く）。
+    /// 変数（と入れ子の def が値を入れる変数）に、それを書き換えうる関数の呼び出しの結果を足すときは、
+    /// Python と同じく先に元の値を読む必要があるので、false を返す（呼び出し元が `x = x + v` として
+    /// 書く）。
     fn append(&mut self, target: &Expr, value: &Expr) -> bool {
         let v = self.var_of(target.id);
-        if self.is_global(v) && self.calls_user(value) {
+        if self.shared(v) && self.calls_user(value) {
             return false;
         }
         let code = self.expr(value);
@@ -284,9 +345,7 @@ impl<'a> Gen<'a> {
         // すべての枝で作る変数は、if の前で宣言する（モジュールの変数は宣言済み）。
         for &v in checked.res.hoisted.get(&id).into_iter().flatten() {
             if !self.is_global(v) {
-                let ty = cpp_type(self.var_type(v));
-                let decl = format!("{UNUSED}{ty} {}{{}};", self.var_code(v));
-                self.line(&decl);
+                self.declare_empty(v);
             }
         }
         for (i, (c, b)) in branches.iter().enumerate() {

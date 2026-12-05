@@ -17,6 +17,12 @@
 //!   `can_hold_element_ref`）だけ `const T&` で持つ。ほかは一時変数にコピーする。
 //! - 利用者の変数と引数の宣言には、いつも `[[maybe_unused]]` を付ける（Python では使わない変数を
 //!   書いてよい。`-Wall -Wextra -Werror` で、値として読まない変数を警告にしないため）。
+//! - 入れ子の def は、def 文の位置で、参照で取り込むラムダの変数
+//!   `auto n_<名前>_<id> = [&](this auto&& self, 引数...) -> 戻り値 { ... };` にする（stmt.rs の
+//!   `nested_def`）。本体の中の自分の呼び出しは `self(...)`。その中の入れ子の def から呼べるように、本体の
+//!   先頭で `auto& n_<名前>_<id> = self;` とも書く。外側の関数の変数は呼んだときの値を読み書きする。
+//!   入れ子の def が使う外側の関数の変数のうち、def 文より後で作るものは、名前解決が決めた場所
+//!   （`Resolution::predeclared`）で先に宣言する。
 
 mod container;
 mod expr;
@@ -54,8 +60,10 @@ pub(super) struct Gen<'a> {
     checked: &'a Checked,
     src: &'a SourceFile,
     mode: Mode,
-    /// def 文の id → その def。
+    /// def 文の id → その def（モジュール直下と入れ子）。
     defs: HashMap<NodeId, &'a FuncDef>,
+    /// 今本体を書いている入れ子の def（外から内へ）。
+    nested_stack: Vec<NodeId>,
     globals: HashMap<VarId, &'a Type>,
     /// 今生成しているコード（モジュール直下か、関数の本体）の型と ops。
     body: &'a Body,
@@ -75,17 +83,16 @@ pub(super) struct Gen<'a> {
 impl<'a> Gen<'a> {
     fn new(module: &'a Module, checked: &'a Checked, src: &'a SourceFile, mode: Mode) -> Gen<'a> {
         let mut defs = HashMap::new();
-        for s in &module.body {
-            if let StmtKind::Def(f) = &s.kind {
-                defs.insert(s.id, f);
-            }
-        }
+        each_def_in(&module.body, &mut |s, f| {
+            defs.insert(s.id, f);
+        });
         Gen {
             module,
             checked,
             src,
             mode,
             defs,
+            nested_stack: Vec::new(),
             globals: checked.globals.iter().map(|(v, t)| (*v, t)).collect(),
             body: &checked.main,
             out: String::new(),
@@ -237,6 +244,12 @@ impl<'a> Gen<'a> {
         self.checked.res.vars[v.0 as usize].kind == VarKind::Global
     }
 
+    /// 関数の呼び出しで書き換えられうる変数か。モジュールの変数と、入れ子の def が値を入れる外側の
+    /// 関数の変数（`Resolution::outer_writes`）。
+    pub(super) fn shared(&self, v: VarId) -> bool {
+        self.is_global(v) || self.checked.res.outer_writes.contains(&v)
+    }
+
     pub(super) fn var_code(&self, v: VarId) -> String {
         var_name(&self.checked.res.vars[v.0 as usize])
     }
@@ -248,7 +261,8 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// e の中に、def した関数の呼び出し（モジュールの変数とリストを書き換えうる）か、コンテナを
+    /// e の中に、def した関数の呼び出し（モジュールの変数とリストと、入れ子の def が値を入れる外側の
+    /// 関数の変数を書き換えうる。入れ子の def の呼び出しも）か、コンテナを
     /// 変えるメソッドの呼び出し（`a.pop()` など。container.rs の `changes_container`）があるか。
     /// 関数の値の呼び出し（`f(x)`）と、関数の値を渡す呼び出し（`map(f, a)`・`min(a, key=f)` など。
     /// 渡した関数を呼ぶ）も、def した関数の呼び出しと同じに数える。

@@ -471,6 +471,45 @@ pub fn each_expr_in(ss: &[Stmt], f: &mut dyn FnMut(&Expr)) {
     }
 }
 
+/// 文の並びの中の def 文（if・while・for の本体と、def の本体の中も）を、出現順に f に渡す。
+/// 文の種類を足したら、ここに足すこと（ワイルドカードの枝を置かない）。
+pub fn each_def_in<'a>(ss: &'a [Stmt], f: &mut dyn FnMut(&'a Stmt, &'a FuncDef)) {
+    for s in ss {
+        match &s.kind {
+            StmtKind::Def(d) => {
+                f(s, d);
+                each_def_in(&d.body.stmts, f);
+            }
+            StmtKind::If { branches, orelse } => {
+                for (_, b) in branches {
+                    each_def_in(&b.stmts, f);
+                }
+                if let Some(b) = orelse {
+                    each_def_in(&b.stmts, f);
+                }
+            }
+            StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
+                each_def_in(&body.stmts, f)
+            }
+            StmtKind::Expr(_)
+            | StmtKind::Assign { .. }
+            | StmtKind::AnnAssign { .. }
+            | StmtKind::AugAssign { .. }
+            | StmtKind::Return(_)
+            | StmtKind::Del(_)
+            | StmtKind::Assert { .. }
+            | StmtKind::Input(_)
+            | StmtKind::Break
+            | StmtKind::Continue
+            | StmtKind::Pass
+            | StmtKind::Global(_)
+            | StmtKind::Nonlocal(_)
+            | StmtKind::Import { .. }
+            | StmtKind::Error => {}
+        }
+    }
+}
+
 /// `input:` の配列の長さの式。
 fn each_expr_in_input(t: &InputType, f: &mut dyn FnMut(&Expr)) {
     match t {

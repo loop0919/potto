@@ -1,0 +1,218 @@
+# expect: python
+import sys
+
+sys.setrecursionlimit(10**6)
+
+total = 0
+
+
+def apply(f, x):
+    return f(x)
+
+
+def graph():
+    n = 5
+    edges = [(0, 1), (1, 2), (0, 3), (3, 4)]
+    g = [[] for _ in range(n)]
+    for a, b in edges:
+        g[a].append(b)
+        g[b].append(a)
+    visited = [False] * n
+    order = []
+
+    def dfs(v):
+        visited[v] = True
+        order.append(v)
+        for u in g[v]:
+            if not visited[u]:
+                dfs(u)
+
+    dfs(0)
+    print(order, visited)
+
+
+def counting():
+    def dfs(v):
+        nonlocal cnt
+        cnt += 1
+        if v < 3:
+            dfs(v + 1)
+            dfs(v + 2)
+
+    cnt = 0
+    dfs(0)
+    print(cnt)
+
+
+def defaults():
+    def add(a, b=10):
+        return a + b
+
+    def sq(x: int) -> int:
+        return x * x
+
+    print(add(1), add(1, 2), add(b=5, a=3), sq(7))
+
+
+def keys():
+    a = [5, -3, 2, -8, 1]
+    base = 0
+
+    def k(x):
+        return abs(x - base)
+
+    print(sorted(a, key=k))
+    base = 3
+    print(sorted(a, key=k), min(a, key=k), max(a, key=k))
+
+
+def two_levels():
+    x = 0
+
+    def outer():
+        def inner():
+            nonlocal x
+            x += 10
+
+        inner()
+        inner()
+
+    outer()
+    print(x)
+
+
+def uses_global():
+    def bump():
+        global total
+        total += 5
+
+    bump()
+    bump()
+    print(total)
+
+
+def read_first():
+    x = 1
+
+    def bump():
+        nonlocal x
+        x += 100
+        return x
+
+    y = x + bump()
+    print(x, y)
+
+
+def str_append():
+    s = "a"
+
+    def t():
+        nonlocal s
+        s = s + "b"
+        return "c"
+
+    s += t()
+    print(s)
+    s = s + t()
+    print(s)
+
+
+def as_values():
+    memo = {}
+
+    def fib(n):
+        if n < 2:
+            return n
+        if n in memo:
+            return memo[n]
+        r = fib(n - 1) + fib(n - 2)
+        memo[n] = r
+        return r
+
+    print(fib(50))
+    print(apply(fib, 30))
+    f = fib
+    print(f(20))
+    print(list(map(fib, [1, 2, 3, 10])))
+    print([fib(i) for i in range(8)])
+
+
+def loops():
+    for t in range(2):
+        def show():
+            return "t" + str(t) + ":" + str(w)
+
+        w = t * 10
+        print(show())
+    for t in range(2, 4):
+        def show2():
+            return w * 2
+
+        w = t + 0.5
+        print(show2())
+
+
+def branches(c):
+    def pick():
+        return label + "!"
+
+    if c:
+        label = "yes"
+    else:
+        label = "no"
+    print(pick())
+
+
+def walk():
+    depth = []
+
+    def go(n):
+        def step():
+            if n > 0:
+                go(n - 1)
+
+        depth.append(n)
+        step()
+
+    go(3)
+    print(depth)
+
+
+def held():
+    a = [1, 2, 3]
+
+    def pop_it():
+        return a.pop()
+
+    print(a[0] + pop_it(), a)
+
+
+def unused_inside():
+    def never(a):
+        return a[0] + 1
+
+    return 7
+
+
+def never_called():
+    def inner():
+        return 1
+
+    return inner()
+
+
+graph()
+counting()
+defaults()
+keys()
+two_levels()
+uses_global()
+read_first()
+str_append()
+as_values()
+loops()
+branches(True)
+branches(False)
+walk()
+held()
+print(unused_inside())

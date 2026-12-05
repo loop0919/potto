@@ -1,0 +1,4 @@
+nested_forward_call.pto:3:16: エラー: 後で定義する入れ子の def の呼び出しにはまだ対応していません
+  |
+3 |         return b()
+  |                ^

@@ -1,0 +1,23 @@
+def main():
+    base = 3
+
+    def f(x):
+        return x * base
+
+    h = x => f(x) + 1
+    print(h(2))
+    print(list(map(x => f(x) - 1, [1, 2, 3])))
+    print(sorted([3, 1, 2], key=x => -f(x)))
+
+    def g(k):
+        return (y => f(y) + k)(10)
+
+    print(g(5))
+
+    def r(n):
+        return if n == 0: 0 else: (m => r(m) + 1)(n - 1)
+
+    print(r(5))
+
+
+main()

@@ -1,0 +1,4 @@
+nonlocal_unbound.pto:3:18: エラー: x は外側の関数の変数ではありません
+  |
+3 |         nonlocal x
+  |                  ^

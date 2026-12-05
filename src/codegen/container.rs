@@ -169,9 +169,9 @@ impl<'a> Gen<'a> {
     pub(super) fn var_in_place(&mut self, imp: &OpImpl, target: &Expr, value: &Expr) {
         let v = self.var_of(target.id);
         let name = self.var_code(v);
-        // モジュールの変数に、それを書き換えうる関数の呼び出しを含む値を足すときは、先に元の
-        // コンテナを読む（Python は元のコンテナを変えてから、それを変数に入れ直す）。
-        if self.is_global(v) && self.calls_user(value) {
+        // モジュールの変数（と入れ子の def が値を入れる変数）に、それを書き換えうる関数の呼び出しを含む値を
+        // 足すときは、先に元のコンテナを読む（Python は元のコンテナを変えてから、それを変数に入れ直す）。
+        if self.shared(v) && self.calls_user(value) {
             let t = self.temp();
             self.line(&format!("{} {t} = {name};", cpp_type(self.var_type(v))));
             self.in_place(imp, &t, value);

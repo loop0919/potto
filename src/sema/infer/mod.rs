@@ -1,4 +1,4 @@
-//! 型推論。式は expr.rs、文は stmt.rs、関数（def ごとに1つの型）は func.rs、
+//! 型推論。式は expr.rs、文は stmt.rs、関数（def ごとに1つの型）は func.rs、入れ子の def は nested.rs、
 //! コンテナのリテラル・添字・代入の左辺は container.rs、メソッドは method.rs、繰り返しの要素の型、
 //! 繰り返しを作る・受け取る組み込み関数、内包表記とジェネレータ式と、繰り返しの値の置き場所は iter.rs、
 //! 無名関数と関数の値と、その置き場所は value.rs。
@@ -20,6 +20,7 @@ mod expr;
 mod func;
 mod iter;
 mod method;
+mod nested;
 mod stmt;
 #[cfg(test)]
 mod tests;
@@ -34,7 +35,7 @@ use crate::sema::checked::{Body, Checked, CmpImpl, Function, OpImpl};
 use crate::sema::resolve::{Owner, Resolution, VarId, VarKind, resolve};
 use crate::sema::types::{TyVar, Type, TypeStore};
 use crate::source::{SourceFile, Span};
-use crate::syntax::ast::{BinOp, CmpOp, Module, NodeId, UnaryOp};
+use crate::syntax::ast::{BinOp, CmpOp, FuncDef, Module, NodeId, UnaryOp};
 
 /// 名前解決と型推論をする。エラーがあれば None。診断は主ラベルの位置の順に並べる。
 ///
@@ -83,6 +84,9 @@ pub(super) struct Slot {
     /// 診断だけを出す。このコードの制約と空のリテラルには既定の型を入れず、式には unresolved を
     /// 出さず、Checked にも入れない。
     pub(super) report_unresolved: bool,
+    /// このコードで本体を検査した、使う入れ子の def（def 文の id、引数と戻り値の型、名前の位置）。
+    /// `Body::nested` に入れる。
+    pub(super) nested: Vec<(NodeId, Vec<Type>, Type, Span)>,
 }
 
 impl Slot {
@@ -92,6 +96,7 @@ impl Slot {
             order: Vec::new(),
             stages: HashMap::new(),
             report_unresolved,
+            nested: Vec::new(),
         }
     }
 }
@@ -207,7 +212,8 @@ pub(super) struct Infer<'a> {
     pub(super) diags: Vec<Diagnostic>,
     /// `VarKind::Global` の変数の型。どのコードからも同じ型。
     globals: HashMap<VarId, Type>,
-    /// 0 はモジュール直下。続けて、モジュール直下の def ごとに1つ（def 文の順）。
+    /// 0 はモジュール直下。続けて、モジュール直下の def ごとに1つ（def 文の順）。その後に、使わない
+    /// 入れ子の def ごとに1つ（使う入れ子の def は、外側の関数のコードで検査する）。
     pub(super) slots: Vec<Slot>,
     /// 今たどっているコードの slots の番号。
     pub(super) cur: usize,
@@ -217,6 +223,20 @@ pub(super) struct Infer<'a> {
     poison: Vec<TyVar>,
     /// モジュール直下の def（def 文の id → 引数と戻り値の型、既定値、slot）。
     defs: HashMap<NodeId, func::DefInfo<'a>>,
+    /// 入れ子の def（def 文の id → その def）。モジュール直下の def の本体の中の、どの深さのものも。
+    nested_defs: HashMap<NodeId, &'a FuncDef>,
+    /// 使う入れ子の def。
+    used_nested: HashSet<NodeId>,
+    /// def 文の位置まで検査した入れ子の def の型と既定値（nested.rs）。
+    nested: HashMap<NodeId, nested::NestedInfo<'a>>,
+    /// def 文より前に（後で定義する入れ子の def として）使って、unsupported にした入れ子の def。
+    /// 引数と戻り値の型は毒にする（nested.rs）。
+    early_refs: HashSet<NodeId>,
+    /// def（モジュール直下と入れ子）→ 本体を検査するコードの slots の番号。その def の Local と
+    /// Param の型は、このコードに入る。
+    owner_slot: HashMap<NodeId, usize>,
+    /// 今たどっているコードの持ち主（モジュール直下か、どの def の本体か）。
+    cur_owner: Owner,
     /// 今検査している関数の戻り値の型。モジュール直下では None。
     ret: Option<Type>,
     /// 今検査している関数の本体で return を見たか。
@@ -259,6 +279,12 @@ impl<'a> Infer<'a> {
             pending: Vec::new(),
             poison: Vec::new(),
             defs: HashMap::new(),
+            nested_defs: HashMap::new(),
+            used_nested: HashSet::new(),
+            nested: HashMap::new(),
+            early_refs: HashSet::new(),
+            owner_slot: HashMap::new(),
+            cur_owner: Owner::Module,
             ret: None,
             saw_return: false,
             empty_elems: Vec::new(),
@@ -423,13 +449,13 @@ impl<'a> Infer<'a> {
     }
 
     /// 変数の型。初めて使うときに型変数を作る。モジュールの変数はどのコードからも同じ型、
-    /// 関数の変数はその関数の本体のコードの型。
+    /// 関数の変数はその関数の本体を検査するコードの型（入れ子の def から読む外側の関数の変数も）。
     pub(super) fn var_type(&mut self, v: VarId) -> Type {
         let info = &self.res.vars[v.0 as usize];
         let slot = match (info.kind, info.owner) {
             (VarKind::Global, _) => None,
             (_, Owner::Module) => Some(0),
-            (_, Owner::Def(_)) => Some(self.cur),
+            (_, Owner::Def(d)) => Some(self.owner_slot.get(&d).copied().unwrap_or(self.cur)),
         };
         let known = match slot {
             None => self.globals.get(&v),
@@ -864,6 +890,14 @@ fn finish_body(slot: Slot, store: &TypeStore, res: &Resolution) -> Result<Body, 
     for (v, t) in vars {
         let t = zonk_full(store, t, res.vars[v.0 as usize].decl)?;
         body.var_types.insert(*v, t);
+    }
+    for (id, params, ret, span) in slot.nested {
+        let params = params
+            .iter()
+            .map(|t| zonk_full(store, t, span))
+            .collect::<Result<_, _>>()?;
+        body.nested
+            .insert(id, (params, zonk_full(store, &ret, span)?));
     }
     let mut stages: Vec<(NodeId, Vec<Option<CmpImpl>>)> = slot.stages.into_iter().collect();
     stages.sort_by_key(|(id, _)| *id);

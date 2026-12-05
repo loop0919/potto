@@ -5,12 +5,12 @@
 //!   代入する変数に限っている（判断9）ので、ラムダは取り込んだ変数より長く生きない。Run のときは、
 //!   本体の頭で無名関数の行にし、戻ったら呼び出し元の行に戻す（def の本体と同じ `pt::LineGuard`）。
 //! - def と組み込み関数の名前は、それを呼ぶラムダ（何も取り込まない）にする。組み込み関数は、1引数の
-//!   呼び出しと同じコード（`one_arg`）。
+//!   呼び出しと同じコード（`one_arg`）。入れ子の def の名前は、そのラムダの変数（`nested_ref`）。
 //! - `Func` の型の変数は `std::function`（names.rs の `cpp_type`）、引数はその const 参照（`param_type`）。
 
 use super::expr::{Use, arg_expr, as_float, as_int, wrap};
 use super::iter::{elem_from_result, source};
-use super::names::{UNUSED, cpp_type, func_name, int_lit, param_type};
+use super::names::{UNUSED, cpp_type, func_name, int_lit, nested_name, param_type};
 use super::{Gen, Mode};
 use crate::sema::checked::BuiltinCall;
 use crate::sema::types::Type;
@@ -108,6 +108,15 @@ impl<'a> Gen<'a> {
             func_name(&f.name.name, func),
             names.join(", ")
         )
+    }
+
+    /// 入れ子の def（呼び出しと値）。その def の本体の中では `self`、ほかでは def 文で作ったラムダの
+    /// 変数（その def の中の入れ子の def からは、本体の先頭で作った同じ名前の参照）。
+    pub(super) fn nested_ref(&self, def: NodeId) -> String {
+        if self.nested_stack.last() == Some(&def) {
+            return "self".to_string();
+        }
+        nested_name(&self.defs[&def].name.name, def)
     }
 
     /// 値として使う組み込み関数の名前。中身は1引数の呼び出し b。

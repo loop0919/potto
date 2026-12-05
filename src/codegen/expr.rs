@@ -130,6 +130,7 @@ impl<'a> Gen<'a> {
             ExprKind::None => "pt::None{}".to_string(),
             ExprKind::Name(_) => match self.body.ops.get(&e.id) {
                 Some(OpImpl::FuncRef { func }) => self.func_ref(e, *func),
+                Some(OpImpl::NestedRef { def }) => self.nested_ref(*def),
                 Some(OpImpl::BuiltinRef(b)) => self.builtin_ref(e, *b),
                 _ => self.var_code(self.var_of(e.id)),
             },
@@ -208,8 +209,9 @@ impl<'a> Gen<'a> {
 
     // ---- 評価の順番 ----
 
-    /// 副作用も失敗もなく、何度評価してもよい式。モジュールの変数は、関数の呼び出しと並ぶと
-    /// 書き換えられうるので、`allow_global` が false なら含めない。
+    /// 副作用も失敗もなく、何度評価してもよい式。モジュールの変数と入れ子の def が値を入れる変数
+    /// （`shared`）は、関数の呼び出しと並ぶと書き換えられうるので、`allow_global` が false なら
+    /// 含めない。
     pub(super) fn is_simple(&self, e: &Expr, allow_global: bool) -> bool {
         match &e.kind {
             ExprKind::Int(_)
@@ -222,7 +224,7 @@ impl<'a> Gen<'a> {
             }
             // def と組み込み関数の名前（関数の値）は、何も読まない。
             ExprKind::Name(_) => match self.checked.res.refs.get(&e.id) {
-                Some(Ref::Var(v)) => allow_global || !self.is_global(*v),
+                Some(Ref::Var(v)) => allow_global || !self.shared(*v),
                 _ => true,
             },
             // 無名関数を作るだけでは、何も読まない（取り込んだ変数は、呼んだときに読む）。
@@ -463,6 +465,7 @@ impl<'a> Gen<'a> {
         match self.op(e.id) {
             OpImpl::Builtin(b) => self.builtin(e, *b, args),
             OpImpl::Call { func } => self.user_call(*func, args),
+            OpImpl::NestedCall { def } => self.nested_call(*def, args),
             OpImpl::Method(m) => self.method_call(*m, method_receiver(e), args),
             OpImpl::CallValue => {
                 let ExprKind::Call { func, .. } = &e.kind else {
@@ -668,11 +671,26 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// def した関数の呼び出し。引数を書いた順に評価し、位置引数・名前つき引数・既定値の順に埋める。
+    /// def した関数の呼び出し。
     fn user_call(&mut self, index: usize, args: &[Arg]) -> String {
         let checked = self.checked;
         let func = &checked.functions[index];
         let f = self.defs[&func.def];
+        self.call_def(func_name(&f.name.name, index), f, &func.params, args)
+    }
+
+    /// 入れ子の def の呼び出し。
+    fn nested_call(&mut self, def: NodeId, args: &[Arg]) -> String {
+        let body = self.body;
+        let (params, _) = &body.nested[&def];
+        let f = self.defs[&def];
+        let name = self.nested_ref(def);
+        self.call_def(name, f, params, args)
+    }
+
+    /// def（C++ の名前は name、引数の型は params）の呼び出し。引数を書いた順に評価し、位置引数・
+    /// 名前つき引数・既定値の順に埋める。
+    fn call_def(&mut self, name: String, f: &FuncDef, params: &[Type], args: &[Arg]) -> String {
         let items: Vec<(&Expr, Use)> = args.iter().map(|a| (arg_expr(a), Use::Once)).collect();
         let (pre, codes) = self.seq(&items);
         let mut slots: Vec<Option<String>> = vec![None; f.params.len()];
@@ -694,7 +712,7 @@ impl<'a> Gen<'a> {
         let values: Vec<String> = slots
             .into_iter()
             .zip(&f.params)
-            .zip(&func.params)
+            .zip(params)
             .map(|((slot, p), t)| {
                 slot.unwrap_or_else(|| {
                     let d = p
@@ -705,7 +723,6 @@ impl<'a> Gen<'a> {
                 })
             })
             .collect();
-        let name = func_name(&f.name.name, index);
         wrap(pre, format!("{name}({})", values.join(", ")))
     }
 }

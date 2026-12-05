@@ -10,6 +10,12 @@
 //!   たどって届く def）だけが `Checked::functions` に入る。本体の式の型と ops は `Function::body` に、
 //!   その def の Param と Local の型は `Function::body.var_types` に入る。モジュールの変数（`global x` と
 //!   書いたものを含む）は、どの関数からも `Checked::globals` の型。使わない def は生成しない。
+//! - 入れ子の def（def の中の def）も、型は def ごとに1つ。使う入れ子の def（使う関数の本体から、
+//!   呼び出しと値としての参照をたどって届くもの）は、それを含むモジュール直下の def の
+//!   `Function::body` に入る：本体の式の型と ops、その def の Param と Local の型、
+//!   `Body::nested` の引数と戻り値の型。使わない入れ子の def は生成しない。入れ子の def の既定値の
+//!   式の型は、def 文を書いたコードに入る。外側の関数の変数への代入は、その関数の本体（と、`nonlocal`
+//!   と書いた入れ子の def の本体）にだけある。
 //! - メソッドの呼び出し `a.append(x)` は、受け手 `a` と引数の式に型が入る（関数の位置の
 //!   `a.append` には入らない）。`OpImpl::Method` は呼び出しの式の id に入る。引数は位置引数と、
 //!   `sort` の `key=`・`reverse=` だけ。値を返さないメソッドの呼び出しの型は None。
@@ -23,13 +29,13 @@
 //!   `reversed` の引数はリスト・文字列・可変長タプル。`enumerate` の start は、2番目の位置引数か、
 //!   名前つき引数 `start=` のどちらか（なければ 0）。`sorted` の名前つき引数は `key=` と `reverse=`、
 //!   `min`・`max` は `key=`、`a.sort` は `key=` と `reverse=`。名前つき引数は、名前で探す。
-//! - 関数の値（型が `Func`）：無名関数 `x => e`、`OpImpl::FuncRef` か `OpImpl::BuiltinRef` を入れた名前、
-//!   `Func` の型の変数と引数。関数の値の式は、呼び出しの関数の位置、def の呼び出しと関数の値の呼び出しの
-//!   引数、`map`・`filter` の最初の引数、`key=` の値、名前だけを左辺にした代入の右辺にだけある（型検査が
-//!   確かめた）。コンテナの要素の型と、`Func`・def の戻り値の型に `Func` はない（`Func` の引数の型には
-//!   ある）。`Func` の型の変数への代入は1か所だけで、引数には本体で代入しない。モジュールの変数
-//!   への代入はモジュール直下のコードにだけある。無名関数の引数は、無名関数を書いたコードの Param
-//!   （そのコードの `var_types` に型が入る）。
+//! - 関数の値（型が `Func`）：無名関数 `x => e`、`OpImpl::FuncRef`・`OpImpl::NestedRef`・
+//!   `OpImpl::BuiltinRef` を入れた名前、`Func` の型の変数と引数。関数の値の式は、呼び出しの関数の
+//!   位置、def の呼び出しと関数の値の呼び出しの引数、`map`・`filter` の最初の引数、`key=` の値、
+//!   名前だけを左辺にした代入の右辺にだけある（型検査が確かめた）。コンテナの要素の型と、`Func`・def
+//!   の戻り値の型に `Func` はない（`Func` の引数の型にはある）。`Func` の型の変数への代入は1か所だけで、
+//!   その変数の持ち主のコード（モジュール直下か、その def の本体）にある。引数には本体で代入しない。
+//!   無名関数の引数は、無名関数を書いたコードの Param（そのコードの `var_types` に型が入る）。
 //! - `Body::ops` の鍵は、単項・二項演算子、`and`・`or`、比較、呼び出し（メソッドの呼び出しを含む）、
 //!   添字の式の id。
 //!   代入の左辺と `del` の添字（`a[i] = v`、`a[i] += v`、`del a[i]`、`del d[k]`）も、その添字の式の
@@ -67,6 +73,9 @@ pub struct Body {
     pub var_types: HashMap<VarId, Type>,
     /// 演算子・比較・呼び出し・添字の式の id → 解決結果。
     pub ops: HashMap<NodeId, OpImpl>,
+    /// このコードの中の、生成する入れ子の def（def 文の id → 既定値で埋めた後のすべての引数の型と、
+    /// 戻り値の型）。
+    pub nested: HashMap<NodeId, (Vec<Type>, Type)>,
 }
 
 /// 使う def の関数。
@@ -158,6 +167,14 @@ pub enum OpImpl {
     /// 値として使う def の名前（名前の式の id）。型はその def の `Func`。
     FuncRef {
         func: usize,
+    },
+    /// 入れ子の def の呼び出し。`def` は def 文の id（今のコードの `Body::nested` にある）。
+    NestedCall {
+        def: NodeId,
+    },
+    /// 値として使う入れ子の def の名前（名前の式の id）。型はその def の `Func`。
+    NestedRef {
+        def: NodeId,
     },
     /// 値として使う組み込み関数の名前（名前の式の id）。中身は、その名前を値の型の引数1つで
     /// 呼んだときの `BuiltinCall`（`IntFromStr`・`LenStr`・`Sorted` など）。

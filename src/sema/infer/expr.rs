@@ -242,7 +242,7 @@ impl Infer<'_> {
                 // 名前解決がエラーを出した。引数もたどらない。
                 None => self.poison(),
                 Some(Ref::Builtin(b)) => self.builtin_call(e, b, name, args),
-                Some(Ref::Func(def)) => self.infer_user_call(e, def, args),
+                Some(Ref::Func(def)) => self.infer_user_call(e, func, def, args),
                 Some(Ref::Module(_)) => self.unsupported("このメソッド", func.span),
                 Some(Ref::Var(_)) => self.call_value(e, func, args),
             },
