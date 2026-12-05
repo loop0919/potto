@@ -60,6 +60,10 @@ inline Str list_index_out_of_range(i64 i, i64 n) {
 inline Str not_in_list(std::string_view r) { return "リストにない値です：" + Str(r); }
 // r は Python の repr。
 inline Str key_not_in_dict(std::string_view r) { return "辞書にないキーです：" + Str(r); }
+// r は Python の repr。
+inline Str str_not_found(std::string_view r) { return "文字列の中に " + Str(r) + " がありません"; }
+inline constexpr std::string_view split_empty_sep = "split に空の区切りは使えません";
+inline constexpr std::string_view fill_not_one_byte = "詰め文字は1バイトの文字列にしてください";
 inline Str not_in_set(std::string_view r) { return "集合にない要素です：" + Str(r); }
 inline constexpr std::string_view dict_changed_in_iteration = "繰り返しの途中で辞書のキーを足したり消したりしました";
 inline constexpr std::string_view set_changed_in_iteration = "繰り返しの途中で集合の要素を足したり消したりしました";

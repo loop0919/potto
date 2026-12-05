@@ -467,6 +467,68 @@ static void slices() {
   CHECK(pt::str_slice("abcde", {}, {}, 2) == "ace");
 }
 
+// 文字列のメソッド。期待値は python3 の同じ式の結果。
+static void str_methods() {
+  using pt::Str;
+  CHECK(pt::to_str(pt::str_split("  a  b ")) == "['a', 'b']");
+  CHECK(pt::to_str(pt::str_split("")) == "[]");
+  CHECK(pt::to_str(pt::str_split("\t\x0b\x1c\x1f \n")) == "[]");
+  CHECK(pt::to_str(pt::str_split("a,,b", ",")) == "['a', '', 'b']");
+  CHECK(pt::to_str(pt::str_split("", ",")) == "['']");
+  CHECK(pt::to_str(pt::str_split("a--b--", "--")) == "['a', 'b', '']");
+  CHECK(pt::to_str(pt::str_split("aaa", "aa")) == "['', 'a']");
+  CHECK(pt::str_strip("xxaxx", "x") == "a" && pt::str_lstrip("xxaxx", "x") == "axx" && pt::str_rstrip("xxaxx", "x") == "xxa");
+  CHECK(pt::str_strip("  a b \n") == "a b" && pt::str_strip("   ") == "" && pt::str_lstrip(" a ") == "a ");
+  CHECK(pt::str_rstrip(" a ") == " a" && pt::str_strip("abcba", "ab") == "c" && pt::str_strip("abc", "") == "abc");
+  CHECK(pt::str_find("abcabc", "c") == 2 && pt::str_find("abcabc", "z") == -1 && pt::str_find("abc", "") == 0);
+  CHECK(pt::str_rfind("abcabc", "c") == 5 && pt::str_rfind("abcabc", "z") == -1 && pt::str_rfind("abc", "") == 3);
+  CHECK(pt::str_index_of("abcabc", "c") == 2);
+  CHECK(pt::str_count("aaaa", "aa") == 2 && pt::str_count("ab", "") == 3 && pt::str_count("", "") == 1);
+  CHECK(pt::str_count("abc", "abcd") == 0 && pt::str_count("hello", "o") == 1);
+  CHECK(pt::str_replace("aXbXc", "X", "-") == "a-b-c" && pt::str_replace("aXbXc", "X", "-", 1) == "a-bXc");
+  CHECK(pt::str_replace("aXbXc", "X", "-", 0) == "aXbXc" && pt::str_replace("aXbXc", "X", "-", -5) == "a-b-c");
+  CHECK(pt::str_replace("abc", "", "-") == "-a-b-c-" && pt::str_replace("abc", "", "-", 2) == "-a-bc");
+  CHECK(pt::str_replace("", "", "-") == "-" && pt::str_replace("aaa", "aa", "b") == "ba");
+  CHECK(pt::str_replace("abab", "ab", "") == "" && pt::str_replace("abc", "", "-", 0) == "abc");
+  CHECK(pt::str_startswith("abc", "ab") && !pt::str_startswith("abc", "bc") && pt::str_startswith("abc", ""));
+  CHECK(pt::str_endswith("abc", "bc") && !pt::str_endswith("abc", "ab") && !pt::str_endswith("", "a"));
+  CHECK(pt::str_startswith("a", "ab") == false && pt::str_endswith("a", "ba") == false);
+  CHECK(pt::str_zfill("-42", 5) == "-0042" && pt::str_zfill("+7", 4) == "+007" && pt::str_zfill("42", 1) == "42");
+  CHECK(pt::str_zfill("", 3) == "000" && pt::str_zfill("-", 3) == "-00" && pt::str_zfill("5", -1) == "5");
+  CHECK(pt::str_ljust("ab", 5) == "ab   " && pt::str_ljust("ab", 5, "*") == "ab***" && pt::str_rjust("ab", 5, "*") == "***ab");
+  CHECK(pt::str_ljust("ab", 1, "*") == "ab" && pt::str_rjust("ab", -2) == "ab");
+  CHECK(pt::str_center("ab", 5, "*") == "**ab*" && pt::str_center("ab", 6, "*") == "**ab**");
+  CHECK(pt::str_center("abc", 4, "*") == "abc*" && pt::str_center("ab", 7, "-") == "---ab--");
+  CHECK(pt::str_center("a", 2, "*") == "a*" && pt::str_center("ab", -3, "*") == "ab" && pt::str_center("x", 4) == " x  ");
+  CHECK(!pt::str_isdigit("") && pt::str_isdigit("123") && !pt::str_isdigit("12a"));
+  CHECK(!pt::str_isalpha("") && pt::str_isalpha("abC") && !pt::str_isalpha("ab1"));
+  CHECK(pt::str_isupper("A1") && !pt::str_isupper("a1") && !pt::str_isupper("1") && !pt::str_isupper("") && !pt::str_isupper("Ab"));
+  CHECK(pt::str_islower("a1") && !pt::str_islower("A1") && !pt::str_islower("1") && !pt::str_islower("") && !pt::str_islower("aB"));
+  CHECK(pt::str_upper("Hello, World 12") == "HELLO, WORLD 12" && pt::str_lower("Hello, World 12") == "hello, world 12");
+  // ASCII 以外のバイトは変えない。
+  CHECK(pt::str_upper("\xc3\xa9z") == "\xc3\xa9Z" && !pt::str_isalpha("\xc3\xa9"));
+  CHECK(pt::str_join(",", pt::iter(pt::List<Str>{"a", "b", "c"})) == "a,b,c");
+  CHECK(pt::str_join(",", pt::iter(pt::List<Str>{})) == "" && pt::str_join(",", pt::iter(pt::List<Str>{"x"})) == "x");
+  CHECK(pt::str_join("+", pt::iter(Str("hey"))) == "h+e+y" && pt::str_join("", pt::reversed(Str("abc"))) == "cba");
+  CHECK(pt::bin(10) == "0b1010" && pt::bin(-5) == "-0b101" && pt::bin(0) == "0b0" && pt::bin(-1) == "-0b1");
+  // 負の端の値でも、符号を反転するときにあふれない。
+  CHECK(pt::bin(std::numeric_limits<i64>::min()) == "-0b1" + Str(63, '0'));
+  CHECK(pt::bin(std::numeric_limits<i64>::max()) == "0b" + Str(63, '1'));
+  // 2×10^5 バイトでも線形の時間で終わる。
+  Str big;
+  for (int i = 0; i < 100000; ++i) big += "a,";
+  const auto t0 = std::chrono::steady_clock::now();
+  CHECK(pt::str_split(big, ",").len() == 100001);
+  CHECK(pt::str_replace(big, ",", ";;").size() == 300000);
+  CHECK(pt::str_replace(big, "", "-").size() == 400001);
+  CHECK(pt::str_count(big, "a") == 100000);
+  pt::List<Str> parts = pt::str_split(big, ",");
+  CHECK(pt::str_join(",", pt::iter(parts)) == big);
+  CHECK(pt::str_split(Str(200000, ' ') + "x").len() == 1);
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  CHECK(ms < 2000);
+}
+
 int main() {
   list_basic();
   extend_loop();
@@ -488,6 +550,7 @@ int main() {
   iter_consumers();
   vtuple_keys();
   slices();
+  str_methods();
   if (failures != 0) {
     std::fprintf(stderr, "%d 件の CHECK が失敗しました\n", failures);
     return 1;

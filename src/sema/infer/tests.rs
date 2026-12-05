@@ -594,10 +594,6 @@ fn sys_calls_and_exit() {
         errs("import sys\nsys.stdin.readline()\n"),
         vec!["このメソッドにはまだ対応していません"]
     );
-    assert_eq!(
-        errs("s = \"a\"\nt = s.upper()\nprint(t)\n"),
-        vec!["このメソッドにはまだ対応していません"]
-    );
 }
 
 #[test]
@@ -1380,10 +1376,7 @@ fn list_method_errors() {
         "a = [None]\na.sort(1)\n",
         "sort の引数の数が合いません（0 個のところに 1 個）",
     );
-    one(
-        "s = \"ab\"\ns.sort()\n",
-        "このメソッドにはまだ対応していません",
-    );
+    one("s = \"ab\"\ns.sort()\n", "str の sort は使えません");
     one("a = [1]\na.extend(5)\n", "int は繰り返しに使えません");
     one("a = [1]\na.extend([\"x\"])\n", "型が合いません：int と str");
     one("a = [1]\na.remove(\"x\")\n", "型が合いません：int と str");
@@ -1399,11 +1392,6 @@ fn list_method_errors() {
     one(
         "a = [1]\nb = [2]\na.extend(*b)\n",
         &msg::unsupported("* による展開"),
-    );
-    // 文字列・辞書・集合のメソッドは、後の Task で入れる。
-    one(
-        "s = \"a\"\nprint(s.upper())\n",
-        &msg::unsupported("このメソッド"),
     );
     // 引数と受け手の誤りには、診断を重ねない。
     one(
@@ -1753,11 +1741,6 @@ fn dict_and_set_methods() {
     one(
         "s = set()\ns.add([1])\n",
         "list[int] は辞書のキーや集合の要素にできません",
-    );
-    // 文字列のメソッドは Task 10 で入れる。
-    one(
-        "t = \"a\"\nprint(t.upper())\n",
-        &msg::unsupported("このメソッド"),
     );
 }
 
@@ -2190,4 +2173,60 @@ fn slices() {
         errs("a = [1]\na[0:1] = [2]\n"),
         vec!["スライスへの代入にはまだ対応していません"]
     );
+}
+
+#[test]
+fn str_methods() {
+    assert_eq!(
+        types("s = \"a b\"\nw = s.split()\nn = s.count(\"o\")\nj = \",\".join(w)\nb = bin(5)\n"),
+        "s: str\nw: list[str]\nn: int\nj: str\nb: str"
+    );
+    let src = "s = \"a\"\nx = s.split(\",\")\nt = s.strip()\nu = s.replace(\"a\", \"b\", 2)\n\
+               c = s.center(5, \"*\")\nz = s.zfill(3)\np = s.startswith(\"a\")\nd = s.isdigit()\n\
+               i = s.index(\"a\")\nf = s.rfind(\"a\")\n";
+    assert_eq!(
+        types(src),
+        "s: str\nx: list[str]\nt: str\nu: str\nc: str\nz: str\np: bool\nd: bool\ni: int\nf: int"
+    );
+    assert_eq!(
+        op_of("s = \"a\"\nprint(s.upper())\n", "s.upper()"),
+        "Method(Str(Upper))"
+    );
+    assert_eq!(op_of("print(bin(3))\n", "bin(3)"), "Builtin(Bin)");
+    // join は繰り返しを受け取る。
+    let src = "s = \"abc\"\na = \",\".join(reversed(s))\nb = \",\".join(sorted(s))\nc = \",\".join(s)\n\
+               d = \",\".join({\"x\": 1})\ne = \",\".join((\"a\", \"b\"))\n";
+    assert_eq!(types(src), "s: str\na: str\nb: str\nc: str\nd: str\ne: str");
+    // 型の誤り。
+    assert_eq!(
+        errs("x = \",\".join([1])\n"),
+        vec!["型が合いません：str と int"]
+    );
+    assert_eq!(
+        errs("x = \"a\".count(1)\n"),
+        vec!["型が合いません：str と int"]
+    );
+    assert_eq!(
+        errs("x = \"a\".zfill(\"3\")\n"),
+        vec!["zfill は str に使えません"]
+    );
+    assert_eq!(
+        errs("x = \"a\".upper(1)\n"),
+        vec!["upper の引数の数が合いません（0 個のところに 1 個）"]
+    );
+    assert_eq!(
+        errs("x = \"a\".replace(\"a\")\n"),
+        vec!["replace の引数の数が合いません（2 個のところに 1 個）"]
+    );
+    assert_eq!(errs("x = \"a\".foo()\n"), vec!["str の foo は使えません"]);
+    assert_eq!(
+        errs("x = \"a\".split(sep=\",\")\n"),
+        vec!["split に sep という引数はありません"]
+    );
+    assert_eq!(
+        errs("x = \"a\".startswith((\"a\", \"b\"))\n"),
+        vec!["型が合いません：str と tuple[str, str]"]
+    );
+    assert_eq!(errs("x = bin(\"a\")\n"), vec!["bin は str に使えません"]);
+    assert_eq!(errs("x = bin(1.5)\n"), vec!["bin は float に使えません"]);
 }

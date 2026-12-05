@@ -4,8 +4,8 @@
 //! - 引数は、受け手、位置引数、名前つき引数の順に評価する（生成も同じ順）。
 //! - 名前つき引数の名前は、受け手の型が決まってから確かめる（`unknown_kw`）。同じ名前を2回
 //!   書いたものは、呼び出しの場所で診断を出す。
-//! - 知らないメソッドは `method_unavailable`。文字列のメソッドは Task 10 で入れる（それまでは
-//!   `unsupported("このメソッド")`）。
+//! - 知らないメソッドは `method_unavailable`。文字列のメソッドの引数は位置引数だけ（`split(sep)` の
+//!   `maxsplit` や `count` の `start`・`end` は使えない）。`join` の引数は繰り返しで、要素は str。
 //! - 受け手の要素の型を決める引数（`append(x)` の x、`d.get(k, v)` の k と v）は、要素（キー・値）の
 //!   型と単一化する。int の引数（`pop(i)`・`insert(i, x)` の i）と `sort` の `reverse=` は、
 //!   決まっていなければ int・bool にする。
@@ -18,7 +18,7 @@ use super::expr::{Allow, CallArgs, int_like, orderable};
 use super::{Impl, Infer, Outcome, Rule, has_var};
 use crate::diag::Diagnostic;
 use crate::msg;
-use crate::sema::checked::{DictMethod, ListMethod, MethodCall, OpImpl, SetMethod};
+use crate::sema::checked::{DictMethod, ListMethod, MethodCall, OpImpl, SetMethod, StrMethod};
 use crate::sema::types::Type;
 use crate::source::Span;
 use crate::syntax::ast::*;
@@ -43,10 +43,10 @@ impl Infer<'_> {
         args: &[Arg],
     ) -> Type {
         let recv = self.expr(base);
-        if attr.name == "extend"
+        if matches!(attr.name.as_str(), "extend" | "join")
             && let Some(Arg::Positional(x)) = args.first()
         {
-            // a.extend(x) の x には、繰り返しの値をそのまま置ける。
+            // a.extend(x) と s.join(x) の x には、繰り返しの値をそのまま置ける。
             self.consume(x);
         }
         // どの名前つき引数を受け付けるかは受け手の型で決まるので、ここでは書いた名前をすべて通す。
@@ -132,8 +132,7 @@ impl Infer<'_> {
             Type::List(elem) => self.list_method(&call, &recv, elem),
             Type::Dict(k, v) => self.dict_method(&call, &recv, k, v),
             Type::Set(elem) => self.set_method(&call, &recv, elem),
-            // Task 10 で入れる。
-            Type::Str => Outcome::Fail(Diagnostic::error(msg::unsupported("このメソッド"), span)),
+            Type::Str => self.str_method(&call, &recv),
             _ => self.method_unavailable(&recv, name, span),
         }
     }
@@ -267,6 +266,68 @@ impl Infer<'_> {
             S::Add | S::Remove | S::Discard | S::Clear => Type::None,
         };
         Outcome::Done(ret, Impl::Op(OpImpl::Method(MethodCall::Set(m))))
+    }
+
+    /// 文字列のメソッド。recv は `str`。引数は、`join` が str の繰り返し、`ints` の位置が int、
+    /// ほかは str。
+    fn str_method(&mut self, call: &MethodArgs, recv: &Type) -> Outcome {
+        use StrMethod as S;
+        // (メソッド, 位置引数の数の下限と上限, int の引数の位置, 結果の型)
+        let (m, arity, ints, ret): (StrMethod, (usize, usize), &[usize], Type) = match call.name {
+            "split" => (S::Split, (0, 1), &[], Type::list(Type::Str)),
+            "strip" => (S::Strip, (0, 1), &[], Type::Str),
+            "lstrip" => (S::Lstrip, (0, 1), &[], Type::Str),
+            "rstrip" => (S::Rstrip, (0, 1), &[], Type::Str),
+            "join" => (S::Join, (1, 1), &[], Type::Str),
+            "count" => (S::Count, (1, 1), &[], Type::Int),
+            "find" => (S::Find, (1, 1), &[], Type::Int),
+            "rfind" => (S::Rfind, (1, 1), &[], Type::Int),
+            "index" => (S::Index, (1, 1), &[], Type::Int),
+            "replace" => (S::Replace, (2, 3), &[2], Type::Str),
+            "startswith" => (S::Startswith, (1, 1), &[], Type::Bool),
+            "endswith" => (S::Endswith, (1, 1), &[], Type::Bool),
+            "upper" => (S::Upper, (0, 0), &[], Type::Str),
+            "lower" => (S::Lower, (0, 0), &[], Type::Str),
+            "isdigit" => (S::Isdigit, (0, 0), &[], Type::Bool),
+            "isalpha" => (S::Isalpha, (0, 0), &[], Type::Bool),
+            "isupper" => (S::Isupper, (0, 0), &[], Type::Bool),
+            "islower" => (S::Islower, (0, 0), &[], Type::Bool),
+            "zfill" => (S::Zfill, (1, 1), &[0], Type::Str),
+            "ljust" => (S::Ljust, (1, 2), &[0], Type::Str),
+            "rjust" => (S::Rjust, (1, 2), &[0], Type::Str),
+            "center" => (S::Center, (1, 2), &[0], Type::Str),
+            _ => return self.method_unavailable(recv, call.name, call.span),
+        };
+        if let Err(d) = self.method_shape(call, arity, &[]) {
+            return Outcome::Fail(d);
+        }
+        // join の引数は、要素の型を見るので、先頭が決まるまで待つ。
+        if m == S::Join && matches!(self.store.resolve(&call.pos[0].0), Type::Var(_)) {
+            return Outcome::Wait;
+        }
+        for (i, arg) in call.pos.iter().enumerate() {
+            let checked = if m == S::Join {
+                self.join_arg(arg)
+            } else if ints.contains(&i) {
+                self.int_arg(call.name, arg)
+            } else {
+                self.elem_arg(&Type::Str, arg)
+            };
+            if let Err(d) = checked {
+                return Outcome::Fail(d);
+            }
+        }
+        Outcome::Done(ret, Impl::Op(OpImpl::Method(MethodCall::Str(m))))
+    }
+
+    /// `sep.join(x)` の x。要素が str の繰り返し（先頭は決まっている）。
+    fn join_arg(&mut self, (t, span): &(Type, Span)) -> Result<(), Diagnostic> {
+        let head = self.store.resolve(t);
+        let Some(x) = self.elem_of_head(&head, *span) else {
+            let shown = self.display(&head);
+            return Err(Diagnostic::error(msg::not_iterable(&shown), *span));
+        };
+        self.elem_arg(&Type::Str, &(x, *span))
     }
 
     /// リストのメソッドの引数の型を確かめる（数は確かめた）。

@@ -35,7 +35,7 @@ fn elem_type(t: &Type) -> &Type {
 /// 繰り返すもの（型 ty の値を読む式 code）を、runtime/iter.hpp の受け取る関数に渡す形にする。繰り返しの
 /// 値はそのまま、決まった長さのタプルは `pt::tuple_iter`、ほかは `pt::iter`。`elem` は空のタプルの
 /// 要素の型（タプルの型からはわからないので、呼ぶ側が結果の型から決める）。
-fn source(code: &str, ty: &Type, elem: &Type) -> String {
+pub(super) fn source(code: &str, ty: &Type, elem: &Type) -> String {
     match ty {
         Type::Iter(_) => code.to_string(),
         Type::Tuple(items) => {

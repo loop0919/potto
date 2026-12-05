@@ -150,4 +150,184 @@ inline Str repr_str(const Str& s) {
   return out;
 }
 
+// ---- 文字列のメソッド ----
+// str はバイト列として扱う。空白は Python の str.split() と同じ ASCII の空白（' '、\t\n\v\f\r、\x1c〜\x1f）、
+// 大文字・小文字・数字・英字は ASCII だけ（ASCII 以外のバイトはそのまま）。
+
+namespace detail {
+inline bool is_space(char c) {
+  const auto u = static_cast<unsigned char>(c);
+  return u == ' ' || (u >= 9 && u <= 13) || (u >= 0x1c && u <= 0x1f);
+}
+inline bool is_upper(char c) { return c >= 'A' && c <= 'Z'; }
+inline bool is_lower(char c) { return c >= 'a' && c <= 'z'; }
+
+// s の両端から pred を満たす文字を取り除く（left、right で端を選ぶ）。
+template <class Pred>
+Str strip_by(const Str& s, bool left, bool right, Pred pred) {
+  std::size_t lo = 0, hi = s.size();
+  if (left)
+    while (lo < hi && pred(s[lo])) ++lo;
+  if (right)
+    while (hi > lo && pred(s[hi - 1])) --hi;
+  return s.substr(lo, hi - lo);
+}
+
+// 詰め文字は、詰めるかどうかによらず、ちょうど1バイト。
+inline char fill_byte(const Str& fill) {
+  if (fill.size() != 1) [[unlikely]]
+    fail(msg::fill_not_one_byte);
+  return fill[0];
+}
+
+// s を width 以上の長さにする。左に left 個、右に right 個の詰め文字を足す。
+inline Str padded(const Str& s, std::size_t left, std::size_t right, char fill) {
+  Str r;
+  r.reserve(s.size() + left + right);
+  r.append(left, fill);
+  r += s;
+  r.append(right, fill);
+  return r;
+}
+
+// width に足りない分（足りていれば 0）。
+inline std::size_t shortfall(const Str& s, i64 width) {
+  return width > static_cast<i64>(s.size()) ? static_cast<std::size_t>(width) - s.size() : 0;
+}
+}  // namespace detail
+
+inline Str str_strip(const Str& s) { return detail::strip_by(s, true, true, detail::is_space); }
+inline Str str_lstrip(const Str& s) { return detail::strip_by(s, true, false, detail::is_space); }
+inline Str str_rstrip(const Str& s) { return detail::strip_by(s, false, true, detail::is_space); }
+inline Str str_strip(const Str& s, const Str& chars) {
+  return detail::strip_by(s, true, true, [&](char c) { return chars.find(c) != Str::npos; });
+}
+inline Str str_lstrip(const Str& s, const Str& chars) {
+  return detail::strip_by(s, true, false, [&](char c) { return chars.find(c) != Str::npos; });
+}
+inline Str str_rstrip(const Str& s, const Str& chars) {
+  return detail::strip_by(s, false, true, [&](char c) { return chars.find(c) != Str::npos; });
+}
+
+// 重ならない一致の数。sub が空なら len + 1。
+inline i64 str_count(const Str& s, const Str& sub) {
+  if (sub.empty()) return static_cast<i64>(s.size()) + 1;
+  i64 n = 0;
+  for (std::size_t p = s.find(sub); p != Str::npos; p = s.find(sub, p + sub.size())) ++n;
+  return n;
+}
+
+// 見つからなければ -1。
+inline i64 str_find(const Str& s, const Str& sub) {
+  const std::size_t p = s.find(sub);
+  return p == Str::npos ? -1 : static_cast<i64>(p);
+}
+inline i64 str_rfind(const Str& s, const Str& sub) {
+  const std::size_t p = s.rfind(sub);
+  return p == Str::npos ? -1 : static_cast<i64>(p);
+}
+// s.index(sub)（str_index は s[i]）。find と同じだが、見つからなければ（build でも）止まる。
+inline i64 str_index_of(const Str& s, const Str& sub) {
+  const i64 p = str_find(s, sub);
+  if (p < 0) [[unlikely]]
+    fail(msg::str_not_found(repr_str(sub)));
+  return p;
+}
+
+// 左から重ならない一致を count 回まで置き換える（count が負なら全部）。old が空なら、文字の間と両端に new を入れる。
+inline Str str_replace(const Str& s, const Str& old, const Str& repl, i64 count = -1) {
+  if (count < 0) count = std::numeric_limits<i64>::max();
+  if (count == 0) return s;
+  Str out;
+  if (old.empty()) {
+    i64 k = 0;
+    for (std::size_t i = 0; i <= s.size(); ++i) {
+      if (k < count) {
+        out += repl;
+        ++k;
+      }
+      if (i < s.size()) out += s[i];
+    }
+    return out;
+  }
+  std::size_t from = 0;
+  i64 k = 0;
+  for (std::size_t p = s.find(old); p != Str::npos && k < count; p = s.find(old, from), ++k) {
+    out.append(s, from, p - from);
+    out += repl;
+    from = p + old.size();
+  }
+  if (k == 0) return s;
+  out.append(s, from, Str::npos);
+  return out;
+}
+
+inline bool str_startswith(const Str& s, const Str& p) { return s.starts_with(p); }
+inline bool str_endswith(const Str& s, const Str& p) { return s.ends_with(p); }
+
+inline Str str_upper(Str s) {
+  for (char& c : s)
+    if (detail::is_lower(c)) c = static_cast<char>(c - 'a' + 'A');
+  return s;
+}
+inline Str str_lower(Str s) {
+  for (char& c : s)
+    if (detail::is_upper(c)) c = static_cast<char>(c - 'A' + 'a');
+  return s;
+}
+
+inline bool str_isdigit(const Str& s) { return !s.empty() && std::all_of(s.begin(), s.end(), detail::is_digit); }
+inline bool str_isalpha(const Str& s) {
+  return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) { return detail::is_upper(c) || detail::is_lower(c); });
+}
+// 大文字（小文字）が1つ以上あり、小文字（大文字）がない。
+inline bool str_isupper(const Str& s) {
+  return std::any_of(s.begin(), s.end(), detail::is_upper) && std::none_of(s.begin(), s.end(), detail::is_lower);
+}
+inline bool str_islower(const Str& s) {
+  return std::any_of(s.begin(), s.end(), detail::is_lower) && std::none_of(s.begin(), s.end(), detail::is_upper);
+}
+
+// 先頭の符号（+ か -）を残して、0 で width まで埋める。
+inline Str str_zfill(const Str& s, i64 width) {
+  const std::size_t pad = detail::shortfall(s, width);
+  if (pad == 0) return s;
+  const std::size_t sign = !s.empty() && (s[0] == '+' || s[0] == '-') ? 1 : 0;
+  Str r;
+  r.reserve(s.size() + pad);
+  r.append(s, 0, sign);
+  r.append(pad, '0');
+  r.append(s, sign, Str::npos);
+  return r;
+}
+inline Str str_ljust(const Str& s, i64 width, const Str& fill = " ") {
+  const char c = detail::fill_byte(fill);
+  return detail::padded(s, 0, detail::shortfall(s, width), c);
+}
+inline Str str_rjust(const Str& s, i64 width, const Str& fill = " ") {
+  const char c = detail::fill_byte(fill);
+  return detail::padded(s, detail::shortfall(s, width), 0, c);
+}
+// CPython と同じ配分：left = marg / 2 + (marg & width & 1)。
+inline Str str_center(const Str& s, i64 width, const Str& fill = " ") {
+  const char c = detail::fill_byte(fill);
+  const std::size_t marg = detail::shortfall(s, width);
+  const std::size_t left = marg / 2 + (marg & static_cast<std::size_t>(width) & 1);
+  return detail::padded(s, left, marg - left, c);
+}
+
+// bin(i)。-0b101 のように、符号は 0b の前。i64 の最小値でも、符号なしの数で絶対値を作るのであふれない。
+inline Str bin(i64 i) {
+  u64 m = i < 0 ? u64{0} - static_cast<u64>(i) : static_cast<u64>(i);
+  Str digits;
+  do {
+    digits += static_cast<char>('0' + (m & 1));
+    m >>= 1;
+  } while (m != 0);
+  digits += "b0";
+  if (i < 0) digits += '-';
+  std::reverse(digits.begin(), digits.end());
+  return digits;
+}
+
 }  // namespace pt

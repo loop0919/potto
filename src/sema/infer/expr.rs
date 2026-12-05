@@ -427,6 +427,10 @@ impl Infer<'_> {
                 self.expect_arg(name, &pos[0].0, pos[0].1, &Type::Int);
                 (BuiltinCall::Chr, Type::Str)
             }
+            Builtin::Bin => {
+                self.expect_arg(name, &pos[0].0, pos[0].1, &Type::Int);
+                (BuiltinCall::Bin, Type::Str)
+            }
             Builtin::Exit => {
                 if let Some((t, span)) = pos.first() {
                     self.expect_arg(name, t, *span, &Type::Int);

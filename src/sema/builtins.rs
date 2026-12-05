@@ -16,6 +16,7 @@ pub enum Builtin {
     Len,
     Ord,
     Chr,
+    Bin,
     Exit,
     Range,
     Set,
@@ -45,7 +46,8 @@ impl Builtin {
             | Builtin::Abs
             | Builtin::Len
             | Builtin::Ord
-            | Builtin::Chr => (1, Some(1)),
+            | Builtin::Chr
+            | Builtin::Bin => (1, Some(1)),
             // 繰り返し1つか、2つ以上の値。
             Builtin::Min | Builtin::Max => (1, None),
             Builtin::Pow => (2, Some(3)),
@@ -79,6 +81,7 @@ impl Builtin {
             Builtin::Len => "len",
             Builtin::Ord => "ord",
             Builtin::Chr => "chr",
+            Builtin::Bin => "bin",
             Builtin::Exit => "exit",
             Builtin::Range => "range",
             Builtin::Set => "set",
@@ -113,6 +116,7 @@ pub fn builtin_by_name(name: &str) -> Option<Builtin> {
         "len" => Builtin::Len,
         "ord" => Builtin::Ord,
         "chr" => Builtin::Chr,
+        "bin" => Builtin::Bin,
         "exit" | "quit" => Builtin::Exit,
         "range" => Builtin::Range,
         "set" => Builtin::Set,

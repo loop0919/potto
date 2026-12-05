@@ -1,0 +1,32 @@
+# expect: python
+# 文字列のメソッドと bin（ASCII だけ）
+print("  a  b ".split(), "a,,b".split(","), "".split(), "".split(","), "a--b--".split("--"))
+print("\t a\x0bb\x1cc\n".split(), "abc".split("abc"), ",a,".split(","))
+print("xxaxx".strip("x"), "xxaxx".lstrip("x"), "xxaxx".rstrip("x"), "  a b \n".strip(), " a ".lstrip(), " a ".rstrip())
+print("abc".strip(""), "abcba".strip("ab"), "   ".strip(), "xyz".strip("zyx"))
+print("abcabc".find("c"), "abcabc".find("z"), "abcabc".rfind("c"), "abcabc".rfind("z"), "abc".find(""), "abc".rfind(""))
+print("abcabc".index("c"), "aaaa".count("aa"), "ab".count(""), "".count(""), "hello".count("o"), "abc".count("abcd"))
+print("aXbXc".replace("X", "-"), "aXbXc".replace("X", "-", 1), "aXbXc".replace("X", "-", 0), "aXbXc".replace("X", "-", -1))
+print("abc".replace("", "-"), "abc".replace("", "-", 2), "".replace("", "-"), "aaa".replace("aa", "b"), "abab".replace("ab", ""))
+print("abc".startswith("ab"), "abc".startswith("bc"), "abc".endswith("bc"), "abc".endswith("ab"), "abc".startswith(""), "".endswith("a"))
+print("-42".zfill(5), "+7".zfill(4), "42".zfill(1), "".zfill(3), "-".zfill(3), "5".zfill(-1))
+print("ab".ljust(5), "ab".ljust(5, "*"), "ab".rjust(5, "*"), "ab".center(5, "*"), "ab".center(6, "*"), "abc".center(4, "*"))
+print("ab".center(7, "-"), "a".center(2, "*"), "ab".ljust(1, "*"), "ab".rjust(0), "ab".center(-3, "*"))
+print("".isdigit(), "123".isdigit(), "12a".isdigit(), "".isalpha(), "abC".isalpha(), "ab1".isalpha())
+print("A1".isupper(), "a1".isupper(), "1".isupper(), "AB".isupper(), "".isupper(), "Ab".isupper())
+print("a1".islower(), "A1".islower(), "1".islower(), "ab".islower(), "".islower(), "aB".islower())
+print("Hello, World 12".upper(), "Hello, World 12".lower())
+words = ["a", "b", "c"]
+print(" ".join(words), "".join(words), "-".join([]), ",".join(["x"]))
+s = "hello"
+print(" ".join(sorted(s)), "|".join(reversed(s)), "+".join(s), "".join(["1", "2"]))
+print(",".join(("p", "q")), ",".join({"k": 1, "j": 2}), ",".join({"u"}), ",".join(reversed(words)))
+print(list(s), list("ab") + ["c"])
+print(bin(10), bin(-5), bin(0), bin(1), bin(255), bin(-1), bin(2 ** 62), bin(True))
+for w in "x y  z".split(" "):
+    print("[" + w + "]", end=" ")
+print()
+n = 12
+print(bin(n).count("1"), bin(n)[2:], len(bin(n)) - 2)
+t = "a" * 3
+print(t.upper().lower().strip().replace("a", "b"))

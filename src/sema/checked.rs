@@ -212,9 +212,32 @@ pub enum SetMethod {
     Copy,
 }
 
-/// 文字列のメソッド（Task 10 で入れる）。
+/// 文字列のメソッド。どれも文字列を変えず、値を返す。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StrMethod {}
+pub enum StrMethod {
+    Split,
+    Strip,
+    Lstrip,
+    Rstrip,
+    Join,
+    Count,
+    Find,
+    Rfind,
+    Index,
+    Replace,
+    Startswith,
+    Endswith,
+    Upper,
+    Lower,
+    Isdigit,
+    Isalpha,
+    Isupper,
+    Islower,
+    Zfill,
+    Ljust,
+    Rjust,
+    Center,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CmpImpl {
@@ -270,6 +293,8 @@ pub enum BuiltinCall {
     Len,
     Ord,
     Chr,
+    /// `bin(i)`。
+    Bin,
     Exit,
     /// `list(x)`。引数がなければ空のリスト。
     List,

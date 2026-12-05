@@ -13,8 +13,11 @@
 
 use super::Gen;
 use super::expr::{Use, arg_expr, as_int, range_args, wrap};
+use super::iter::source;
 use super::names::cpp_type;
-use crate::sema::checked::{DictMethod, ListMethod, MethodCall, OpImpl, SetMethod, SetOp};
+use crate::sema::checked::{
+    DictMethod, ListMethod, MethodCall, OpImpl, SetMethod, SetOp, StrMethod,
+};
 use crate::sema::types::Type;
 use crate::syntax::ast::*;
 
@@ -217,7 +220,7 @@ impl<'a> Gen<'a> {
             MethodCall::List(m) => self.list_method(m, base, args),
             MethodCall::Dict(m) => self.dict_method(m, base, args),
             MethodCall::Set(m) => self.set_method(m, base, args),
-            MethodCall::Str(d) => match d {},
+            MethodCall::Str(m) => self.str_method(m, base, args),
         }
     }
 
@@ -284,6 +287,51 @@ impl<'a> Gen<'a> {
             D::Copy => format!("{r}.copy()"),
         };
         wrap(pre, code)
+    }
+
+    /// 文字列のメソッド。`pt::str_<名前>(受け手, 引数...)`。join の引数は繰り返しで、ランタイムの
+    /// 受け取る関数に渡す形にする。int の引数（`bool` も書ける）は `as_int` を通す。
+    fn str_method(&mut self, m: StrMethod, base: &Expr, args: &[Arg]) -> String {
+        use StrMethod as S;
+        let xs: Vec<&Expr> = args.iter().map(arg_expr).collect();
+        let (pre, c) = self.receiver_and_args(base, &xs);
+        let name = match m {
+            S::Split => "split",
+            S::Strip => "strip",
+            S::Lstrip => "lstrip",
+            S::Rstrip => "rstrip",
+            S::Join => "join",
+            S::Count => "count",
+            S::Find => "find",
+            S::Rfind => "rfind",
+            // s[i] の `pt::str_index` と別の名前にする。
+            S::Index => "index_of",
+            S::Replace => "replace",
+            S::Startswith => "startswith",
+            S::Endswith => "endswith",
+            S::Upper => "upper",
+            S::Lower => "lower",
+            S::Isdigit => "isdigit",
+            S::Isalpha => "isalpha",
+            S::Isupper => "isupper",
+            S::Islower => "islower",
+            S::Zfill => "zfill",
+            S::Ljust => "ljust",
+            S::Rjust => "rjust",
+            S::Center => "center",
+        };
+        let mut call: Vec<String> = c.clone();
+        for (i, x) in xs.iter().enumerate() {
+            call[i + 1] = match (m, i) {
+                (S::Join, 0) => source(&c[1], self.ty(x), &Type::Str),
+                // replace の count、zfill・ljust・rjust・center の width。
+                (S::Replace, 2) | (S::Zfill | S::Ljust | S::Rjust | S::Center, 0) => {
+                    as_int(c[i + 1].clone(), self.ty(x))
+                }
+                _ => c[i + 1].clone(),
+            };
+        }
+        wrap(pre, format!("pt::str_{name}({})", call.join(", ")))
     }
 
     fn set_method(&mut self, m: SetMethod, base: &Expr, args: &[Arg]) -> String {
@@ -447,7 +495,8 @@ pub(super) fn changes_container(m: MethodCall) -> bool {
             SetMethod::Add | SetMethod::Remove | SetMethod::Discard | SetMethod::Clear => true,
             SetMethod::Copy => false,
         },
-        MethodCall::Str(d) => match d {},
+        // 文字列は変わらない。
+        MethodCall::Str(_) => false,
     }
 }
 
@@ -473,6 +522,7 @@ pub(super) fn returns_none(m: MethodCall) -> bool {
             SetMethod::Add | SetMethod::Remove | SetMethod::Discard | SetMethod::Clear => true,
             SetMethod::Copy => false,
         },
-        MethodCall::Str(d) => match d {},
+        // 文字列のメソッドは、どれも値を返す。
+        MethodCall::Str(_) => false,
     }
 }

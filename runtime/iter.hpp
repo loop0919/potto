@@ -364,4 +364,49 @@ std::array<iter_value_t<S>, N> unpack_iter(S&& src) {
   return out;
 }
 
+// ---- 文字列と繰り返し ----
+
+// s.split()。空白（str.hpp の is_space）で区切り、空の要素は作らない。
+inline List<Str> str_split(const Str& s) {
+  List<Str> r;
+  std::size_t i = 0;
+  const std::size_t n = s.size();
+  while (true) {
+    while (i < n && detail::is_space(s[i])) ++i;
+    if (i == n) return r;
+    std::size_t j = i;
+    while (j < n && !detail::is_space(s[j])) ++j;
+    r.append(s.substr(i, j - i));
+    i = j;
+  }
+}
+
+// s.split(sep)。sep が空なら（build でも）止まる。
+inline List<Str> str_split(const Str& s, const Str& sep) {
+  if (sep.empty()) [[unlikely]]
+    fail(msg::split_empty_sep);
+  List<Str> r;
+  std::size_t from = 0;
+  for (std::size_t p = s.find(sep); p != Str::npos; p = s.find(sep, from)) {
+    r.append(s.substr(from, p - from));
+    from = p + sep.size();
+  }
+  r.append(s.substr(from));
+  return r;
+}
+
+// sep.join(src)。src の要素は Str。
+template <Iterator S>
+Str str_join(const Str& sep, S&& src) {
+  Str r;
+  bool first = true;
+  for_each(src, [&](const Str& x) {
+    if (!first) r += sep;
+    first = false;
+    r += x;
+    return true;
+  });
+  return r;
+}
+
 }  // namespace pt

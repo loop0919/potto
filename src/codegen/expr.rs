@@ -572,6 +572,7 @@ impl<'a> Gen<'a> {
             }
             C::Ord => format!("pt::ord({})", self.expr(xs[0])),
             C::Chr => format!("pt::chr({})", as_int(self.expr(xs[0]), self.ty(xs[0]))),
+            C::Bin => format!("pt::bin({})", as_int(self.expr(xs[0]), self.ty(xs[0]))),
             C::Print | C::Exit => unreachable!("void_call で扱った"),
         }
     }
