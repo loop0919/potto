@@ -1,0 +1,55 @@
+# expect: python
+# 内包表記とジェネレータ式を評価する順。最初の in の式は、式を作ったときに外で評価する。
+# 残りの for 節、if 節、要素の式は、受け取る関数が要素を取り出すときに評価する。
+
+
+def g():
+    print("g")
+    return [3, 1, 2]
+
+
+def h():
+    print("h")
+    return True
+
+
+def p(x):
+    print("p", x)
+    return x
+
+
+def neg(x):
+    print("neg", x)
+    return -x
+
+
+def sep():
+    print("sep")
+    return ","
+
+
+def inner(x):
+    print("inner", x)
+    return list(range(x))
+
+
+print(sorted((p(x) for x in g()), reverse=h()))
+print(min((p(x) for x in g()), key=neg))
+print(sep().join(str(p(x)) for x in g()))
+print([p(x) for x in g()], h())
+print({p(x): p(-x) for x in g()})
+print(sum(p(x) * y for x in g() if p(x) > 1 for y in inner(x)))
+v = 1
+
+
+def bump():
+    global v
+    v += 10
+    return True
+
+
+print(sorted((x * v for x in g()), reverse=bump()))
+print(sum(x * v for x in g()), bump(), v)
+a = [5, 6]
+a.extend(p(x) + len(a) for x in g())
+print(a)

@@ -15,6 +15,7 @@
 //!   あれば key の戻り値）を並べられるかだけを、その型がすべて決まるまで待つ（`Rule::Sortable`）。
 
 use super::expr::{Allow, CallArgs, int_like, orderable};
+use super::iter::GenPlace;
 use super::{Impl, Infer, Outcome, Rule, has_var};
 use crate::diag::Diagnostic;
 use crate::msg;
@@ -46,8 +47,9 @@ impl Infer<'_> {
         if matches!(attr.name.as_str(), "extend" | "join")
             && let Some(Arg::Positional(x)) = args.first()
         {
-            // a.extend(x) と s.join(x) の x には、繰り返しの値をそのまま置ける。
+            // a.extend(x) と s.join(x) の x には、繰り返しの値とジェネレータ式をそのまま置ける。
             self.consume(x);
+            self.gen_place(x, GenPlace::Argument);
         }
         if attr.name == "sort" {
             // a.sort(key=f) の f には、関数の値を置ける。

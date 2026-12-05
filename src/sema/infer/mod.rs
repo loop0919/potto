@@ -1,7 +1,7 @@
 //! 型推論。式は expr.rs、文は stmt.rs、関数（def ごとに1つの型）は func.rs、
 //! コンテナのリテラル・添字・代入の左辺は container.rs、メソッドは method.rs、繰り返しの要素の型、
-//! 繰り返しを作る・受け取る組み込み関数と、繰り返しの値の置き場所は iter.rs、無名関数と関数の値と、
-//! その置き場所は value.rs。
+//! 繰り返しを作る・受け取る組み込み関数、内包表記とジェネレータ式と、繰り返しの値の置き場所は iter.rs、
+//! 無名関数と関数の値と、その置き場所は value.rs。
 //!
 //! モジュールを上から順にたどり、式ごとに型を決めて、今たどっているコードの `Body` に書く。
 //! 演算子や組み込み関数の引数の型がその時点でまだ変数なら、制約（`Deferred`）として保留し、
@@ -229,6 +229,8 @@ pub(super) struct Infer<'a> {
     consumed: HashSet<NodeId>,
     /// 繰り返しの値を作る式（iter.rs）。
     iter_values: Vec<iter::IterValue>,
+    /// ジェネレータ式を書ける場所に置いた式と、その場所（iter.rs）。
+    gen_places: HashMap<NodeId, iter::GenPlace>,
     /// 関数の値を置ける場所に置いた式（value.rs）。
     func_ok: HashSet<NodeId>,
     /// 型が関数の値になりうる式（名前と無名関数。value.rs）。
@@ -260,6 +262,7 @@ impl<'a> Infer<'a> {
             fall_offs: Vec::new(),
             consumed: HashSet::new(),
             iter_values: Vec::new(),
+            gen_places: HashMap::new(),
             func_ok: HashSet::new(),
             func_exprs: Vec::new(),
             var_stores: Vec::new(),

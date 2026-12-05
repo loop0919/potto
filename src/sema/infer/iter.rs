@@ -17,6 +17,14 @@
 //!   `iter_value` を出す（`check_iter_positions`）。変数に入れた値は、作った式（代入の右辺）で
 //!   1回だけ診断する。変数を使う式には出さない。その式を使った演算がもう誤りを出していれば
 //!   （`len(d.keys())` の len）、重ねて出さない。
+//! - 内包表記の `for` 節は `for` 文と同じ（`for_head`）。最初の `in` の式から、書いた順にたどる。変数は
+//!   名前解決が内包表記の中だけの変数にした。
+//! - ジェネレータ式の型は `Iterator[T]`。置けるのは、繰り返しを受け取る組み込み関数（`list`・`tuple`・
+//!   `set`・`dict`・`sorted`・`sum`・`any`・`all`、繰り返し1つの `min`・`max`）と `join`・`extend` の
+//!   引数だけ（`GenPlace::Argument`）。生成する C++ は、要素を押す関数（runtime/iter.hpp の `pt::gen`）で、
+//!   それを受け取る関数だけが回せる。名前だけを左辺にした代入の右辺（`GenPlace::Variable`）は、ほかの
+//!   繰り返しの値と同じく `iter_value` にする。ほかの場所は `unsupported("ここでのジェネレータ式")` にし、
+//!   中はたどらない（1つの誤りに診断は1つ）。
 
 use super::expr::orderable;
 use super::{Impl, Infer, Outcome, Rule, has_var};
@@ -35,6 +43,15 @@ pub(super) fn unpacked_elems(head: &Type, n: usize) -> Option<Vec<Type>> {
         Type::List(e) | Type::VarTuple(e) | Type::Iter(e) => Some(vec![(**e).clone(); n]),
         _ => None,
     }
+}
+
+/// ジェネレータ式を置ける場所。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GenPlace {
+    /// 繰り返しを受け取る組み込み関数と `join`・`extend` の引数。
+    Argument,
+    /// 名前だけを左辺にした代入の右辺（繰り返しの値の誤りにする）。
+    Variable,
 }
 
 /// 繰り返しの値を作るかもしれない式。
@@ -112,6 +129,85 @@ impl Infer<'_> {
                 return None;
             }
         })
+    }
+
+    // ---- 内包表記とジェネレータ式 ----
+
+    /// e がジェネレータ式なら、place に置いたと覚える。
+    pub(super) fn gen_place(&mut self, e: &Expr, place: GenPlace) {
+        if matches!(e.kind, ExprKind::GenExp { .. }) {
+            self.gen_places.insert(e.id, place);
+        }
+    }
+
+    /// 組み込み関数 b の呼び出しの引数のうち、ジェネレータ式を置けるもの（繰り返しを受け取る関数の、繰り返す
+    /// もの）を覚える。min・max は、位置引数が1つのときだけ。
+    pub(super) fn gen_args(&mut self, b: Builtin, args: &[Arg]) {
+        let mut pos = args.iter().filter_map(|a| match a {
+            Arg::Positional(x) => Some(x),
+            _ => None,
+        });
+        let takes = match b {
+            Builtin::List
+            | Builtin::Tuple
+            | Builtin::Set
+            | Builtin::Dict
+            | Builtin::Sorted
+            | Builtin::Sum
+            | Builtin::Any
+            | Builtin::All => true,
+            Builtin::Min | Builtin::Max => pos.clone().count() == 1,
+            _ => false,
+        };
+        if takes && let Some(x) = pos.next() {
+            self.gen_place(x, GenPlace::Argument);
+        }
+    }
+
+    /// 内包表記とジェネレータ式の for 節と if 節を、書いた順にたどる。
+    fn comp_clauses(&mut self, gens: &[Comprehension]) {
+        for g in gens {
+            self.for_head(&g.target, &g.iter);
+            for c in &g.ifs {
+                self.expr(c);
+            }
+        }
+    }
+
+    /// `[elt for ...]`。
+    pub(super) fn list_comp(&mut self, elt: &Expr, gens: &[Comprehension]) -> Type {
+        self.comp_clauses(gens);
+        Type::list(self.expr(elt))
+    }
+
+    /// `{elt for ...}`。要素はハッシュできること。
+    pub(super) fn set_comp(&mut self, elt: &Expr, gens: &[Comprehension]) -> Type {
+        self.comp_clauses(gens);
+        let t = self.expr(elt);
+        self.hashable(&t, elt.span);
+        Type::set(t)
+    }
+
+    /// `{key: value for ...}`。Python と同じく、キー、値の順にたどる。キーはハッシュできること。
+    pub(super) fn dict_comp(&mut self, key: &Expr, value: &Expr, gens: &[Comprehension]) -> Type {
+        self.comp_clauses(gens);
+        let k = self.expr(key);
+        let v = self.expr(value);
+        self.hashable(&k, key.span);
+        Type::dict(k, v)
+    }
+
+    /// `(elt for ...)`。置ける場所（`gen_places`）になければ unsupported にし、中はたどらない。
+    pub(super) fn genexp(&mut self, e: &Expr, elt: &Expr, gens: &[Comprehension]) -> Type {
+        let Some(place) = self.gen_places.get(&e.id).copied() else {
+            return self.unsupported("ここでのジェネレータ式", e.span);
+        };
+        self.comp_clauses(gens);
+        let t = self.expr(elt);
+        if place == GenPlace::Variable {
+            self.note_iter_value(e, "ジェネレータ式");
+        }
+        Type::iter(t)
     }
 
     // ---- 繰り返しを作る・受け取る組み込み関数 ----

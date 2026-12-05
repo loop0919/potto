@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 // potto.hpp から読み込む部品で、単独では完結しない（ほかの部品を potto.hpp の順に前提とする）。
-// 繰り返しの部品（range・enumerate・zip・reversed・map・filter）と、それを受け取る関数（list()・sorted()・sum() など）。
+// 繰り返しの部品（range・enumerate・zip・reversed・map・filter・ジェネレータ式）と、それを受け取る関数（list()・sorted()・
+// sum() など）。
 #pragma once
 #include "dict.hpp"
 
@@ -23,12 +24,48 @@ template <class T>
 bool is_truthy(const T& x);
 }  // namespace detail
 
+// ジェネレータ式（押す繰り返し）。fn(yield) が、要素を1つ作るごとに yield(x) を呼び、yield が false を返したら止める。
+// 要素の型は T。生成するコードは、ジェネレータ式を作った式の中で使い終える（fn が参照で取り込んだ変数より長く生きない）。
+template <class T, class Fn>
+class Gen {
+ public:
+  using value_type = T;
+  explicit Gen(Fn fn) : fn_(std::move(fn)) {}
+  // 要素を1つずつ f に渡す。f が false を返したら止める。1回だけ呼ぶ。
+  template <class F>
+  void run(F& f) {
+    fn_([&f](const T& x) -> bool { return f(x); });
+  }
+
+ private:
+  Fn fn_;
+};
+template <class T, class Fn>
+auto gen(Fn fn) {
+  return Gen<T, Fn>(std::move(fn));
+}
+
+template <class G>
+struct is_gen : std::false_type {};
+template <class T, class Fn>
+struct is_gen<Gen<T, Fn>> : std::true_type {};
+template <class G>
+concept Generator = is_gen<std::remove_cvref_t<G>>::value;
+
+// 受け取る関数が受け取るもの：繰り返しか、ジェネレータ式。
+template <class S>
+concept Source = Iterator<S> || Generator<S>;
+
 // src の要素を1つずつ f に渡す。f が false を返したら止める。下の受け取る関数は、すべてこれで要素を読む。
 template <Iterator S, class F>
 void for_each(S&& src, F&& f) {
   iter_value_t<S> x{};
   while (src.next(x))
     if (!f(std::as_const(x))) return;
+}
+template <Generator G, class F>
+void for_each(G&& g, F&& f) {
+  g.run(f);
 }
 
 // ---- 繰り返しの部品 ----
@@ -264,7 +301,7 @@ inline ReverseStrIter reversed(const Str& s) { return ReverseStrIter(s); }
 // ---- 繰り返しを受け取る関数 ----
 
 // list(x)。
-template <Iterator S>
+template <Source S>
 List<iter_value_t<S>> to_list(S&& src) {
   List<iter_value_t<S>> r;
   for_each(src, [&r](const iter_value_t<S>& x) {
@@ -275,13 +312,13 @@ List<iter_value_t<S>> to_list(S&& src) {
 }
 
 // tuple(x)。リストからは list.hpp の to_vtuple（この関数はリストを受け取らない）。
-template <Iterator S>
+template <Source S>
 VTuple<iter_value_t<S>> to_vtuple(S&& src) {
   return detail::adopt_vtuple(to_list(src));
 }
 
 // set(x)。同じ要素は最初の位置に1つ。
-template <Iterator S>
+template <Source S>
 Set<iter_value_t<S>> to_set(S&& src) {
   Set<iter_value_t<S>> r;
   for_each(src, [&r](const iter_value_t<S>& x) {
@@ -292,7 +329,7 @@ Set<iter_value_t<S>> to_set(S&& src) {
 }
 
 // dict(x)（要素は2要素のタプル）。同じキーは、最初の位置に後の値が入る。
-template <Iterator S>
+template <Source S>
 auto to_dict(S&& src) {
   using P = iter_value_t<S>;
   Dict<std::tuple_element_t<0, P>, std::tuple_element_t<1, P>> r;
@@ -303,8 +340,17 @@ auto to_dict(S&& src) {
   return r;
 }
 
+// a.extend(x)（x はジェネレータ式）。要素を作るたびに足す（Python と同じく、作る式は足した後の a を読む）。
+template <class T, Source S>
+void extend(const List<T>& a, S&& src) {
+  for_each(src, [&a](const T& x) {
+    a.append(x);
+    return true;
+  });
+}
+
 // sorted(x, reverse=)。安定な並べ替えで、reverse は比べ方を逆にする（同じ値の順を保つ）。
-template <Iterator S>
+template <Source S>
 List<iter_value_t<S>> sorted(S&& src, bool reverse) {
   List<iter_value_t<S>> r = to_list(src);
   r.sort(reverse);
@@ -320,7 +366,7 @@ void sort_by(List<T> a, F key, bool reverse) {
 }
 
 // sorted(x, key=, reverse=)。要素をすべて取り出してから、key を呼んで並べる（Python と同じ）。
-template <Iterator S, class F>
+template <Source S, class F>
 List<iter_value_t<S>> sorted_by(S&& src, F key, bool reverse) {
   List<iter_value_t<S>> r = to_list(src);
   r.sort_by(key, reverse);
@@ -328,7 +374,7 @@ List<iter_value_t<S>> sorted_by(S&& src, F key, bool reverse) {
 }
 
 // sum(x)（要素は int か bool）。run では桁あふれを検査する。
-template <Iterator S>
+template <Source S>
 i64 sum_int(S&& src) {
   i64 s = 0;
   for_each(src, [&s](const iter_value_t<S>& x) {
@@ -340,7 +386,7 @@ i64 sum_int(S&& src) {
 
 // sum(x)（要素は float）。Python 3.12 からの sum と同じく、0 に最初の要素を足した後は、Neumaier の補正つきで足す。
 // 補正は、有限で 0 でなければ最後に足す。空なら 0.0（Python は int の 0。型から結果の型を決めるため）。
-template <Iterator S>
+template <Source S>
 f64 sum_float(S&& src) {
   f64 s = 0.0;
   f64 c = 0.0;
@@ -364,7 +410,7 @@ f64 sum_float(S&& src) {
 }
 
 // any(x)・all(x)。答えが決まったところで止まる。
-template <Iterator S>
+template <Source S>
 bool any(S&& src) {
   bool r = false;
   for_each(src, [&r](const iter_value_t<S>& x) {
@@ -373,7 +419,7 @@ bool any(S&& src) {
   });
   return r;
 }
-template <Iterator S>
+template <Source S>
 bool all(S&& src) {
   bool r = true;
   for_each(src, [&r](const iter_value_t<S>& x) {
@@ -403,11 +449,11 @@ iter_value_t<S> min_max(S&& src) {
 }
 }  // namespace detail
 
-template <Iterator S>
+template <Source S>
 iter_value_t<S> min_of(S&& src) {
   return detail::min_max<true>(src);
 }
-template <Iterator S>
+template <Source S>
 iter_value_t<S> max_of(S&& src) {
   return detail::min_max<false>(src);
 }
@@ -436,11 +482,11 @@ iter_value_t<S> min_max_by(S&& src, F& key) {
 }
 }  // namespace detail
 
-template <Iterator S, class F>
+template <Source S, class F>
 iter_value_t<S> min_by(S&& src, F key) {
   return detail::min_max_by<true>(src, key);
 }
-template <Iterator S, class F>
+template <Source S, class F>
 iter_value_t<S> max_by(S&& src, F key) {
   return detail::min_max_by<false>(src, key);
 }
@@ -505,7 +551,7 @@ inline List<Str> str_split(const Str& s, const Str& sep, i64 maxsplit = -1) {
 }
 
 // sep.join(src)。src の要素は Str。
-template <Iterator S>
+template <Source S>
 Str str_join(const Str& sep, S&& src) {
   Str r;
   bool first = true;

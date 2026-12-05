@@ -235,7 +235,8 @@ impl<'a> Gen<'a> {
     fn list_method(&mut self, m: ListMethod, base: &Expr, args: &[Arg]) -> String {
         use ListMethod as L;
         let xs: Vec<&Expr> = args.iter().map(arg_expr).collect();
-        if m == L::Extend && !matches!(self.ty(xs[0]), Type::List(_)) {
+        let genexp = |x: &Expr| matches!(x.kind, ExprKind::GenExp { .. });
+        if m == L::Extend && !matches!(self.ty(xs[0]), Type::List(_)) && !genexp(xs[0]) {
             return self.extend_each(base, xs[0]);
         }
         let (pre, c) = self.receiver_and_args(base, &xs);
@@ -244,6 +245,8 @@ impl<'a> Gen<'a> {
             L::Append => format!("{r}.append({})", c[1]),
             L::Pop if xs.is_empty() => format!("{r}.pop()"),
             L::Pop => format!("{r}.pop({})", as_int(c[1].clone(), self.ty(xs[0]))),
+            // ジェネレータ式は、ランタイムの受け取る関数で回す（`each` は回せない）。
+            L::Extend if genexp(xs[0]) => format!("pt::extend({r}, {})", c[1]),
             L::Extend => format!("{r}.extend({})", c[1]),
             L::Insert => format!(
                 "{r}.insert({}, {})",
@@ -419,7 +422,9 @@ impl<'a> Gen<'a> {
     ///
     /// これで `s[i][j + 1]`（s は `list[str]`）は行の文字列をコピーしない。持たないときのコピーは、
     /// 多くは int かリストのハンドルで安い。関数の値の呼び出しと関数の値を渡す呼び出しは、
-    /// `calls_user` が数える。内包表記（Task 12）を足すときは、`calls_user` とこの判定を広げること。
+    /// `calls_user` が数える。内包表記とジェネレータ式の中の呼び出しも、`calls_user` が数える
+    ///（`ast::children` が要素の式、for 節、if 節をたどる）。内包表記が作るリストは新しいリストで、
+    /// 代入するのは内包表記の中だけの変数なので、ほかのリストと変数は変わらない。
     pub(super) fn can_hold_element_ref(&self, e: &Expr, code: &str, later: &[&Expr]) -> bool {
         let ExprKind::Subscript(base, _) = &e.kind else {
             return false;

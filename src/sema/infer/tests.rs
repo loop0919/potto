@@ -715,17 +715,17 @@ fn for_reassigns_outer_variable() {
 #[test]
 fn checking_goes_on_after_unsupported() {
     assert_eq!(
-        errs("a = [c for c in \"ab\"]\nb = 1 + \"x\"\n"),
+        errs("a = [*\"ab\"]\nb = 1 + \"x\"\n"),
         vec![
-            "内包表記にはまだ対応していません",
+            "* による展開にはまだ対応していません",
             "+ は int と str の組み合わせに使えません"
         ]
     );
     // 対応していない式から作った変数を使っても、ほかの診断は出ない。
     assert_eq!(
-        errs("a = [c for c in \"ab\"]\nprint(a)\nb = a + 1\nx = 1\nx = 2.5\n"),
+        errs("a = [*\"ab\"]\nprint(a)\nb = a + 1\nx = 1\nx = 2.5\n"),
         vec![
-            "内包表記にはまだ対応していません",
+            "* による展開にはまだ対応していません",
             "x は int の変数なので、float は入れられません"
         ]
     );
@@ -742,8 +742,7 @@ fn unsupported_constructs() {
     };
     one("x = 1\ndel x\n", "この del");
     one("s = {*\"ab\"}\n", "* による展開");
-    one("a = [c for c in \"ab\"]\n", "内包表記");
-    one("g = (c for c in \"ab\")\n", "内包表記");
+    one("print(c for c in \"ab\")\n", "ここでのジェネレータ式");
     one("a = [1]\na[0:1] = [2]\n", "スライスへの代入");
     one("a = [1]\ndel a[0:1]\n", "この del");
     one("t = (1, 2)\nu = t[:1]\n", "この添字");
@@ -2688,5 +2687,147 @@ fn function_value_arity() {
             "型が合いません：(int) => ? と (?, ?) => ?".to_string(),
             None
         )]
+    );
+}
+
+// ---- 内包表記とジェネレータ式（計画の Step 1） ----
+
+#[test]
+fn comprehensions() {
+    has_types(
+        "a = [x * 2 for x in range(3) if x]\nb = {x: str(x) for x in a}\nc = {ch for ch in \"aba\"}\nd = sum(x for x in a)\ne = [[0] * 2 for _ in range(3)]\nf = sum(x > 1 for x in a)\n",
+        &[
+            "a: list[int]",
+            "b: dict[int, str]",
+            "c: set[str]",
+            "d: int",
+            "e: list[list[int]]",
+            "f: int",
+        ],
+    );
+    assert_eq!(
+        errs("for x in (y for y in [1]):\n    pass\n"),
+        vec!["ここでのジェネレータ式にはまだ対応していません"]
+    );
+    assert_eq!(
+        errs("a = [x for x in [1]]\nprint(x)\n"),
+        vec!["x は定義されていません"]
+    );
+}
+
+// ---- 内包表記とジェネレータ式（計画の外のテスト） ----
+
+#[test]
+fn comprehension_types() {
+    let a = "a = [3, 1, 2]\n";
+    has_types(
+        &format!(
+            "{a}p = [(i, s) for i in range(3) if i for s in \"ab\" if s != \"a\"]\nq = [[i * j for j in range(3)] for i in range(3)]\nd = {{\"x\": 1}}\nr = {{v: k for k, v in d.items()}}\nz = [x for x in []]\nu = [y for x in a for y in range(x)]\n"
+        ),
+        &[
+            "p: list[tuple[int, str]]",
+            "q: list[list[int]]",
+            "r: dict[int, str]",
+            "z: list[int]",
+            "u: list[int]",
+        ],
+    );
+    // ジェネレータ式は、繰り返しを受け取る組み込み関数と join・extend の引数に置ける。
+    has_types(
+        &format!(
+            "{a}t = tuple(x for x in a)\ns = set(str(x) for x in a)\nm = min(x for x in a)\nn = max((x for x in a), key=x => -x)\no = sorted((x for x in a), reverse=True)\nj = \"\".join(str(x) for x in a)\nl = list(x * 0.5 for x in a)\nk = dict((x, x > 1) for x in a)\ny = any(x > 2 for x in a)\nw = all(x for x in a)\na.extend(x + 1 for x in range(2))\n"
+        ),
+        &[
+            "t: tuple[int, ...]",
+            "s: set[str]",
+            "m: int",
+            "n: int",
+            "o: list[int]",
+            "j: str",
+            "l: list[float]",
+            "k: dict[int, bool]",
+            "y: bool",
+            "w: bool",
+        ],
+    );
+    // 内包表記の変数は内包表記ごとに別の変数（型も別）。外の同じ名前の変数は変わらない。
+    has_types(
+        "x = 1.5\nb = [x for x in \"ab\"]\nc = [x for x in range(2)]\nd = x\n",
+        &["b: list[str]", "c: list[int]", "d: float"],
+    );
+    // 関数の中でも使える。最初の in の式は外の変数を読む。
+    assert!(errs("def f(x):\n    return [x * 2 for x in x if x]\nprint(f([1, 2]))\n").is_empty());
+    // 本体の中の無名関数はよい。関数の値を要素にすれば置き場所の誤り。
+    assert!(errs("a = [3, 1]\nb = [sorted(a, key=x => x * i) for i in range(2)]\n").is_empty());
+    assert_eq!(
+        errs("fs = [x => x + i for i in range(3)]\n"),
+        vec!["関数の値をここには入れられません"]
+    );
+}
+
+#[test]
+fn comprehension_errors() {
+    let one = |src: &str, want: &str| assert_eq!(errs(src), vec![want.to_string()], "{src}");
+    let a = "a = [3, 1, 2]\n";
+    let here = "ここでのジェネレータ式にはまだ対応していません";
+    // 繰り返しを受け取るほかの場所と、値を置くほかの場所には書けない（診断は1つ）。
+    for bad in [
+        "for x in (v for v in a):\n    pass\n",
+        "b = [x for x in (v for v in a)]\n",
+        "print(*(v for v in a))\n",
+        "x, y = (v for v in a)\n",
+        "print(1 in (v for v in a))\n",
+        "print(list(map(str, (v for v in a))))\n",
+        "print(list(filter(None, (v for v in a))))\n",
+        "print(list(zip((v for v in a), a)))\n",
+        "print(list(enumerate(v for v in a)))\n",
+        "print(list(reversed(v for v in a)))\n",
+        "print(v for v in a)\n",
+        "print(len(v for v in a))\n",
+        "a += (v for v in a)\n",
+        "def f(x):\n    return 1\nprint(f(v for v in a))\n",
+        "def f():\n    return (v for v in a)\nprint(f())\n",
+        "b = [(v for v in a)]\n",
+        "print(min((v for v in a), 5))\n",
+    ] {
+        one(&format!("{a}{bad}"), here);
+    }
+    // 変数に入れると、繰り返しの値の誤り（使う側には重ねない）。
+    let stored = "ジェネレータ式の値は、for や sum などにそのまま渡してください";
+    one(&format!("{a}g = (v for v in a)\n"), stored);
+    one(&format!("{a}g = (v for v in a)\nprint(sum(g))\n"), stored);
+    one(
+        &format!("{a}g = (v for v in a)\nfor x in g:\n    print(x)\n"),
+        stored,
+    );
+    let (_, _, _, ds) = run(&format!("{a}g = (v for v in a)\n"));
+    assert_eq!(
+        ds[0].help.as_deref(),
+        Some("何度も使うなら list(...) で包んでください")
+    );
+    // 中の式の誤り。
+    one(
+        &format!("{a}print(sum(x for x in 5))\n"),
+        "int は繰り返しに使えません",
+    );
+    one(
+        &format!("{a}b = {{[x] for x in a}}\n"),
+        "list[int] は辞書のキーや集合の要素にできません",
+    );
+    one(
+        &format!("{a}b = {{[x]: 1 for x in a}}\n"),
+        "list[int] は辞書のキーや集合の要素にできません",
+    );
+    one(
+        &format!("{a}print(sum(str(x) for x in a))\n"),
+        "sum は Iterator[str] に使えません",
+    );
+    one(
+        &format!("{a}print(\"\".join(x for x in a))\n"),
+        "型が合いません：str と int",
+    );
+    one(
+        &format!("{a}b = [x + \"s\" for x in a]\n"),
+        "+ は int と str の組み合わせに使えません",
     );
 }

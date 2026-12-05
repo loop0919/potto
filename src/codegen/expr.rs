@@ -134,6 +134,10 @@ impl<'a> Gen<'a> {
             }
             ExprKind::List(xs) | ExprKind::Set(xs) => self.literal(e, xs),
             ExprKind::Dict(kvs) => self.dict_literal(e, kvs),
+            ExprKind::ListComp { .. } | ExprKind::SetComp { .. } | ExprKind::DictComp { .. } => {
+                self.comprehension(e)
+            }
+            ExprKind::GenExp { elt, gens } => self.genexp(e, elt, gens),
             _ => panic!("型検査を通らない式: {}", dump_expr(e)),
         }
     }

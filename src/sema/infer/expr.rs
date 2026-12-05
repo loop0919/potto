@@ -86,10 +86,10 @@ impl Infer<'_> {
             ExprKind::List(xs) => self.list_literal(xs, e.span),
             ExprKind::Set(xs) => self.set_literal(xs, e.span),
             ExprKind::Dict(kvs) => self.dict_literal(kvs, e.span),
-            ExprKind::ListComp { .. }
-            | ExprKind::SetComp { .. }
-            | ExprKind::DictComp { .. }
-            | ExprKind::GenExp { .. } => self.unsupported("内包表記", e.span),
+            ExprKind::ListComp { elt, gens } => self.list_comp(elt, gens),
+            ExprKind::SetComp { elt, gens } => self.set_comp(elt, gens),
+            ExprKind::DictComp { key, value, gens } => self.dict_comp(key, value, gens),
+            ExprKind::GenExp { elt, gens } => self.genexp(e, elt, gens),
             ExprKind::Starred(_) => self.unsupported("* による展開", e.span),
             ExprKind::Error => self.poison(),
         }
@@ -394,6 +394,8 @@ impl Infer<'_> {
             Builtin::Enumerate => &["start"],
             _ => &[],
         };
+        // ジェネレータ式を置ける引数：繰り返しを受け取る関数の、繰り返すもの（iter.rs）。
+        self.gen_args(b, args);
         // 関数の値を置ける引数：map・filter の最初の引数と、key=。
         for (i, a) in args.iter().enumerate() {
             match a {

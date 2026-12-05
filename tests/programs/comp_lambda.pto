@@ -1,0 +1,8 @@
+# 内包表記の本体の中の無名関数と、無名関数の本体の中の内包表記。
+a = [[3, 1], [2, 5], [1, 9]]
+print([sorted(a, key=r => r[i]) for i in range(2)])
+print([list(map(x => x * k, [1, 2])) for k in range(3)])
+print(sum(max(r, key=v => -v) for r in a))
+f = x => [x * i for i in range(3)]
+print(f(2))
+print(sorted((s for s in ["b", "ccc", "aa"]), key=s => len(s)))

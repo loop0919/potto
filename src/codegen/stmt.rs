@@ -8,6 +8,19 @@ use crate::sema::checked::OpImpl;
 use crate::sema::types::Type;
 use crate::syntax::ast::*;
 
+/// 評価した `range(...)`（`range_bounds`）。値を読む式は、整数リテラルか一時変数。
+pub(super) struct RangeBounds {
+    start: String,
+    stop: String,
+    step: String,
+    /// step がリテラルなら、その値（書いていなければ 1）。
+    step_lit: Option<i64>,
+    /// 終わりを含む（`range(a, =b)`）。
+    inclusive: bool,
+    /// 評価した値を入れた一時変数。
+    pub(super) temps: Vec<String>,
+}
+
 /// 整数リテラル（負も可）の値。
 fn int_literal(x: &Expr) -> Option<i64> {
     match &x.kind {
@@ -309,20 +322,21 @@ impl<'a> Gen<'a> {
 
     /// range の引数を1回だけ評価する。整数リテラルはそのまま使う。ただし step の 0 は一時変数に
     /// 入れる（リテラルのままだと、`check_range_step` の後の割り算に g++ が -Wdiv-by-zero を出す）。
-    fn range_value(&mut self, x: &Expr, is_step: bool) -> String {
+    /// 一時変数に入れたら、その名前を temps に足す。
+    fn range_value(&mut self, x: &Expr, is_step: bool, temps: &mut Vec<String>) -> String {
         let code = as_int(self.expr(x), self.ty(x));
         if int_literal(x).is_some_and(|v| !is_step || v != 0) {
             return code;
         }
         let t = self.temp();
         self.line(&format!("pt::i64 {t} = {code};"));
+        temps.push(t.clone());
         t
     }
 
-    /// `for i in range(...)`。引数は始まり・終わり・step の順に1回ずつ評価する。step が 1 か -1 の
-    /// リテラルなら素直なループにし、ほかは要素の数を u64 で数える。どちらも、終わりが 64 ビットの
-    /// 端でもカウンタをあふれさせない。要素を読む式を body に渡す。
-    pub(super) fn range_for(&mut self, args: &[Arg], body: &mut dyn FnMut(&mut Gen<'a>, &str)) {
+    /// `range(...)` の引数を、始まり・終わり・step の順に1回ずつ評価する（Python の range を作るところ）。
+    /// step がリテラルでなければ、ここで 0 でないことを確かめる。
+    pub(super) fn range_bounds(&mut self, args: &[Arg]) -> RangeBounds {
         let pos: Vec<&Expr> = args
             .iter()
             .map(|a| match a {
@@ -330,24 +344,43 @@ impl<'a> Gen<'a> {
                 _ => panic!("range の引数は位置引数だけ"),
             })
             .collect();
+        let mut temps = Vec::new();
         let stop_index = if pos.len() == 1 { 0 } else { 1 };
         let inclusive = matches!(args[stop_index], Arg::Inclusive(_));
-        let a = match pos.len() {
+        let start = match pos.len() {
             1 => int_lit(0),
-            _ => self.range_value(pos[0], false),
+            _ => self.range_value(pos[0], false, &mut temps),
         };
-        let b = self.range_value(pos[stop_index], false);
+        let stop = self.range_value(pos[stop_index], false, &mut temps);
         let step = pos.get(2).copied();
         let step_lit = match step {
             None => Some(1),
             Some(x) => int_literal(x),
         };
-        let s = match step {
+        let step_code = match step {
             None => int_lit(1),
-            Some(x) => self.range_value(x, true),
+            Some(x) => self.range_value(x, true, &mut temps),
         };
+        if !matches!(step_lit, Some(v) if v != 0) {
+            self.line(&format!("pt::check_range_step({step_code});"));
+        }
+        RangeBounds {
+            start,
+            stop,
+            step: step_code,
+            step_lit,
+            inclusive,
+            temps,
+        }
+    }
+
+    /// 評価した range（`range_bounds`）を回し、要素を読む式を body に渡す。step が 1 か -1 のリテラルなら
+    /// 素直なループにし、ほかは要素の数を u64 で数える。どちらも、終わりが 64 ビットの端でもカウンタを
+    /// あふれさせない。
+    pub(super) fn range_loop(&mut self, r: &RangeBounds, body: &mut dyn FnMut(&mut Gen<'a>, &str)) {
+        let (a, b, s, inclusive) = (&r.start, &r.stop, &r.step, r.inclusive);
         let c = self.temp();
-        if let Some(d @ (1 | -1)) = step_lit {
+        if let Some(d @ (1 | -1)) = r.step_lit {
             let (lt, inc) = if d == 1 { ("<", "++") } else { (">", "--") };
             if inclusive {
                 self.line(&format!("if ({a} {lt}= {b}) {{"));
@@ -367,10 +400,7 @@ impl<'a> Gen<'a> {
             }
             return;
         }
-        let up = step_lit.filter(|&v| v != 0).map(|v| v > 0);
-        if up.is_none() {
-            self.line(&format!("pt::check_range_step({s});"));
-        }
+        let up = r.step_lit.filter(|&v| v != 0).map(|v| v > 0);
         let by_sign = |p: String, n: String| match up {
             Some(true) => p,
             Some(false) => n,

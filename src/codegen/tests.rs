@@ -188,3 +188,18 @@ fn function_value_params_are_const_refs() {
         "{cpp}"
     );
 }
+
+#[test]
+fn comprehension_loops() {
+    // range を直接書いた for 節は、内包表記でもジェネレータ式でも RangeIter を作らずに数えて回す。
+    let cpp = build(
+        "n = int(input())\na = [x * 2 for x in range(n)]\nb = sum(i * i for i in range(1, n) if i % 2)\nprint(a, b)\n",
+    );
+    assert!(!cpp.contains("range_iter"), "{cpp}");
+    assert!(cpp.contains("pt::gen<pt::i64>"), "{cpp}");
+    // 内包表記の変数はループの中で宣言する。内側のリストは要素ごとに作る。
+    let cpp = build("n = 3\ng = [[0] * 2 for _ in range(n)]\nprint(g)\n");
+    assert!(cpp.contains("[[maybe_unused]] pt::i64 v__ = "), "{cpp}");
+    let body = &cpp[cpp.find("for (").expect("ループがない")..];
+    assert!(body.contains(".repeat("), "{cpp}");
+}

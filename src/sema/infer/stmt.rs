@@ -1,7 +1,7 @@
 //! 文の型。代入、型注釈、`input:`、`for`、`del`。
 
 use super::expr::{Allow, CallArgs};
-use super::iter::unpacked_elems;
+use super::iter::{GenPlace, unpacked_elems};
 use super::{Infer, Rule};
 use crate::diag::Diagnostic;
 use crate::msg;
@@ -32,8 +32,10 @@ impl Infer<'_> {
                     self.consume(value);
                 }
                 if targets.iter().all(|t| matches!(t.kind, ExprKind::Name(_))) {
-                    // 名前だけを左辺にした代入の右辺には、関数の値を置ける（value.rs）。
+                    // 名前だけを左辺にした代入の右辺には、関数の値を置ける（value.rs）。ジェネレータ式は
+                    // 繰り返しの値の誤りにする（iter.rs）。
                     self.allow_func(value);
+                    self.gen_place(value, GenPlace::Variable);
                 }
                 let t = self.expr(value);
                 for target in targets {
@@ -367,9 +369,9 @@ impl Infer<'_> {
 
     // ---- for ----
 
-    /// for の対象と反復対象。反復対象は range(...) か、繰り返せる値（`elem_of`）。対象は
-    /// 代入の左辺と同じ（名前・添字・タプルの分解）。
-    fn for_head(&mut self, target: &Expr, iter: &Expr) {
+    /// for の対象と反復対象（内包表記の for 節も）。反復対象は range(...) か、繰り返せる値（`elem_of`）。
+    /// 対象は代入の左辺と同じ（名前・添字・タプルの分解）。
+    pub(super) fn for_head(&mut self, target: &Expr, iter: &Expr) {
         let elem = match self.range_call(iter) {
             Some(args) => {
                 self.range_args(iter, args);

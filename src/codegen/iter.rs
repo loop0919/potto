@@ -1,9 +1,10 @@
 //! 繰り返しの生成。`each` は、繰り返すもの1つを回す C++ のループを書く唯一の場所である
-//! （`for`、`print(*x)`、リストへの `+=`、繰り返しの値の `in`）。繰り返しを作る・受け取る組み込み関数
-//! （`list`・`sorted`・`sum`・`enumerate`・`zip`・`map`・`filter` など、`iter_builtin`）は、ループを
-//! 書かずに、runtime/iter.hpp の関数に繰り返し（`source`）を渡す。`key=` は名前で探す。
+//! （`for`、内包表記とジェネレータ式の `for` 節、`print(*x)`、リストへの `+=`、繰り返しの値の `in`）。
+//! 繰り返しを作る・受け取る組み込み関数（`list`・`sorted`・`sum`・`enumerate`・`zip`・`map`・`filter`
+//! など、`iter_builtin`）は、ループを書かずに、runtime/iter.hpp の関数に繰り返し（`source`）を渡す。
+//! `key=` は名前で探す。
 //!
-//! - `range(...)` は計画1のループ（`range_for`）にする。
+//! - `range(...)` は計画1のループ（stmt.rs の `range_bounds` と `range_loop`）にする。
 //! - リスト・可変長タプル・文字列・辞書（キー）・集合は `pt::iter` の `next(out)` で回す。リストの
 //!   繰り返しは元のハンドルのコピーを持ち、毎回いまの長さを見る（回している途中の追加・削除は
 //!   Python と同じ順に要素を出し、変数に別のリストを入れても元のリストを回す）。辞書と集合も
@@ -12,10 +13,18 @@
 //! - 決まった長さのタプル（要素の型はすべて同じ）は、配列にして回す。
 //! - Run では、どのループも、要素を代入する前に今の文（`for`）の行に戻す（本体が行を変えるので、
 //!   取り出しと代入の誤りが `for` の行を示すように）。`pt::iter` は取り出しの直前に、range と
-//!   タプルは本体の頭で戻す。
+//!   タプルは本体の頭で戻す。内包表記の中の誤りは、内包表記を書いた文の行になる。
+//! - リスト・集合・辞書の内包表記は、`({ 型 r; ループ; r; })` の中で結果に要素を足す。内包表記の変数は
+//!   ループの中で宣言する。
+//! - ジェネレータ式は `pt::gen<T>(関数)`。関数は要素を作るたびに、受け取った `yield` を呼ぶ（false が
+//!   返ったら戻る）。Python と同じく、最初の `in` の式は式を作るとき（関数の外）に評価し、関数が値で
+//!   取り込む（`evaluate_now`）。残りの for 節と if 節、要素の式は、受け取る関数が回すときに評価する。
+//!   ほかの変数は参照で取り込む。ジェネレータ式は受け取る関数の引数にしか置けない（型検査が確かめた）
+//!   ので、作った式の中で使い終え、取り込んだ変数より長く生きない。
 
 use super::expr::{Use, arg_expr, as_int, range_args, wrap};
-use super::names::{cpp_type, int_lit, str_lit};
+use super::names::{UNUSED, cpp_type, int_lit, str_lit};
+use super::stmt::RangeBounds;
 use super::value::one_arg;
 use super::{Gen, Mode};
 use crate::sema::checked::BuiltinCall;
@@ -31,6 +40,14 @@ fn elem_type(t: &Type) -> &Type {
         Type::Tuple(items) => &items[0],
         _ => panic!("繰り返せない型を回そうとした: {t:?}"),
     }
+}
+
+/// 評価した繰り返すもの（`each_evaluated` が回す）。
+pub(super) enum Evaluated {
+    /// 直接書いた `range(...)`。
+    Range(RangeBounds),
+    /// 型 ty の値を読む式。ループの前に1回だけ評価する。
+    Value(String, Type),
 }
 
 /// 繰り返すもの（型 ty の値を読む式 code）を、runtime/iter.hpp の受け取る関数に渡す形にする。繰り返しの
@@ -186,19 +203,132 @@ impl<'a> Gen<'a> {
     pub(super) fn each(&mut self, iter: &Expr, body: &mut dyn FnMut(&mut Gen<'a>, &str)) {
         self.line("{");
         self.depth += 1;
-        let line = self.cur_line;
+        let src = self.evaluate(iter);
+        self.each_evaluated(src, body);
+        self.depth -= 1;
+        self.line("}");
+    }
+
+    /// 繰り返すもの iter を評価する。`range(...)` は引数を評価し（一時変数を宣言する文を書く）、ほかは
+    /// 値を読む式にする（`each_value` がループの前に評価する）。
+    fn evaluate(&mut self, iter: &Expr) -> Evaluated {
         match range_args(&self.checked.res.refs, iter) {
-            Some(args) => self.range_for(args, &mut |g, x| {
+            Some(args) => Evaluated::Range(self.range_bounds(args)),
+            None => Evaluated::Value(self.expr(iter), self.ty(iter).clone()),
+        }
+    }
+
+    /// 評価した繰り返すもの src を回す（`each` の中身）。呼ぶ側が `{ }` で囲む。
+    fn each_evaluated(&mut self, src: Evaluated, body: &mut dyn FnMut(&mut Gen<'a>, &str)) {
+        let line = self.cur_line;
+        match src {
+            Evaluated::Range(r) => self.range_loop(&r, &mut |g, x| {
                 g.back_to_line(line);
                 body(g, x);
             }),
-            None => {
-                let code = self.expr(iter);
-                self.each_value(code, self.ty(iter), body);
+            Evaluated::Value(code, ty) => self.each_value(code, &ty, body),
+        }
+    }
+
+    /// ジェネレータ式の最初の繰り返すもの iter を、今（式を作るとき）評価し、一時変数に入れる文を書く。
+    /// 返すのは、ジェネレータ式の関数の中で回すものと、値で取り込む一時変数。値は、決まった長さの
+    /// タプルと繰り返しの値はそのまま、ほかは `pt::iter` にして持つ（回すときに複製しない）。
+    fn evaluate_now(&mut self, iter: &Expr) -> (Evaluated, Vec<String>) {
+        match self.evaluate(iter) {
+            Evaluated::Range(r) => {
+                let temps = r.temps.clone();
+                (Evaluated::Range(r), temps)
+            }
+            Evaluated::Value(code, ty) => {
+                let t = self.temp();
+                let (init, ty) = match ty {
+                    Type::Tuple(_) | Type::Iter(_) => (code, ty),
+                    _ => {
+                        let elem = Type::iter(elem_type(&ty).clone());
+                        (format!("pt::iter({code})"), elem)
+                    }
+                };
+                self.line(&format!("auto {t} = {init};"));
+                (Evaluated::Value(format!("std::move({t})"), ty), vec![t])
             }
         }
-        self.depth -= 1;
-        self.line("}");
+    }
+
+    /// 内包表記の for 節 gens のループを入れ子に書き、いちばん内側で inner を呼ぶ。節ごとに、要素を
+    /// 代入先に入れ（内包表記の変数はここで宣言する）、if 節のどれかが偽なら次の要素に進む。最初の節は、
+    /// first があればそれ（ジェネレータ式の評価済みの繰り返すもの）を、なければ節の in の式を回す。
+    fn comp_loops(
+        &mut self,
+        gens: &[Comprehension],
+        first: Option<Evaluated>,
+        inner: &mut dyn FnMut(&mut Gen<'a>),
+    ) {
+        let Some((g, rest)) = gens.split_first() else {
+            return inner(self);
+        };
+        let mut body = |w: &mut Gen<'a>, x: &str| {
+            w.assign_to(&g.target, x.to_string());
+            for c in &g.ifs {
+                let c = w.cond(c);
+                w.line(&format!("if (!({c})) continue;"));
+            }
+            w.comp_loops(rest, None, inner);
+        };
+        match first {
+            Some(src) => self.each_evaluated(src, &mut body),
+            None => self.each(&g.iter, &mut body),
+        }
+    }
+
+    /// リスト・集合・辞書の内包表記 e。`({ 型 r; ループ; r; })`。辞書はキー、値の順に評価する。
+    pub(super) fn comprehension(&mut self, e: &Expr) -> String {
+        let r = self.temp();
+        let ty = cpp_type(self.ty(e));
+        let code = self.capture(|g| {
+            g.line(&format!("{ty} {r};"));
+            match &e.kind {
+                ExprKind::ListComp { elt, gens } => g.comp_loops(gens, None, &mut |g| {
+                    let x = g.expr(elt);
+                    g.line(&format!("{r}.append({x});"));
+                }),
+                ExprKind::SetComp { elt, gens } => g.comp_loops(gens, None, &mut |g| {
+                    let x = g.expr(elt);
+                    g.line(&format!("{r}.add({x});"));
+                }),
+                ExprKind::DictComp { key, value, gens } => g.comp_loops(gens, None, &mut |g| {
+                    let (pre, c) = g.seq(&[(key, Use::Once), (value, Use::Once)]);
+                    g.line(&format!("{pre}{r}.set({}, {});", c[0], c[1]));
+                }),
+                _ => panic!("内包表記でない: {}", dump_expr(e)),
+            }
+        });
+        format!("({{ {code} {r}; }})")
+    }
+
+    /// ジェネレータ式 e（`pt::gen<T>(関数)`）。最初の繰り返すものは、ここで評価する（`evaluate_now`）。
+    pub(super) fn genexp(&mut self, e: &Expr, elt: &Expr, gens: &[Comprehension]) -> String {
+        let Type::Iter(t) = self.ty(e) else {
+            panic!("ジェネレータ式の型が繰り返しの値でない");
+        };
+        let y = self.temp();
+        let code = self.capture(|g| {
+            let (first, temps) = g.evaluate_now(&gens[0].iter);
+            let caps: String = temps
+                .iter()
+                .map(|t| format!(", {t} = std::move({t})"))
+                .collect();
+            let body = g.capture(|g| {
+                g.comp_loops(gens, Some(first), &mut |g| {
+                    let x = g.expr(elt);
+                    g.line(&format!("if (!{y}({x})) return;"));
+                });
+            });
+            g.line(&format!(
+                "pt::gen<{}>([&{caps}]({UNUSED}auto&& {y}) mutable {{ {body} }});",
+                cpp_type(t)
+            ));
+        });
+        format!("({{ {code} }})")
     }
 
     /// 型 ty の値を回す。`code` はループの前に1回だけ評価する。呼ぶ側が `{ }` で囲む。

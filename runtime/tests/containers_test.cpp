@@ -421,6 +421,85 @@ static void iter_consumers() {
   CHECK(p == 2 && q == 1);
 }
 
+// ジェネレータ式（pt::gen）。fn(yield) が要素ごとに yield(x) を呼び、yield が false を返したら止める。受け取る関数は
+// どれもジェネレータ式を受け取り、any・all は答えが決まったら止める（残りの要素を作らない）。
+static void generators() {
+  i64 made = 0;
+  // 1 から n までを作るジェネレータ式。作った要素の数を made に数える。
+  auto upto = [&made](i64 n) {
+    return pt::gen<i64>([&made, n](auto&& yield) {
+      for (i64 i = 1; i <= n; ++i) {
+        ++made;
+        if (!yield(i)) return;
+      }
+    });
+  };
+  CHECK(pt::sum_int(upto(4)) == 10 && made == 4);
+  made = 0;
+  CHECK(pt::to_str(pt::to_list(upto(3))) == "[1, 2, 3]" && made == 3);
+  CHECK(pt::to_str(pt::to_vtuple(upto(2))) == "(1, 2)");
+  CHECK(pt::to_str(pt::to_list(upto(0))) == "[]");
+  CHECK(pt::min_of(upto(3)) == 1 && pt::max_of(upto(3)) == 3);
+  CHECK(pt::min_by(upto(3), [](i64 x) { return -x; }) == 3 && pt::max_by(upto(3), [](i64 x) { return x % 2; }) == 1);
+  CHECK(pt::to_str(pt::sorted(upto(3), true)) == "[3, 2, 1]");
+  CHECK(pt::to_str(pt::sorted_by(upto(4), [](i64 x) { return x % 2; }, false)) == "[2, 4, 1, 3]");
+  auto squares = pt::gen<f64>([](auto&& yield) {
+    for (f64 x : {0.1, 0.1, 0.1}) {
+      if (!yield(x)) return;
+    }
+  });
+  CHECK(pt::to_str(pt::sum_float(squares)) == "0.30000000000000004");
+  auto words = pt::gen<Str>([](auto&& yield) {
+    for (const char* w : {"b", "a", "b"}) {
+      if (!yield(Str(w))) return;
+    }
+  });
+  CHECK(pt::str_join("-", words) == "b-a-b");
+  CHECK(pt::to_str(pt::to_set(pt::gen<Str>([](auto&& yield) {
+          for (const char* w : {"b", "a", "b"}) {
+            if (!yield(Str(w))) return;
+          }
+        }))) == "{'b', 'a'}");
+  using P = std::tuple<i64, Str>;
+  auto pairs = pt::gen<P>([](auto&& yield) {
+    if (!yield(P{1, "x"})) return;
+    if (!yield(P{1, "y"})) return;
+  });
+  CHECK(pt::to_str(pt::to_dict(pairs)) == "{1: 'y'}");
+  // any・all は答えが決まったら止める。
+  made = 0;
+  auto at_least = [&made](i64 n, i64 k) {
+    return pt::gen<bool>([&made, n, k](auto&& yield) {
+      for (i64 i = 1; i <= n; ++i) {
+        ++made;
+        if (!yield(i >= k)) return;
+      }
+    });
+  };
+  CHECK(pt::any(at_least(5, 2)) && made == 2);
+  made = 0;
+  CHECK(!pt::all(at_least(5, 2)) && made == 1);
+  made = 0;
+  CHECK(!pt::any(at_least(3, 9)) && made == 3);
+  // for_each も、f が false を返したら止める。
+  made = 0;
+  i64 last = 0;
+  auto g = upto(10);
+  pt::for_each(g, [&last](i64 x) {
+    last = x;
+    return x < 3;
+  });
+  CHECK(last == 3 && made == 3);
+  // a.extend(ジェネレータ式) は、要素を作るたびに足す（作る式は足した後の a を読む）。
+  pt::List<i64> a{7};
+  pt::extend(a, pt::gen<i64>([&a](auto&& yield) {
+               for (int i = 0; i < 3; ++i) {
+                 if (!yield(a.len())) return;
+               }
+             }));
+  CHECK(pt::to_str(a) == "[7, 1, 2, 3]");
+}
+
 // 関数を受け取る部品（map・filter・key=）。
 static void function_parts() {
   // map は繰り返しから順に1つずつ取り出して f に渡す。どれかが終わったら、その後の繰り返しは進めずに終わる。
@@ -647,6 +726,7 @@ int main() {
   ranges();
   iter_parts();
   iter_consumers();
+  generators();
   function_parts();
   vtuple_keys();
   slices();
