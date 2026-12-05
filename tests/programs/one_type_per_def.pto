@@ -1,0 +1,84 @@
+# expect: python
+# 関数ごとに型は1つ。本体とすべての呼び出しから決まる。
+
+
+def total(a):
+    s = 0
+    for v in a:
+        s += v
+    return s
+
+
+# 新しい [] を渡して再帰するバックトラック
+def build(path, n, out):
+    if n == 0:
+        out.append(total(path))
+        return
+    path.append(n)
+    build(path, n - 1, out)
+    path.pop()
+    build([], n - 1, out)
+
+
+res = []
+build([], 3, res)
+print(res)
+
+
+# x = [] を関数で埋める
+def fill(a, n):
+    for i in range(n):
+        a.append(i * i)
+
+
+x = []
+fill(x, 4)
+print(x, total(x))
+
+
+# 相互再帰
+def is_even(n):
+    if n == 0:
+        return True
+    return is_odd(n - 1)
+
+
+def is_odd(n):
+    if n == 0:
+        return False
+    return is_even(n - 1)
+
+
+print(is_even(10), is_odd(7), is_even(3))
+
+
+# 同じ型で何か所からも呼ぶ関数
+def clamp(v, lo, hi):
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+
+print(clamp(5, 0, 3), clamp(-2, 0, 3))
+
+
+def main():
+    y = []
+    fill(y, 3)
+    print(clamp(total(y), 0, 4))
+
+
+main()
+
+
+# 既定値つきの引数
+def power(b, e=2, mod=1000000007):
+    r = 1
+    for _ in range(e):
+        r = r * b % mod
+    return r
+
+
+print(power(3), power(3, 5), power(2, e=10), power(2, mod=7, e=10))

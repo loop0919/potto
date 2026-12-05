@@ -287,11 +287,6 @@ fn lists() {
         types("a = [1, 2]\nb = [[1], []]\nc = a + a\nd = [0] * 3\ne = a[0]\nf = 2 * a\n"),
         "a: list[int]\nb: list[list[int]]\nc: list[int]\nd: list[int]\ne: int\nf: list[int]"
     );
-    // 設計書の「型」の例：引数の型を書かない関数は、呼び出しごとに型が決まる
-    assert_eq!(
-        types("def first(a):\n    return a[0]\nx = first([1])\ny = first([\"a\"])\n"),
-        "x: int\ny: str"
-    );
     assert_eq!(errs("a = [1, \"a\"]\n"), vec!["型が合いません：int と str"]);
     assert_eq!(errs("a = [1, 2.5]\n"), vec!["型が合いません：int と float"]);
     assert_eq!(
@@ -314,6 +309,41 @@ fn lists() {
 }
 
 #[test]
+fn one_type_per_def() {
+    // 作者の決定：関数ごとに型を1つに決める（設計書の「型」の例）。単一化の診断は、合わない
+    // 要素の型ではなく、引数の型全体を示す。
+    assert_eq!(
+        errs("def first(a):\n    return a[0]\nx = first([1])\ny = first([\"a\"])\n"),
+        vec!["型が合いません：list[int] と list[str]"]
+    );
+    assert_eq!(
+        types("def first(a):\n    return a[0]\nx = first([1])\ny = first([2])\n"),
+        "x: int\ny: int"
+    );
+    assert_eq!(
+        errs("def f(a, k=0):\n    return a + k\nf(1, \"x\")\n"),
+        vec!["型が合いません：int と str"]
+    );
+    // 型の決まらない呼び出しを後回しにしていた例も、その場で決まる
+    assert_eq!(
+        types("x = []\ndef add(a):\n    a.append(1)\nadd(x)\n"),
+        "x: list[int]"
+    );
+    let rec = "def f(a, n):\n    a.append(1)\n    if n > 0:\n        f([], n - 1)\n    return\nf([5], 3)\n";
+    assert!(errs(rec).is_empty());
+    let never = "def f(a, n):\n    if n > 0:\n        f([], n - 1)\n    return\nf([], 3)\n"; // 要素は int（判断4）
+    assert!(errs(never).is_empty());
+    // Task 6 の既知の限界だった形も通る（Python も通る）
+    assert!(
+        errs("def f(n):\n    return n + 1.5\nx = []\nfor v in x:\n    print(f(v + v))\n")
+            .is_empty()
+    );
+    // 使わない関数は、型が決まらなくても誤りにせず、C++ も作らない
+    assert!(errs("def g(a):\n    return a\n").is_empty());
+    assert!(errs("def g(a):\n    return h(a)\ndef h(b):\n    return b\n").is_empty());
+}
+
+#[test]
 fn list_methods() {
     assert_eq!(types("a = []\na.append(3)\n"), "a: list[int]"); // 設計書の例
     assert_eq!(
@@ -324,7 +354,7 @@ fn list_methods() {
     let src =
         "d = []\ndef f(a, i):\n    if i < 3:\n        a.append(i)\n        f(a, i + 1)\nf(d, 0)\n";
     assert_eq!(types(src), "d: list[int]");
-    assert_eq!(run(src).2.unwrap().instances.len(), 1); // 再帰は同じインスタンス
+    assert_eq!(run(src).2.unwrap().functions.len(), 1);
     assert_eq!(
         errs("a = [1]\na.add(2)\n"),
         vec!["list[int] の add は使えません"]
@@ -947,6 +977,37 @@ mod deferred {
     }
 
     #[test]
+    fn float_result_decides_undecided_operands() {
+        // a + b の結果がほかの制約で float に決まった。どちらの引数も決まっていなければ、int では
+        // なく float にする（int + int は int で、結果と合わない）。
+        let mut inf = new();
+        let (a, b, c) = (inf.store.fresh(), inf.store.fresh(), inf.store.fresh());
+        let r = binary(&mut inf, 1, BinOp::Add, &a, &b);
+        binary(&mut inf, 2, BinOp::Add, &r, &Type::Float);
+        let n = inf.rule(
+            NodeId(3),
+            SP,
+            Rule::Unary(UnaryOp::Neg),
+            vec![(c.clone(), SP)],
+        );
+        inf.store.unify(&n, &Type::Float, SP).unwrap();
+        inf.solve(None);
+        for t in [&a, &b, &r, &c] {
+            assert_eq!(inf.store.zonk(t), Type::Float);
+        }
+        assert_eq!(op(&inf, 1), Some(OpImpl::FloatArith(ArithOp::Add)));
+        assert!(inf.diags.is_empty(), "{:?}", messages(&inf));
+        // / は int / int でも float なので、int のまま。
+        let mut inf = new();
+        let (a, b) = (inf.store.fresh(), inf.store.fresh());
+        let r = binary(&mut inf, 1, BinOp::Div, &a, &b);
+        inf.store.unify(&r, &Type::Float, SP).unwrap();
+        inf.solve(None);
+        assert_eq!(inf.store.zonk(&a), Type::Int);
+        assert_eq!(inf.store.zonk(&b), Type::Int);
+    }
+
+    #[test]
     fn poison_is_quiet() {
         let mut inf = new();
         let p = inf.poison();
@@ -995,7 +1056,7 @@ mod deferred {
         let mut inf = new();
         let a = inf.store.fresh();
         let r0 = binary(&mut inf, 1, BinOp::Add, &a, &Type::Int);
-        inf.slots.push(Slot::new(false));
+        inf.slots.push(Slot::new(true));
         inf.cur = 1;
         let b = inf.store.fresh();
         let r1 = binary(&mut inf, 2, BinOp::Add, &b, &Type::Float);
@@ -1095,16 +1156,16 @@ fn nested_destructuring_and_annotated_tuple() {
 
 #[test]
 fn defs_and_calls_are_checked() {
-    // 呼ばれない関数は診断だけのために検査する。x の型は決めないので、x + "a" は誤りにしない。
+    // 使わない関数は診断だけのために検査する。x の型は決めないので、x + "a" は誤りにしない。
     assert_eq!(types("def f(x):\n  return x + \"a\"\nn = 1\n"), "n: int");
-    // 関数の呼び出しはインスタンスになり、Checked を作る（詳しいテストは func.rs）。
+    // 呼んだ関数は Checked の関数になる（詳しいテストは func.rs）。
     let file = SourceFile::new("t.pto", "def f():\n  return 1\nprint(f() + 1)\n");
     let (m, _) = parse(&file);
     let (c, ds) = check(&m, &file);
     assert!(ds.is_empty(), "{ds:?}");
     let c = c.expect("Checked がない");
-    assert_eq!(c.instances.len(), 1);
-    assert_eq!(show(&c.instances[0].ret), "int");
+    assert_eq!(c.functions.len(), 1);
+    assert_eq!(show(&c.functions[0].ret), "int");
 }
 
 #[test]
@@ -1350,55 +1411,47 @@ fn list_method_errors() {
 
 #[test]
 fn calls_with_undecided_arguments() {
-    let instances = |src: &str| run(src).2.expect("Checked がない").instances.len();
-    // 再帰の呼び出しが、要素の型を決める append より前にあっても、検査中のインスタンスを使う。
+    let functions = |src: &str| run(src).2.expect("Checked がない").functions.len();
+    // 再帰の呼び出しが、要素の型を決める append より前にあってもよい。
     let src =
         "d = []\ndef f(a, i):\n    if i < 3:\n        f(a, i + 1)\n        a.append(i)\nf(d, 0)\n";
     assert_eq!(types(src), "d: list[int]");
-    assert_eq!(instances(src), 1);
-    // 型が決まった後で、同じ引数の型になったインスタンスは1つにまとめる。
+    assert_eq!(functions(src), 1);
+    // 空のリストを渡す呼び出しも、要素の型の決まったリストを渡す呼び出しも、同じ関数。
     let src = "def add(a):\n    a.append(1)\nx = []\nadd(x)\nadd([2])\n";
     assert_eq!(types(src), "x: list[int]");
-    assert_eq!(instances(src), 1);
-    assert_eq!(op_of(src, "add(x)"), "Call { instance: 0 }");
-    assert_eq!(op_of(src, "add([2])"), "Call { instance: 0 }");
+    assert_eq!(functions(src), 1);
+    assert_eq!(op_of(src, "add(x)"), "Call { func: 0 }");
+    assert_eq!(op_of(src, "add([2])"), "Call { func: 0 }");
     let src = "def add(a):\n    a.append(1)\nx = []\ny = []\nadd(x)\nadd(y)\n";
     assert_eq!(types(src), "x: list[int]\ny: list[int]");
-    assert_eq!(instances(src), 1);
-    assert_eq!(op_of(src, "add(y)"), "Call { instance: 0 }");
-    // 引数の型が違えば、別のインスタンスのまま。
-    let src = "def add(a, v):\n    a.append(v)\nx = []\ny = []\nadd(x, 1)\nadd(y, \"s\")\n";
-    assert_eq!(types(src), "x: list[int]\ny: list[str]");
-    assert_eq!(instances(src), 2);
-    assert_eq!(op_of(src, "add(y, \"s\")"), "Call { instance: 1 }");
+    assert_eq!(op_of(src, "add(y)"), "Call { func: 0 }");
+    // 引数の型は1つなので、違う型の値を入れるリストには使えない。
+    assert_eq!(
+        errs("def add(a, v):\n    a.append(v)\nx = []\ny = []\nadd(x, 1)\nadd(y, \"s\")\n"),
+        vec!["型が合いません：int と str"]
+    );
     // 要素の型を int にするより先に、関数の中の使い方で決める。
     assert_eq!(
         types("def add(a):\n    a.append(\"s\")\nx = []\nadd(x)\nprint(len(x))\n"),
         "x: list[str]"
     );
-    // ソースで前の呼び出しから検査する（後の呼び出しは、決まった型のインスタンスを使う）。
+    // 2つの関数の使い方が合わなければ、後で解いた方が誤り。
     let src = "def g(a):\n    a.append(2.5)\ndef h(a):\n    a.append(1)\nx = []\ng(x)\nh(x)\n";
     assert_eq!(errs(src), vec!["型が合いません：float と int"]);
-    // 呼ぶたびに引数の型が大きくなる再帰も、インスタンスの数の上限で止まる。
+    // 引数を包んで自分に渡すと、引数の型がそれ自身を含むことになる。
     assert_eq!(
         errs("def f(a):\n    f([a])\nx = []\nf(x)\n"),
-        vec!["型が決まりません"]
+        vec!["型が合いません：? と list[?]"]
     );
-    // インスタンスの数の上限は、引数の型の違うものを数える（同じ型になったものは1つ）。
-    let mut src = String::from("def add(a):\n    a.append(1)\n");
-    for i in 0..40 {
-        src += &format!("x{i} = []\nadd(x{i})\n");
-    }
-    assert_eq!(errs(&src), Vec::<String>::new());
-    assert_eq!(instances(&src), 1);
-    // インスタンスの中の空のリストも int になる。
+    // 関数の中の空のリストも int になる。
     assert_eq!(types("def f():\n    return []\nx = f()\n"), "x: list[int]");
 }
 
 #[test]
-fn forced_instances_fall_off_end() {
-    // 引数の型が決まらないまま作ったインスタンスも実のコードなので、最後まで到達できれば None を
-    // 返す。ここで要素の型が None に決まり、後の append(7) が合わなくなる。
+fn list_arguments_and_fall_off_end() {
+    // 使う関数は、最後まで到達できれば None も返す。ここで要素の型が None に決まり、後の
+    // append(7) が合わなくなる。
     let src = "def first(a):\n    if len(a) > 0:\n        return a[0]\ndef fill(a):\n    a.append(7)\n    return\nx = []\ny = first(x)\nfill(x)\nprint(y, x)\n";
     let (_, _, _, ds) = run(src);
     let msgs: Vec<&str> = ds.iter().map(|d| d.message.as_str()).collect();
@@ -1425,8 +1478,8 @@ fn forced_instances_fall_off_end() {
 
 #[test]
 fn calls_decide_elements_before_defaults() {
-    // 演算の既定の型より先に、引数の型が決まらない呼び出しのインスタンスを作り、関数の中の使い方で
-    // 要素の型を決める。どれも Python で通る。
+    // 演算の既定の型より先に、関数の本体の制約（`append` など）で要素の型を決める。どれも
+    // Python で通る。
     let fill_float = "def fill(a):\n    a.append(1.5)\n    a.append(2.5)\npts = []\nfill(pts)\n";
     let fill_int = "def fill(a):\n    a.append(1)\n";
     let cases = [
@@ -1449,7 +1502,6 @@ fn calls_decide_elements_before_defaults() {
             ),
             "x: list[int]",
         ),
-        // 再帰の呼び出しは、作りかけのインスタンスを待ち、ほかの呼び出しを先にする。
         (
             format!(
                 "def walk(a, i):\n    if i < len(a):\n        walk(a, i + a[i])\n{fill_int}x = []\nwalk(x, 0)\nfill(x)\n"
@@ -1469,47 +1521,32 @@ fn calls_decide_elements_before_defaults() {
 }
 
 #[test]
-fn forced_recursion_with_fresh_lists() {
-    // 再帰の呼び出しの `[]` は、引数の型がすべて決まったインスタンスに、型変数を埋めて合えば、
-    // それを使う（インスタンスを限りなく作らない）。どれも Python で通る。
+fn recursion_with_fresh_lists() {
+    // 再帰の呼び出しに新しい `[]` を渡す。どれも Python で通る。
     let rec = "def f(a, n):\n    a.append(1)\n    if n > 0:\n        f([], n - 1)\n    return\n";
     let h9 = format!("{rec}f([5], 3)\n");
     let h7 = format!("{rec}x = []\nf(x, 3)\nprint(x)\n");
     let h10 = "def build(path, n, out):\n    if n == 0:\n        out.append(len(path))\n        return\n    path.append(n)\n    build(path, n - 1, out)\n    build([], n - 1, out)\nres = []\nbuild([], 3, res)\nprint(res)\n".to_string();
     let mr2 = "def f(a, n):\n    a.append(1)\n    if n > 0:\n        g([], n - 1)\n    return\ndef g(b, n):\n    b.append(2)\n    if n > 0:\n        f([], n - 1)\n    return\nx = []\nf(x, 3)\nprint(x)\n".to_string();
-    for src in [&h9, &h7, &h10, &mr2] {
+    // 本体で要素の型が決まらなくても、空のリストの要素は int になる。
+    let h8 = "def f(a, n):\n    if n > 0:\n        f([], n - 1)\n    return\nx = []\nf(x, 3)\nprint(x)\n".to_string();
+    let h11 = "g = []\ndef f(a, n):\n    if len(g) > 0:\n        a.append(g[0])\n    if n > 0:\n        f([], n - 1)\n    return\nx = []\nf(x, 2)\nprint(x)\n".to_string();
+    for src in [&h9, &h7, &h10, &mr2, &h8, &h11] {
         assert_eq!(errs(src), Vec::<String>::new(), "{src}");
     }
-    let instances = |src: &str| run(src).2.expect("Checked がない").instances.len();
-    assert_eq!(instances(&h9), 1);
-    assert_eq!(instances(&h7), 1);
-    assert_eq!(instances(&mr2), 2);
+    let functions = |src: &str| run(src).2.expect("Checked がない").functions.len();
+    assert_eq!(functions(&h9), 1);
+    assert_eq!(functions(&mr2), 2);
     has_types(&h10, &["res: list[int]"]);
-    // 本体で要素の型が決まらなければ、合うインスタンスがないので、数の上限で止まる（Python では通る）。
-    let h8 = "def f(a, n):\n    if n > 0:\n        f([], n - 1)\n    return\nx = []\nf(x, 3)\nprint(x)\n";
-    let h11 = "g = []\ndef f(a, n):\n    if len(g) > 0:\n        a.append(g[0])\n    if n > 0:\n        f([], n - 1)\n    return\nx = []\nf(x, 2)\nprint(x)\n";
-    for src in [h8, h11] {
-        assert_eq!(errs(src), vec!["型が決まりません"], "{src}");
-    }
+    has_types(&h11, &["g: list[int]", "x: list[int]"]);
 }
 
 #[test]
-fn forced_calls_reuse_only_in_recursion() {
-    // 再帰でない呼び出しは、型の決まったインスタンスを使わない。f([1]) の list[int] で、別の
-    // 呼び出しの x の要素の型を決めない（x は後の g で list[str] になる）。どれも Python で通る。
-    let defs = "def f(a):\n    print(len(a))\ndef g(a):\n    a.append(\"s\")\n";
-    let u1 = format!("{defs}f([1])\nx = []\nf(x)\ng(x)\nprint(x)\n");
-    let u3 = format!("{defs}x = []\nf(x)\ng(x)\nf([1])\nprint(x)\n");
-    for src in [&u1, &u3] {
-        assert_eq!(errs(src), Vec::<String>::new(), "{src}");
-        has_types(src, &["x: list[str]"]);
-    }
-    // 関数の中でも同じ。
-    let u2 = "def show(a):\n    print(len(a))\ndef main():\n    show([1, 2])\n    names = []\n    show(names)\n    fill(names)\n    print(names)\ndef fill(a):\n    a.append(\"s\")\nmain()\n";
-    assert_eq!(errs(u2), Vec::<String>::new());
-    let instances = |src: &str| run(src).2.expect("Checked がない").instances.len();
-    // main、show(list[int])、show(list[str])、fill(list[str])。
-    assert_eq!(instances(u2), 4);
+fn one_call_decides_the_type_for_all_calls() {
+    // f([1]) が f の引数を list[int] に決め、f(x) で x も list[int] になる。後の g の
+    // append("s") が合わない（計画2の Task 6 では、呼び出しごとに型を決めて通していた）。
+    let src = "def f(a):\n    print(len(a))\ndef g(a):\n    a.append(\"s\")\nf([1])\nx = []\nf(x)\ng(x)\nprint(x)\n";
+    assert_eq!(errs(src), vec!["型が合いません：int と str"]);
 }
 
 #[test]

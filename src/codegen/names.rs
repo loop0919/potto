@@ -1,6 +1,6 @@
 //! C++ の名前・型・リテラルの書き方。
 //!
-//! - モジュールの変数は `g_<名前>`、関数の中の変数と引数は `v_<名前>`、インスタンスは
+//! - モジュールの変数は `g_<名前>`、関数の中の変数と引数は `v_<名前>`、関数は
 //!   `f_<名前>_<番号>`。英数字と `_` 以外の文字は `_u<16進>_` に置き換える。
 //! - 生成するコードの一時変数は `t_<番号>` で、利用者の名前（どれも `g_`・`v_`・`f_` で始まる）と
 //!   重ならない。
@@ -32,7 +32,7 @@ pub(super) fn var_name(info: &VarInfo) -> String {
     format!("{prefix}{}", mangle(&info.name))
 }
 
-/// インスタンスの関数名。番号は `Checked::instances` の番号。
+/// 関数名。番号は `Checked::functions` の番号。
 pub(super) fn func_name(name: &str, index: usize) -> String {
     format!("f_{}_{index}", mangle(name))
 }

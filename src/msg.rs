@@ -92,15 +92,6 @@ pub fn no_return_path(ret: &str) -> String {
 pub fn no_return_path_label() -> String {
     "ここで関数が終わると None を返します".to_string()
 }
-/// 関数のインスタンスを作った呼び出し（インスタンスの本体の診断の副ラベル）。`args` は
-/// インスタンスの引数の型（既定値で埋めた後）。
-pub fn call_site(args: &[String]) -> String {
-    if args.is_empty() {
-        "ここで呼んでいます".to_string()
-    } else {
-        format!("ここで呼んでいます（引数：{}）", args.join(", "))
-    }
-}
 pub fn unresolved() -> String {
     "型が決まりません".to_string()
 }
@@ -447,11 +438,6 @@ mod tests {
         assert_eq!(
             internal_panic("式の型がない", Some("src/codegen/mod.rs:1:2")),
             "potto の内部エラーです。\n  式の型がない（src/codegen/mod.rs:1:2）"
-        );
-        assert_eq!(call_site(&[]), "ここで呼んでいます");
-        assert_eq!(
-            call_site(&["str".to_string(), "int".to_string()]),
-            "ここで呼んでいます（引数：str, int）"
         );
         assert_eq!(bad_char('$'), "使えない文字です：$");
         assert_eq!(

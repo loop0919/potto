@@ -102,3 +102,30 @@ fn element_read_is_copied_before_list_change() {
     let cpp = build("g = [[0], [1]]\nu = 1\nv = 2\ng[u].append(v)\n");
     assert!(cpp.contains("g_g.get(g_u).append(g_v);"), "{cpp}");
 }
+
+/// 生成した C++ にある、利用者の関数の名前（`f_<名前>_<番号>`）を、名前の順に重ねずに並べる。
+fn func_names(cpp: &str) -> Vec<String> {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut names: Vec<String> = cpp
+        .match_indices("f_")
+        .filter(|(i, _)| !cpp[..*i].ends_with(ident))
+        .map(|(i, _)| cpp[i..].chars().take_while(|c| ident(*c)).collect())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[test]
+fn one_cpp_function_per_used_def() {
+    // 使わない def（使わない def からだけ呼ぶ def も）の C++ の関数は作らない。番号は使う def の順。
+    let cpp = build(
+        "def g(a):\n    return h(a)\n\n\ndef h(b):\n    return b\n\n\ndef k():\n    return 1\n\n\nprint(k())\n",
+    );
+    assert_eq!(func_names(&cpp), ["f_k_0"], "{cpp}");
+    // 相互再帰の2つの def は、何か所から呼んでも、それぞれ1つずつの C++ の関数になる。
+    let cpp = build(
+        "def ping(a, n):\n    a.append(1)\n    if n > 0:\n        pong([], n - 1)\n\n\ndef pong(b, n):\n    b.append(2)\n    if n > 0:\n        ping([], n - 1)\n\n\nx = []\nping(x, 3)\npong(x, 2)\nprint(x)\n",
+    );
+    assert_eq!(func_names(&cpp), ["f_ping_0", "f_pong_1"], "{cpp}");
+}

@@ -3,7 +3,7 @@
 //! 演算・メソッドは container.rs、繰り返し（`each`）と `print(*x)` は iter.rs。
 //!
 //! 生成する C++ の並び：`#include "potto.hpp"`（Run のときだけ）、モジュールの変数
-//! （`static 型 g_x{};`）、全インスタンスの宣言、全インスタンスの定義、`static int potto_main()`
+//! （`static 型 g_x{};`）、使う def の関数の宣言、その定義、`static int potto_main()`
 //! （モジュール直下のコード）、`int main()`。ランタイムは含まない。
 //!
 //! - 式は Python と同じく左から右に評価する。副作用か失敗のありうる値が2つ以上並ぶときは、
@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use crate::sema::checked::OpImpl;
 use crate::sema::resolve::{Ref, VarId, VarKind};
 use crate::sema::types::Type;
-use crate::sema::{Body, Checked, Instance};
+use crate::sema::{Body, Checked, Function};
 use crate::source::{SourceFile, Span};
 use crate::syntax::ast::*;
 use names::{UNUSED, c_string, cpp_type, func_name, var_name};
@@ -55,7 +55,7 @@ pub(super) struct Gen<'a> {
     /// def 文の id → その def。
     defs: HashMap<NodeId, &'a FuncDef>,
     globals: HashMap<VarId, &'a Type>,
-    /// 今生成しているコード（モジュール直下か、インスタンスの本体）の型と ops。
+    /// 今生成しているコード（モジュール直下か、関数の本体）の型と ops。
     body: &'a Body,
     /// 今生成している関数の本体。
     out: String,
@@ -64,7 +64,7 @@ pub(super) struct Gen<'a> {
     /// 今の関数で作った一時変数の数。
     temps: usize,
     /// 式の id → その式の中に、def した関数の呼び出しか、コンテナを変えるメソッドの呼び出しが
-    /// あるか（`calls_user` が覚える）。メソッドの解決はインスタンスごとなので、`begin` で消す。
+    /// あるか（`calls_user` が覚える）。メソッドの解決はコードごとなので、`begin` で消す。
     user_calls: RefCell<HashMap<NodeId, bool>>,
     /// 最後に `POTTO_LINE` で記録した行（Run のときだけ使う）。`each` が要素を取り出す前に戻す。
     cur_line: usize,
@@ -105,15 +105,15 @@ impl<'a> Gen<'a> {
             let decl = format!("{UNUSED}static {} {}{{}};\n", cpp_type(t), var_name(info));
             out.push_str(&decl);
         }
-        for (i, inst) in checked.instances.iter().enumerate() {
-            out.push_str(&format!("{};\n", self.signature(i, inst, false)));
+        for (i, func) in checked.functions.iter().enumerate() {
+            out.push_str(&format!("{};\n", self.signature(i, func, false)));
         }
         out.push('\n');
-        for (i, inst) in checked.instances.iter().enumerate() {
-            let body = self.instance_body(inst);
+        for (i, func) in checked.functions.iter().enumerate() {
+            let body = self.function_body(func);
             out.push_str(&format!(
                 "{} {{\n{body}}}\n\n",
-                self.signature(i, inst, true)
+                self.signature(i, func, true)
             ));
         }
         self.begin(&checked.main);
@@ -127,13 +127,13 @@ impl<'a> Gen<'a> {
         out
     }
 
-    /// インスタンスの関数の宣言（`names` が false）か、定義の頭（true）。
-    fn signature(&self, index: usize, inst: &Instance, names: bool) -> String {
-        let f = self.defs[&inst.def];
+    /// 関数の宣言（`names` が false）か、定義の頭（true）。
+    fn signature(&self, index: usize, func: &Function, names: bool) -> String {
+        let f = self.defs[&func.def];
         let params: Vec<String> = f
             .params
             .iter()
-            .zip(&inst.params)
+            .zip(&func.params)
             .map(|(p, t)| {
                 if !names {
                     return cpp_type(t);
@@ -144,20 +144,20 @@ impl<'a> Gen<'a> {
             .collect();
         format!(
             "{} {}({})",
-            cpp_type(&inst.ret),
+            cpp_type(&func.ret),
             func_name(&f.name.name, index),
             params.join(", ")
         )
     }
 
-    fn instance_body(&mut self, inst: &'a Instance) -> String {
-        let f = self.defs[&inst.def];
-        self.begin(&inst.body);
+    fn function_body(&mut self, func: &'a Function) -> String {
+        let f = self.defs[&func.def];
+        self.begin(&func.body);
         if self.mode == Mode::Run {
             self.line("pt::LineGuard t_line;");
         }
         self.stmts(&f.body.stmts);
-        if inst.ret == Type::None {
+        if func.ret == Type::None {
             self.line("return pt::None{};");
         }
         std::mem::take(&mut self.out)

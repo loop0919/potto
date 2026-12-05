@@ -1,14 +1,13 @@
-//! 型推論。式は expr.rs、文は stmt.rs、関数（呼び出しごとのインスタンス）は func.rs、
+//! 型推論。式は expr.rs、文は stmt.rs、関数（def ごとに1つの型）は func.rs、
 //! コンテナのリテラル・添字・代入の左辺は container.rs、メソッドは method.rs。
 //!
 //! モジュールを上から順にたどり、式ごとに型を決めて、今たどっているコードの `Body` に書く。
 //! 演算子や組み込み関数の引数の型がその時点でまだ変数なら、制約（`Deferred`）として保留し、
 //! たどり終えた後に `solve` で解き直す。
 //!
-//! 順番：def の引数の型注釈と既定値 → モジュール直下（呼び出しのたびにインスタンスを作って本体を
-//! 検査する）→ `solve`（引数の型が決まらない呼び出しのインスタンスを作り、既定の型を入れ、空の
-//! リテラルの要素を int にする）→ unresolved → 呼ばれない関数の、診断だけのための検査（既定の型は
-//! 入れない）。
+//! 順番：def の引数と戻り値の型、使う関数 → モジュール直下（def の本体は def 文の位置で1回だけ
+//! 検査する）→ `solve`（既定の型を入れ、空のリテラルの要素を int にする。どちらも使う関数と
+//! モジュール直下のコードだけ）→ unresolved。
 //!
 //! 診断を出した式の型は「毒」の型変数にする。毒の型を使う演算は診断を重ねず、毒の型が
 //! 最後まで決まらなくても `unresolved` を出さない（1つの誤りに診断は1つ）。
@@ -26,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use crate::diag::{Diagnostic, has_errors};
 use crate::msg;
 use crate::sema::builtins::Builtin;
-use crate::sema::checked::{Body, Checked, CmpImpl, Instance, OpImpl};
+use crate::sema::checked::{Body, Checked, CmpImpl, Function, OpImpl};
 use crate::sema::resolve::{Owner, Resolution, VarId, VarKind, resolve};
 use crate::sema::types::{TyVar, Type, TypeStore};
 use crate::source::{SourceFile, Span};
@@ -45,9 +44,6 @@ pub fn check(module: &Module, src: &SourceFile) -> (Option<Checked>, Vec<Diagnos
     inf.stmts(&module.body);
     inf.solve(None);
     inf.report_unresolved();
-    // 呼ばれない関数の検査は、unresolved を出した後に行う。この検査が実のコードの決まらない
-    // 型変数を決めてしまっても、unresolved を見逃さないため。
-    inf.check_uncalled();
     diags.append(&mut inf.diags);
     let mut checked = None;
     // 毒は、どこかで診断を出した式にだけ作る。構文の診断は diags に入らないので、毒が
@@ -69,16 +65,16 @@ fn sort_unique(mut diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
     diags
 }
 
-/// 1つのコード（モジュール直下、関数のインスタンス、呼ばれない関数の検査）の検査結果と、途中の情報。
+/// 1つのコード（モジュール直下か、def の本体）の検査結果と、途中の情報。
 pub(super) struct Slot {
     pub(super) body: Body,
     /// 型を記録した式と位置（記録した順）。unresolved の診断に使う。
     order: Vec<(NodeId, Span)>,
     /// 比較の式の id → 段ごとの結果。すべて決まったら ops に入れる。
     stages: HashMap<NodeId, Vec<Option<CmpImpl>>>,
-    /// true なら実のコード（モジュール直下と、そこから呼んだインスタンス）。false なら、呼ばれない
-    /// 関数の、診断だけのための検査。このコードの式には unresolved を出さず、ここからの呼び出しで
-    /// 作るインスタンスも Checked に入れない。
+    /// true なら生成するコード（モジュール直下と、使う関数の本体）。false なら使わない関数の本体で、
+    /// 診断だけを出す。このコードの制約と空のリテラルには既定の型を入れず、式には unresolved を
+    /// 出さず、Checked にも入れない。
     pub(super) report_unresolved: bool,
 }
 
@@ -112,12 +108,6 @@ pub(super) enum Rule {
     /// 引数の型で中身を選ぶ組み込み関数（1引数の int・float・abs・len・pow・divmod・min・max）。
     /// min と max の引数は、すべての引数を単一化した型1つ。
     Call(Builtin),
-    /// 関数の呼び出し。引数は、既定値で埋めた後のすべての引数。型がすべて決まったら
-    /// インスタンスを選ぶ（なければ作る）。`caller` は、呼び出しのあるコードの slots の番号。
-    UserCall {
-        def: NodeId,
-        caller: usize,
-    },
     /// メソッドの呼び出し `受け手.name(...)`。引数は、受け手、位置引数、名前つき引数（`kws` の順）。
     /// 受け手の型の外側が決まるまで待つ（ほかの引数は、決まっていなくても当てはめる）。
     Method {
@@ -184,7 +174,7 @@ pub(super) struct Infer<'a> {
     pub(super) diags: Vec<Diagnostic>,
     /// `VarKind::Global` の変数の型。どのコードからも同じ型。
     globals: HashMap<VarId, Type>,
-    /// 0 はモジュール直下。Task 9 はインスタンスごとに足す。
+    /// 0 はモジュール直下。続けて、モジュール直下の def ごとに1つ（def 文の順）。
     pub(super) slots: Vec<Slot>,
     /// 今たどっているコードの slots の番号。
     pub(super) cur: usize,
@@ -192,19 +182,16 @@ pub(super) struct Infer<'a> {
     /// 毒の型変数。代表が決まっていなければ、その代表も毒とみなす。1つでもあれば
     /// Checked を作らない。
     poison: Vec<TyVar>,
-    /// モジュール直下の def（def 文の id → 引数の型注釈と既定値）。
+    /// モジュール直下の def（def 文の id → 引数と戻り値の型、既定値、slot）。
     defs: HashMap<NodeId, func::DefInfo<'a>>,
-    /// 作ったインスタンス（作った順）。番号は `OpImpl::Call` の番号。
-    insts: Vec<func::Inst>,
     /// 今検査している関数の戻り値の型。モジュール直下では None。
     ret: Option<Type>,
-    /// 今検査している関数の本体の入れ子の深さ。
-    depth: usize,
     /// 今検査している関数の本体で return を見たか。
     saw_return: bool,
     /// 空のリテラル（`[]`）と、繰り返した空のタプル（`for x in ():`）の要素の型変数と、その
-    /// 位置。最後まで決まらなければ `elem_default_round` が int にする。
-    pub(super) empty_elems: Vec<(Type, Span)>,
+    /// 位置と、それを書いたコードの slots の番号。最後まで決まらなければ `elem_default_round` が
+    /// int にする。
+    pub(super) empty_elems: Vec<(Type, Span, usize)>,
 }
 
 impl<'a> Infer<'a> {
@@ -219,9 +206,7 @@ impl<'a> Infer<'a> {
             pending: Vec::new(),
             poison: Vec::new(),
             defs: HashMap::new(),
-            insts: Vec::new(),
             ret: None,
-            depth: 0,
             saw_return: false,
             empty_elems: Vec::new(),
         }
@@ -368,7 +353,7 @@ impl<'a> Infer<'a> {
     }
 
     /// 変数の型。初めて使うときに型変数を作る。モジュールの変数はどのコードからも同じ型、
-    /// 関数の変数は今のコード（インスタンス）ごとの型。
+    /// 関数の変数はその関数の本体のコードの型。
     pub(super) fn var_type(&mut self, v: VarId) -> Type {
         let info = &self.res.vars[v.0 as usize];
         let slot = match (info.kind, info.owner) {
@@ -449,33 +434,17 @@ impl<'a> Infer<'a> {
     }
 
     /// 保留した制約を解く。`only` があれば、そのコードの制約だけを解く。
-    /// 進まなくなったら、次のうち最初に進むものを1つして、また解き直す（2・4・5 は `only` が
-    /// None のときだけ）。
+    /// 進まなくなったら、次のうち最初に進むものを1つして、また解き直す（3 は `only` が None の
+    /// ときだけ）。2 と 3 は、生成するコード（`Slot::report_unresolved`）のものだけ。
     /// 1. 解けるものをすべて解く（`solve_round`）。
-    /// 2. 引数の型が決まらない関数の呼び出しのうち、ソースで最も前のもののインスタンスを作る。
-    ///    ただし、引数の型が決まらないインスタンスがもうある関数の呼び出し（作りかけの
-    ///    インスタンスの中の再帰）は飛ばす（`force_round(true)`）。
-    /// 3. 片方が決まっている演算はもう片方を同じ型にし、どれも決まっていない演算は int（`in` と
-    ///    `len` は str）にする（`default_round`）。
-    /// 4. 2 で飛ばした呼び出しのインスタンスを作る（`force_round(false)`）。
-    /// 5. 空のリテラルの要素の型を int にする（`elem_default_round`）。
-    ///
-    /// 2 を 3 より先にするのは、要素の型を、既定の型より先に関数の中の使い方（`append` など）で
-    /// 決めるため。`x = []; add(x); print(x[0] + x[0])` の `add` が str を入れるなら、x は
-    /// `list[str]`。
-    ///
-    /// 通らないもの（Python では通る）：空のままのリストの要素の演算の結果を、本体でそれを float に
-    /// する関数に渡す。`x = []` が空のまま `for v in x: print(f(v + v))` とし、`f(n)` が `n + 1.5`
-    /// を返すなど（`f(v * 2)` も同じ）。f のインスタンスが先にでき、n（`v + v` の値）を float に
-    /// してから、`v + v` の v が既定の int になり、int の演算の結果と float が合わない。
+    /// 2. 片方が決まっている演算はもう片方を同じ型にし、どれも決まっていない演算は int（`in` と
+    ///    `len` は str）にする。ただし、どれも決まっていない算術の演算の結果が float に決まって
+    ///    いれば float にする（`default_round`）。
+    /// 3. 空のリテラルの要素の型を int にする（`elem_default_round`）。
     pub(super) fn solve(&mut self, only: Option<usize>) {
-        let all = only.is_none();
         loop {
             while self.solve_round(only) {}
-            if (all && self.force_round(true))
-                || self.default_round(only)
-                || (all && (self.force_round(false) || self.elem_default_round()))
-            {
+            if self.default_round(only) || (only.is_none() && self.elem_default_round()) {
                 continue;
             }
             return;
@@ -494,11 +463,10 @@ impl<'a> Infer<'a> {
                 progress = true;
                 continue;
             }
-            let from = self.diags.len();
             match self.apply(&d.rule, &d.args, d.span) {
                 Outcome::Wait => self.pending.push(d),
                 out => {
-                    self.settle(d, out, from);
+                    self.settle(d, out);
                     progress = true;
                 }
             }
@@ -506,8 +474,8 @@ impl<'a> Infer<'a> {
         progress
     }
 
-    /// 当てはめた制約の結果を書く。`from` は当てはめる前の診断の数。
-    fn settle(&mut self, d: Deferred, out: Outcome, from: usize) {
+    /// 当てはめた制約の結果を書く。
+    fn settle(&mut self, d: Deferred, out: Outcome) {
         match out {
             Outcome::Done(t, imp) => {
                 if let Err(e) = self.store.unify(&d.result, &t, d.span) {
@@ -524,58 +492,31 @@ impl<'a> Infer<'a> {
             Outcome::Silent => self.mark_poison(&d.result),
             Outcome::Wait => unreachable!("待つ制約は settle しない"),
         }
-        // 制約がインスタンスの本体のものなら、ここで出た診断に、そのインスタンスを作った
-        // 呼び出しを（呼び出しをさかのぼって）添える。
-        if self.diags.len() > from {
-            let labels = self.call_labels(d.body);
-            self.add_call_labels(from, &labels);
-        }
     }
 
-    /// 引数の型が決まらずに保留している関数の呼び出しのうち、ソースで最も前のものを、今の引数の
-    /// 型（決まっていない型変数は呼び出し側と共有したまま）でインスタンスにする。したら true。
-    /// `x = []; add(x)` の x の要素の型を、`add` の中の `append` から決めるため。
-    ///
-    /// `strict` なら、引数の型が決まらないインスタンスがもうある関数の呼び出しは飛ばす。
-    /// 作りかけのインスタンスの中の再帰（相互再帰も）を、既定の型を入れる前に広げないため。
-    fn force_round(&mut self, strict: bool) -> bool {
-        let first = (0..self.pending.len())
-            .filter(|&i| match self.pending[i].rule {
-                Rule::UserCall { def, .. } => !strict || !self.has_open_instance(def),
-                _ => false,
-            })
-            .min_by_key(|&i| (self.pending[i].span.start, self.pending[i].span.end));
-        let Some(i) = first else { return false };
-        let d = self.pending.remove(i);
-        let Rule::UserCall { def, caller } = d.rule else {
-            unreachable!("関数の呼び出しの制約を選んだ")
-        };
-        if d.args.iter().any(|(t, _)| self.is_poisoned(t)) {
-            self.mark_poison(&d.result);
-            return true;
-        }
-        let from = self.diags.len();
-        let out = self.user_call_rule(def, caller, &d.args, d.span, true);
-        self.settle(d, out, from);
-        true
-    }
-
-    /// `empty_elems` のうち、まだ決まっていない最初の型変数を int にする。したら true。
-    /// 要素が1つも入らないので、どの型にしても出力は変わらない。毒の型変数には入れない。
+    /// `empty_elems` のうち、生成するコードに書いた、まだ決まっていない最初の型変数を int にする。
+    /// したら true。要素が1つも入らないので、どの型にしても出力は変わらない。毒の型変数には入れない。
     fn elem_default_round(&mut self) -> bool {
         let found = self
             .empty_elems
             .iter()
-            .find(|(t, _)| matches!(self.store.resolve(t), Type::Var(_)) && !self.is_poisoned(t))
+            .find(|(t, _, body)| {
+                self.slots[*body].report_unresolved
+                    && matches!(self.store.resolve(t), Type::Var(_))
+                    && !self.is_poisoned(t)
+            })
             .cloned();
-        let Some((t, span)) = found else { return false };
+        let Some((t, span, _)) = found else {
+            return false;
+        };
         // 決まっていない型変数と int の単一化は失敗しない。
         self.store.unify(&t, &Type::Int, span).is_ok()
     }
 
-    /// 決まっていない引数に既定の型を入れる。入れたら true。
+    /// 生成するコードの制約の、決まっていない引数に既定の型を入れる。入れたら true。
     fn default_round(&mut self, only: Option<usize>) -> bool {
-        let in_scope = |d: &Deferred| only.is_none_or(|b| b == d.body);
+        let generated: Vec<bool> = self.slots.iter().map(|s| s.report_unresolved).collect();
+        let in_scope = |d: &Deferred| only.is_none_or(|b| b == d.body) && generated[d.body];
         let mut changed = false;
         for i in 0..self.pending.len() {
             if !in_scope(&self.pending[i]) {
@@ -599,11 +540,27 @@ impl<'a> Infer<'a> {
                 .args
                 .iter()
                 .all(|(t, _)| matches!(self.store.resolve(t), Type::Var(_)));
-            if in_scope(d) && nothing_known && self.fill_defaults(i, None) {
-                return true;
+            if in_scope(d) && nothing_known {
+                let hint = self.float_result(d);
+                if self.fill_defaults(i, hint.as_ref()) {
+                    return true;
+                }
             }
         }
         false
+    }
+
+    /// d が、int の引数なら int を返す算術の演算（`/` 以外の二項演算子と、単項の `-`・`+`）で、
+    /// その結果がもう float に決まっていれば float。決まっていない引数を int にすると、演算の結果が
+    /// int になって合わない（`f(v + v)` の f が、引数を float に決めたとき）。
+    fn float_result(&self, d: &Deferred) -> Option<Type> {
+        let arith = matches!(
+            d.rule,
+            Rule::Binary(
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::FloorDiv | BinOp::Mod | BinOp::Pow
+            ) | Rule::Unary(UnaryOp::Neg | UnaryOp::Pos)
+        );
+        (arith && self.store.resolve(&d.result) == Type::Float).then_some(Type::Float)
     }
 
     /// i 番目の制約の、決まっていない引数に既定の型を入れる。1つでも入れられたら true。
@@ -634,7 +591,7 @@ impl<'a> Infer<'a> {
         let poison = self.poison_roots();
         let mut reported: HashSet<TyVar> = HashSet::new();
         let mut found = Vec::new();
-        for (n, slot) in self.slots.iter().enumerate() {
+        for slot in &self.slots {
             if !slot.report_unresolved {
                 continue;
             }
@@ -650,14 +607,11 @@ impl<'a> Infer<'a> {
                     continue;
                 }
                 reported.extend(vs);
-                found.push((span, n));
+                found.push(span);
             }
         }
-        for (span, n) in found {
-            let from = self.diags.len();
+        for span in found {
             self.error(msg::unresolved(), span);
-            let labels = self.call_labels(n);
-            self.add_call_labels(from, &labels);
         }
     }
 
@@ -668,7 +622,7 @@ impl<'a> Infer<'a> {
             store,
             globals,
             slots,
-            insts,
+            defs,
             ..
         } = self;
         let mut ids: Vec<VarId> = globals.keys().copied().collect();
@@ -678,25 +632,29 @@ impl<'a> Infer<'a> {
             let decl = res.vars[v.0 as usize].decl;
             gs.push((v, zonk_full(&store, &globals[&v], decl)?));
         }
-        let (kept, index) = merge_instances(&store, &insts);
         let mut slots: Vec<Option<Slot>> = slots.into_iter().map(Some).collect();
         let main = slots[0].take().expect("モジュール直下のコードがない");
-        let mut main = finish_body(main, &store, &res)?;
-        renumber_calls(&mut main, &index);
-        let mut instances = Vec::new();
-        for inst in kept.into_iter().map(|i| &insts[i]) {
-            let slot = slots[inst.slot].take().expect("インスタンスのコードがない");
-            let mut body = finish_body(slot, &store, &res)?;
-            renumber_calls(&mut body, &index);
-            let params = inst
+        let main = finish_body(main, &store, &res)?;
+        let mut used: Vec<(NodeId, &func::DefInfo)> = defs
+            .iter()
+            .filter(|(_, info)| info.func.is_some())
+            .map(|(id, info)| (*id, info))
+            .collect();
+        used.sort_by_key(|(_, info)| info.func);
+        let mut functions = Vec::new();
+        for (def, info) in used {
+            let slot = slots[info.slot].take().expect("関数の本体のコードがない");
+            let body = finish_body(slot, &store, &res)?;
+            let at = info.f.name.span;
+            let params = info
                 .params
                 .iter()
-                .map(|t| zonk_full(&store, t, inst.name_span))
+                .map(|t| zonk_full(&store, t, at))
                 .collect::<Result<_, _>>()?;
-            instances.push(Instance {
-                def: inst.def,
+            functions.push(Function {
+                def,
                 params,
-                ret: zonk_full(&store, &inst.ret, inst.name_span)?,
+                ret: zonk_full(&store, &info.ret, at)?,
                 body,
             });
         }
@@ -704,7 +662,7 @@ impl<'a> Infer<'a> {
             res,
             globals: gs,
             main,
-            instances,
+            functions,
         })
     }
 }
@@ -712,7 +670,7 @@ impl<'a> Infer<'a> {
 /// 決まっていない引数 k に入れる型。`known` は決まっている引数の型（なければ None）。
 fn default_arg(rule: &Rule, k: usize, known: Option<&Type>) -> Option<Type> {
     Some(match rule {
-        Rule::AndOr | Rule::UserCall { .. } | Rule::Method { .. } | Rule::Sortable => return None,
+        Rule::AndOr | Rule::Method { .. } | Rule::Sortable => return None,
         // 代入と del の対象は、何にしても誤りになりうるので決めない（読み出しは str にする）。
         Rule::Index(_, Access::Store | Access::Del) if k == 0 => return None,
         Rule::Index(_, Access::Read) if k == 0 => Type::Str,
@@ -743,42 +701,6 @@ pub(super) fn has_var(t: &Type) -> bool {
 fn zonk_full(store: &TypeStore, t: &Type, span: Span) -> Result<Type, Span> {
     let z = store.zonk(t);
     if has_var(&z) { Err(span) } else { Ok(z) }
-}
-
-/// Checked に入れるインスタンスを選ぶ。呼ばれない関数の検査から作ったものは入れない。引数の型が
-/// 決まらないうちに作ったインスタンス（`force_round`）は、型が決まった後で別のインスタンスと同じ
-/// 引数の型になりうるので、zonk した引数と戻り値の型が同じものは、最初の1つにまとめる。
-/// 返すのは、入れるインスタンスの insts の番号（入れる順）と、insts の番号 → Checked の番号。
-fn merge_instances(store: &TypeStore, insts: &[func::Inst]) -> (Vec<usize>, HashMap<usize, usize>) {
-    let sig = |i: &func::Inst| -> (NodeId, Vec<Type>, Type) {
-        let params = i.params.iter().map(|t| store.zonk(t)).collect();
-        (i.def, params, store.zonk(&i.ret))
-    };
-    let mut kept: Vec<usize> = Vec::new();
-    let mut index = HashMap::new();
-    for (i, inst) in insts.iter().enumerate().filter(|(_, i)| i.real) {
-        let s = sig(inst);
-        let n = match kept.iter().position(|&k| sig(&insts[k]) == s) {
-            Some(n) => n,
-            None => {
-                kept.push(i);
-                kept.len() - 1
-            }
-        };
-        index.insert(i, n);
-    }
-    (kept, index)
-}
-
-/// `OpImpl::Call` の番号を、Checked に入れるインスタンスの番号に直す。
-fn renumber_calls(body: &mut Body, index: &HashMap<usize, usize>) {
-    for op in body.ops.values_mut() {
-        if let OpImpl::Call { instance } = op
-            && let Some(&j) = index.get(instance)
-        {
-            *instance = j;
-        }
-    }
 }
 
 /// コードの型をすべて zonk し、比較の段を ops にまとめる。

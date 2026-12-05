@@ -4,11 +4,11 @@
 //!   関数の位置の式（`print`、`sys.exit` とその `sys`、def した関数の名前）と、`for` の反復対象の
 //!   `range(...)` の呼び出しとその `range` である（値を持たないので型がない）。
 //! - def の既定値の式（定数）の型は `main.expr_types` に入る。呼び出しで既定値を使うときは、
-//!   その式を呼び出しの位置で書けばよい（型は `Instance::params` と同じ）。
-//! - def の本体はインスタンスごとに検査する。本体の式の型と ops は `Instance::body` に、
-//!   その def の Param と Local の型は `Instance::body.var_types` に入る。モジュールの変数
-//!   （`global x` と書いたものを含む）は、どのインスタンスからも `Checked::globals` の型。
-//!   呼ばれない関数（インスタンスのない def）は生成しなくてよい。
+//!   その式を呼び出しの位置で書けばよい（型は `Function::params` と同じ）。
+//! - 関数の型は def ごとに1つ。使う def（モジュール直下のコードから呼び出しをたどって届く def）
+//!   だけが `Checked::functions` に入る。本体の式の型と ops は `Function::body` に、その def の
+//!   Param と Local の型は `Function::body.var_types` に入る。モジュールの変数（`global x` と
+//!   書いたものを含む）は、どの関数からも `Checked::globals` の型。使わない def は生成しない。
 //! - メソッドの呼び出し `a.append(x)` は、受け手 `a` と引数の式に型が入る（関数の位置の
 //!   `a.append` には入らない）。`OpImpl::Method` は呼び出しの式の id に入る。引数は位置引数と、
 //!   `sort` の `reverse=` だけ。値を返さないメソッドの呼び出しの型は None。
@@ -37,8 +37,8 @@ pub struct Checked {
     /// モジュール直下のコード。モジュールの for・while・if の中で作った変数
     /// （`VarKind::Local`、`Owner::Module`）の型は `main.var_types` に入る。
     pub main: Body,
-    /// 関数のインスタンス（作った順）。`OpImpl::Call { instance }` はこの番号。
-    pub instances: Vec<Instance>,
+    /// 使う def の関数（def 文の順）。`OpImpl::Call { func }` はこの番号。
+    pub functions: Vec<Function>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -51,9 +51,9 @@ pub struct Body {
     pub ops: HashMap<NodeId, OpImpl>,
 }
 
-/// 関数を、ある引数の型で呼んだときのもの。同じ def でも引数の型が違えば別のインスタンス。
+/// 使う def の関数。
 #[derive(Clone, Debug, PartialEq)]
-pub struct Instance {
+pub struct Function {
     /// def 文の `Stmt.id`。
     pub def: NodeId,
     /// 既定値で埋めた後の、すべての引数の型（def に書いた順）。
@@ -126,9 +126,9 @@ pub enum OpImpl {
     /// `a *= n`（a はリスト）。その場で繰り返す。文の id に入れる。
     ListRepeatInPlace,
     Builtin(BuiltinCall),
-    /// def した関数の呼び出し。`instance` は `Checked::instances` の番号。
+    /// def した関数の呼び出し。`func` は `Checked::functions` の番号。
     Call {
-        instance: usize,
+        func: usize,
     },
     SysSetRecursionLimit,
     SysExit,

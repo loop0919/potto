@@ -482,16 +482,12 @@ impl Infer<'_> {
 
     // ---- 規則 ----
 
-    /// 規則を当てはめる。引数の型の先頭がまだ変数なら Wait（関数とメソッドの呼び出しは、それぞれの
-    /// 規則が決める）。
+    /// 規則を当てはめる。引数の型の先頭がまだ変数なら Wait（メソッドの呼び出しは、その規則が
+    /// 決める）。
     pub(super) fn apply(&mut self, rule: &Rule, args: &[(Type, Span)], span: Span) -> Outcome {
-        // この2つは、引数の型の先頭がまだ変数でも当てはめる（それぞれが待つかを決める）。
-        match rule {
-            Rule::UserCall { def, caller } => {
-                return self.user_call_rule(*def, *caller, args, span, false);
-            }
-            Rule::Method { name, kws } => return self.method_rule(name, kws, args, span),
-            _ => {}
+        // 引数の型の先頭がまだ変数でも当てはめる（待つかはメソッドの規則が決める）。
+        if let Rule::Method { name, kws } = rule {
+            return self.method_rule(name, kws, args, span);
         }
         let heads: Vec<Type> = args.iter().map(|(t, _)| self.store.resolve(t)).collect();
         if heads.iter().any(|t| matches!(t, Type::Var(_))) {
@@ -516,7 +512,7 @@ impl Infer<'_> {
             Rule::Index(lit, access) => self.index_rule(*lit, *access, args, &heads, span),
             Rule::Call(b) => self.builtin_rule(*b, &heads, span),
             Rule::Sortable => self.sortable_rule(&heads[0], span),
-            Rule::UserCall { .. } | Rule::Method { .. } => unreachable!("上で当てはめた"),
+            Rule::Method { .. } => unreachable!("上で当てはめた"),
         }
     }
 

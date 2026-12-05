@@ -1,0 +1,4 @@
+body_error_from_calls.pto:6:12: エラー: - は str に使えません
+  |
+6 |     return -z
+  |            ^^

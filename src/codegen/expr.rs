@@ -383,7 +383,7 @@ impl<'a> Gen<'a> {
         }
         match self.op(e.id) {
             OpImpl::Builtin(b) => self.builtin(*b, args),
-            OpImpl::Call { instance } => self.user_call(*instance, args),
+            OpImpl::Call { func } => self.user_call(*func, args),
             OpImpl::Method(m) => self.method_call(*m, method_receiver(e), args),
             op => panic!("呼び出しの解決が合わない: {op:?}"),
         }
@@ -545,10 +545,10 @@ impl<'a> Gen<'a> {
     }
 
     /// def した関数の呼び出し。引数を書いた順に評価し、位置引数・名前つき引数・既定値の順に埋める。
-    fn user_call(&mut self, instance: usize, args: &[Arg]) -> String {
+    fn user_call(&mut self, index: usize, args: &[Arg]) -> String {
         let checked = self.checked;
-        let inst = &checked.instances[instance];
-        let f = self.defs[&inst.def];
+        let func = &checked.functions[index];
+        let f = self.defs[&func.def];
         let items: Vec<(&Expr, Use)> = args.iter().map(|a| (arg_expr(a), Use::Once)).collect();
         let (pre, codes) = self.seq(&items);
         let mut slots: Vec<Option<String>> = vec![None; f.params.len()];
@@ -570,7 +570,7 @@ impl<'a> Gen<'a> {
         let values: Vec<String> = slots
             .into_iter()
             .zip(&f.params)
-            .zip(&inst.params)
+            .zip(&func.params)
             .map(|((slot, p), t)| {
                 slot.unwrap_or_else(|| {
                     let d = p
@@ -581,7 +581,7 @@ impl<'a> Gen<'a> {
                 })
             })
             .collect();
-        let name = func_name(&f.name.name, instance);
+        let name = func_name(&f.name.name, index);
         wrap(pre, format!("{name}({})", values.join(", ")))
     }
 }
@@ -663,7 +663,7 @@ pub(super) fn binary_code(imp: &OpImpl, ta: &Type, tb: &Type, x: String, y: Stri
     }
 }
 
-/// 既定値（定数）の式。型は t（Instance::params の型）。
+/// 既定値（定数）の式。型は t（Function::params の型）。
 fn const_value(e: &Expr, t: &Type) -> String {
     match (&e.kind, t) {
         (ExprKind::Int(v), _) => int_lit(*v as i64),

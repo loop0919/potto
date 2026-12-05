@@ -24,7 +24,7 @@ impl Infer<'_> {
         }
         let elem = self.store.fresh();
         if xs.is_empty() {
-            self.empty_elems.push((elem.clone(), span));
+            self.empty_elems.push((elem.clone(), span, self.cur));
         }
         let mut bad = false;
         for x in xs {
@@ -53,7 +53,7 @@ impl Infer<'_> {
             Type::Tuple(items) => {
                 let Some(first) = items.first() else {
                     let elem = self.store.fresh();
-                    self.empty_elems.push((elem.clone(), span));
+                    self.empty_elems.push((elem.clone(), span, self.cur));
                     return Some(elem);
                 };
                 for t in &items[1..] {

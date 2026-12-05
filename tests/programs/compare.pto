@@ -20,6 +20,17 @@ def f(v):
     return v
 
 
+# 関数ごとに型は1つなので、bool と str は別の関数で
+def fb(v):
+    print("fb", v)
+    return v
+
+
+def fs(v):
+    print("fs", v)
+    return v
+
+
 print(f(1) < f(2) < f(3))
 print(f(3) < f(2) < f(1))
 print(f(1) < f(2) > f(0) == f(0))
@@ -27,5 +38,5 @@ print(f(0) or f(5))
 print(f(2) and f(0))
 print(f(0) and f(9))
 print(f(7) or f(9))
-print(f(True) and f(False))
-print(f("a") in f("cat"))
+print(fb(True) and fb(False))
+print(fs("a") in fs("cat"))

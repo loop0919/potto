@@ -30,7 +30,20 @@ def twice(x):
     return x * 2
 
 
-print(twice(1), twice(1.5), twice("ab"), twice(True))
+# 関数ごとに型は1つなので、float・str・bool は別の関数で
+def twice_float(x):
+    return x * 2
+
+
+def twice_str(x):
+    return x * 2
+
+
+def twice_bool(x):
+    return x * 2
+
+
+print(twice(1), twice(-3), twice_float(1.5), twice_str("ab"), twice_bool(True))
 
 counter = 0
 
@@ -81,15 +94,24 @@ def order(tag):
     return tag
 
 
+def order_str(tag):
+    print("call", tag)
+    return tag
+
+
 print(order(1) + order(2) * order(3))
-print(order("x") + order("y"), -order(4), order(10) // order(3), order(2) ** order(3))
+print(order_str("x") + order_str("y"), -order(4), order(10) // order(3), order(2) ** order(3))
 
 
 def swap(p):
     return p[1], p[0]
 
 
-print(swap((1, "x")), swap(swap((2.5, None))))
+def flip(p):
+    return p[1], p[0]
+
+
+print(swap((1, 2)), swap(swap((3, 4))), flip((2.5, None)))
 
 
 def area(w: int, h: int = 3) -> int:

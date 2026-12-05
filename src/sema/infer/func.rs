@@ -1,61 +1,43 @@
-//! 関数の型。呼び出しごとにインスタンスを作る。
+//! 関数の型。関数ごとに型を1つに決める（設計書の「型」の節）。
 //!
-//! - 呼び出しは、位置引数、名前つき引数、既定値の順に引数を埋め、型注釈があれば単一化する。
-//! - 引数の型を zonk したものを鍵にして、同じ関数・同じ鍵のインスタンスを探す（インスタンスの
-//!   引数の型も zonk して比べる。型変数は同じ変数のときだけ等しい）。なければ作り、その場で本体を
-//!   新しい `Slot` で検査する。検査中のインスタンスを（再帰で）呼んだら、その戻り値の型変数を使う。
-//! - 見つからず、引数の型にまだ決まっていない部分があれば、呼び出しを制約（`Rule::UserCall`）として
-//!   保留し、決まってからインスタンスを選ぶ。それでも決まらなければ、`solve` の `force_round` が、
-//!   ソースで前の呼び出しから順に、決まっていない型変数を呼び出し側と共有したままインスタンスにする
-//!   （`x = []; add(x)` の x の要素の型が、add の中の append で決まる）。そのインスタンスの中の
-//!   再帰の呼び出しは、同じ型変数の鍵なので、検査中のインスタンスを使う。再帰の呼び出しなら、作る
-//!   前に、引数の型がすべて決まったインスタンスのうち、鍵の型変数を埋めれば同じになるものがあれば、
-//!   それを使う（再帰の `f([], n - 1)` の `[]` で、インスタンスを作り続けない）。型が決まった後で
-//!   同じ鍵になったインスタンスは、`into_checked` が1つにまとめる。
-//! - 呼ぶたびに型が大きくなる再帰（`f((x,))`）は、関数ごとのインスタンスの引数の型の種類の数と
-//!   インスタンスの数、鍵の大きさ、検査中のインスタンスの入れ子の深さに上限を置いて止め、
-//!   unresolved を出す。
-//! - インスタンスの本体の診断には、そのインスタンスを作った呼び出しを副ラベルで添える。入れ子の
-//!   インスタンスなら、呼び出しをさかのぼってすべて添える（`instantiate`、`call_labels`）。
-//! - インスタンスが1つもできなかった関数は、引数を新しい型変数（型注釈があればその型）にして
-//!   1回だけ検査し、診断だけを出す。このとき既定の型は入れず、unresolved も出さない。
+//! - `collect_defs` が、モジュール直下の def ごとに、引数の型と戻り値の型を作る（新しい型変数で、
+//!   型注釈があればその型と単一化する）。既定値の定数の型は、渡されたかどうかにかかわらず、引数の
+//!   型と単一化する（`def f(a, k=0)` の k は int）。
+//! - 使う関数は、モジュール直下のコードから、def を指す名前（`Ref::Func`）をたどって届く def。
+//!   def の本体ごとにその名前を集め、幅優先でたどる。def ごとにコード（slot）を1つ作る。使わない
+//!   関数の slot は `report_unresolved` が false で、診断は出すが、既定の型を入れず、unresolved も
+//!   出さず、Checked にも入れない。
+//! - def の本体は1回だけ、def 文の位置（`def_stmt`）で、その def の slot で検査する。
+//! - 呼び出しは、位置引数、名前つき引数、既定値の順に引数を埋め、def の引数の型と1つずつ
+//!   単一化する。合わなければ型の食い違いを出す（副ラベルは引数の型が決まった場所）。式の型は def の
+//!   戻り値の型。
 
-use std::collections::HashMap;
+use std::collections::{HashSet, VecDeque};
 
 use super::expr::{Allow, CallArgs};
 use super::stmt::type_expr_span;
-use super::{Impl, Infer, Outcome, Rule, Slot, has_var};
+use super::{Infer, Slot, has_var};
 use crate::diag::Diagnostic;
 use crate::msg;
 use crate::sema::builtins::{Builtin, LibModule};
 use crate::sema::checked::OpImpl;
 use crate::sema::resolve::Ref;
-use crate::sema::types::{TyVar, Type};
+use crate::sema::types::Type;
 use crate::source::Span;
 use crate::syntax::ast::*;
 
-/// 1つの関数のインスタンスの、引数の型の種類の数の上限。呼ぶたびに引数の型が変わる再帰を止める。
-/// 引数の型が決まった後で同じ型になったインスタンスは1つと数える（`into_checked` が1つに
-/// まとめる。`x0 = []; add(x0)`、`x1 = []; add(x1)`…）。
-const MAX_INSTANCES: usize = 32;
-/// 1つの関数のインスタンスの数（同じ引数の型になったものも数える）の上限。型の決まらない引数
-/// （再帰の `f([], n - 1)` の `[]`）で作ったインスタンスが、作るたびに既にある引数の型に決まると、
-/// 種類の数は増えない（要素の型が、決まらないグローバルの要素の型と結びつくときなど）。
-const MAX_RAW_INSTANCES: usize = 8 * MAX_INSTANCES;
-/// インスタンスの鍵（引数の型すべて）の大きさ（型の節の数）の上限。
-const MAX_KEY_SIZE: usize = 256;
-/// 検査中のインスタンスの入れ子の深さの上限。本体の検査は再帰するので、スタックを守る
-/// （いくつもの関数が順に型を大きくしながら呼び合うと、関数ごとの上限だけでは深くなる）。
-const MAX_DEPTH: usize = 64;
-
-/// モジュール直下の def の、引数の型注釈と既定値。
+/// モジュール直下の def の型と既定値。
 pub(super) struct DefInfo<'a> {
-    f: &'a FuncDef,
-    /// 引数ごとの型注釈と、その位置。書いていないか、対応していない注釈なら None。
-    anns: Vec<Option<(Type, Span)>>,
+    pub(super) f: &'a FuncDef,
+    /// 引数ごとの型（既定値で埋める引数も）。
+    pub(super) params: Vec<Type>,
     /// 引数ごとの既定値。
     defaults: Vec<Option<DefaultValue>>,
-    ret_ann: Option<(Type, Span)>,
+    pub(super) ret: Type,
+    /// 本体を検査したコードの slots の番号。
+    pub(super) slot: usize,
+    /// 使う関数なら、`Checked::functions` の番号。
+    pub(super) func: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -66,28 +48,11 @@ enum DefaultValue {
     Bad,
 }
 
-/// 関数のインスタンス。
-pub(super) struct Inst {
-    pub(super) def: NodeId,
-    /// 既定値で埋めた後の、すべての引数の型（作ったときに zonk したもの）。`force_round` で
-    /// 作ったものは、決まっていない型変数を含みうる（呼び出し側と共有する）。比べるときは zonk する。
-    pub(super) params: Vec<Type>,
-    pub(super) ret: Type,
-    /// 本体を検査したコードの slots の番号。
-    pub(super) slot: usize,
-    /// false なら、呼ばれない関数の検査から作った（Checked に入れない）。
-    pub(super) real: bool,
-    /// 戻り値の型が決まらないときに示す場所（def の名前）。
-    pub(super) name_span: Span,
-    /// このインスタンスを作った呼び出しの位置。本体の診断に副ラベルとして添える。
-    pub(super) call: Span,
-    /// その呼び出しのあるコードの slots の番号。
-    pub(super) caller: usize,
-}
-
 impl<'a> Infer<'a> {
-    /// モジュール直下の def の型注釈と既定値を調べる。デコレータの診断もここで出す。
+    /// モジュール直下の def の引数の型と戻り値の型を作り、使う関数を決めて、def ごとにコードの
+    /// slot を作る。デコレータの診断もここで出す。
     pub(super) fn collect_defs(&mut self, module: &'a Module) {
+        let mut order = Vec::new();
         for s in &module.body {
             let StmtKind::Def(f) = &s.kind else { continue };
             if !self.res.funcs.contains(&s.id) {
@@ -96,7 +61,7 @@ impl<'a> Infer<'a> {
             if let Some(d) = f.decorators.first() {
                 self.error(msg::unsupported("デコレータ"), d.span);
             }
-            let mut anns = Vec::new();
+            let mut params = Vec::new();
             let mut defaults = Vec::new();
             for p in &f.params {
                 let ann = p.ann.as_ref().and_then(|a| self.ann_with_span(a));
@@ -104,17 +69,45 @@ impl<'a> Infer<'a> {
                     .default
                     .as_ref()
                     .map(|d| self.default_value(d, ann.as_ref()));
-                anns.push(ann);
+                // t は新しい型変数なので、型注釈との単一化は失敗しない。型注釈があれば、既定値の
+                // 型がそれと同じことを default_value が確かめた（合わなければ Bad）。
+                let t = self.store.fresh();
+                if let Some((a, at)) = &ann {
+                    let _ = self.store.unify(&t, a, *at);
+                }
+                if let Some(DefaultValue::Const(c, at)) = &default {
+                    let _ = self.store.unify(&t, c, *at);
+                }
+                params.push(t);
                 defaults.push(default);
             }
-            let ret_ann = f.ret.as_ref().and_then(|a| self.ann_with_span(a));
+            let ret = self.store.fresh();
+            if let Some((a, at)) = f.ret.as_ref().and_then(|a| self.ann_with_span(a)) {
+                let _ = self.store.unify(&ret, &a, at);
+            }
             let info = DefInfo {
                 f,
-                anns,
+                params,
                 defaults,
-                ret_ann,
+                ret,
+                slot: 0,
+                func: None,
             };
             self.defs.insert(s.id, info);
+            order.push(s.id);
+        }
+        let used = self.used_defs(module);
+        let mut funcs = 0;
+        for id in order {
+            let used = used.contains(&id);
+            let slot = self.slots.len();
+            self.slots.push(Slot::new(used));
+            let info = self.defs.get_mut(&id).expect("上で入れた def");
+            info.slot = slot;
+            if used {
+                info.func = Some(funcs);
+                funcs += 1;
+            }
         }
     }
 
@@ -137,7 +130,34 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// モジュール直下の def 文。既定値の式の型をモジュール直下のコードに記録する。
+    /// 使う関数：モジュール直下のコードから、def を指す名前をたどって届く def（幅優先）。
+    fn used_defs(&self, module: &Module) -> HashSet<NodeId> {
+        let mut used = HashSet::new();
+        let mut queue = VecDeque::new();
+        self.func_refs(&module.body, &mut queue);
+        while let Some(def) = queue.pop_front() {
+            if let Some(info) = self.defs.get(&def)
+                && used.insert(def)
+            {
+                self.func_refs(&info.f.body.stmts, &mut queue);
+            }
+        }
+        used
+    }
+
+    /// 文の並びの中の、def を指す名前（`Ref::Func`）の def を out に足す。def 文の中には入らない
+    /// （モジュール直下の def の本体は `used_defs` がたどり、入れ子の def は名前解決が報告した）。
+    fn func_refs(&self, ss: &[Stmt], out: &mut VecDeque<NodeId>) {
+        each_expr_in(ss, &mut |e| {
+            if let ExprKind::Name(_) = e.kind
+                && let Some(Ref::Func(d)) = self.res.refs.get(&e.id)
+            {
+                out.push_back(*d);
+            }
+        });
+    }
+
+    /// モジュール直下の def 文。既定値の式の型をモジュール直下のコードに記録し、本体を検査する。
     /// 入れ子の def（名前解決が報告した）は何もしない。
     pub(super) fn def_stmt(&mut self, id: NodeId, f: &FuncDef) {
         if !self.defs.contains_key(&id) {
@@ -150,31 +170,33 @@ impl<'a> Infer<'a> {
                 self.expr(d);
             }
         }
+        self.check_body(id);
     }
 
     // ---- 呼び出し ----
 
-    /// 関数の呼び出し。引数を埋めて型注釈と単一化し、インスタンスを選ぶ（`Rule::UserCall`）。
+    /// 関数の呼び出し。引数を埋めて def の引数の型と単一化する。式の型は def の戻り値の型。
     pub(super) fn infer_user_call(&mut self, e: &Expr, def: NodeId, args: &[Arg]) -> Type {
         let Some(info) = self.defs.get(&def) else {
             // 名前解決は、モジュール直下の def だけを Ref::Func にする。ここには来ない。
             return self.poison();
         };
-        let (f, anns, defaults) = (info.f, info.anns.clone(), info.defaults.clone());
+        let (f, params, defaults) = (info.f, info.params.clone(), info.defaults.clone());
+        let (ret, func) = (info.ret.clone(), info.func);
         let name = f.name.name.as_str();
         let names: Vec<&str> = f.params.iter().map(|p| p.name.name.as_str()).collect();
         let Some(CallArgs { pos, kw, bad }) = self.call_args(name, args, &names, Allow::Plain)
         else {
-            return self.poison();
+            return self.bad_call(&params);
         };
         if bad {
-            return self.poison();
+            return self.bad_call(&params);
         }
         let n = names.len();
         let given = pos.len() + kw.len();
         if pos.len() > n {
             self.error(msg::arg_count(name, n, given), e.span);
-            return self.poison();
+            return self.bad_call(&params);
         }
         let mut filled: Vec<Option<(Type, Span)>> = vec![None; n];
         for (i, a) in pos.into_iter().enumerate() {
@@ -187,7 +209,7 @@ impl<'a> Infer<'a> {
             if filled[i].is_some() {
                 let at = keyword_span(args, &k).unwrap_or(span);
                 self.error(msg::syntax(&msg::detail_arg_twice(&k)), at);
-                return self.poison();
+                return self.bad_call(&params);
             }
             filled[i] = Some((t, span));
         }
@@ -207,241 +229,62 @@ impl<'a> Infer<'a> {
         }
         if missing > 0 {
             self.error(msg::arg_count(name, given + missing, given), e.span);
-            return self.poison();
+            return self.bad_call(&params);
         }
         let mut ok = true;
-        let mut full = Vec::with_capacity(n);
-        for ((t, span), ann) in filled.into_iter().flatten().zip(&anns) {
-            if let Some((want, at)) = ann
-                && !self.is_poisoned(&t)
-                && let Err(err) = self.store.unify(want, &t, span)
-            {
-                self.mismatch(&err.left, &err.right, span, Some(*at));
+        for ((t, span), want) in filled.into_iter().flatten().zip(&params) {
+            if self.is_poisoned(&t) {
+                // 誤りのある引数からは、引数の型を決めない。
+                self.mark_poison(want);
+                ok = false;
+            } else if let Err(err) = self.store.unify(want, &t, span) {
+                // 副ラベルは、引数の型が決まった場所（型注釈、既定値、先に呼んだときの引数など）。
+                let origin = self.store.origin(want);
+                self.mismatch(&err.left, &err.right, span, origin);
                 ok = false;
             }
-            full.push((t, span));
         }
         if !ok {
             return self.poison();
         }
-        let caller = self.cur;
-        self.rule(e.id, e.span, Rule::UserCall { def, caller }, full)
-    }
-
-    /// `Rule::UserCall` を当てはめる。同じ引数の型のインスタンスがあれば選ぶ。なければ、引数の
-    /// 型がすべて決まっているか、`force` なら作る。`force` の再帰の呼び出しは、作る前に、引数の型が
-    /// すべて決まったインスタンスのうち、鍵の型変数を埋めれば同じになるものがあれば、鍵をその型に
-    /// 決めて使う（`fitting_instance`）。実のコードは実のインスタンスだけを使う。呼ばれない関数の検査は、
-    /// どちらでも使う。`caller` は呼び出しのあるコード、`span` は呼び出しの位置。
-    pub(super) fn user_call_rule(
-        &mut self,
-        def: NodeId,
-        caller: usize,
-        args: &[(Type, Span)],
-        span: Span,
-        force: bool,
-    ) -> Outcome {
-        let key: Vec<Type> = args.iter().map(|(t, _)| self.store.zonk(t)).collect();
-        let real = self.slots[caller].report_unresolved;
-        let mut found = self.insts.iter().position(|i| {
-            i.def == def
-                && (i.real || !real)
-                && i.params
-                    .iter()
-                    .map(|t| self.store.zonk(t))
-                    .eq(key.iter().cloned())
-        });
-        if found.is_none() && !force && key.iter().any(has_var) {
-            return Outcome::Wait;
+        // 使わない関数を呼ぶのは、使わない関数の本体だけ（そのコードは Checked に入れない）。
+        if let Some(func) = func {
+            self.put_op(e.id, OpImpl::Call { func });
         }
-        if found.is_none() && force {
-            found = self.fitting_instance(def, caller, real, &key, span);
+        ret
+    }
+
+    /// 誤りのある呼び出し（診断は出した）。引数の型を決められないので、def の引数の型のうち
+    /// 決まっていない部分を毒にし（ほかの呼び出しが決めなければ、本体に unresolved を重ねない）、
+    /// 毒の型を返す。
+    fn bad_call(&mut self, params: &[Type]) -> Type {
+        for p in params {
+            self.mark_poison(p);
         }
-        let instance = match found {
-            Some(i) => i,
-            None => {
-                let size: usize = key.iter().map(type_size).sum();
-                let count = self.insts.iter().filter(|i| i.def == def).count();
-                if self.signatures(def) >= MAX_INSTANCES
-                    || count >= MAX_RAW_INSTANCES
-                    || size > MAX_KEY_SIZE
-                    || self.depth >= MAX_DEPTH
-                {
-                    return Outcome::Fail(Diagnostic::error(msg::unresolved(), span));
-                }
-                self.instantiate(def, key, real, span, caller)
-            }
-        };
-        let ret = self.insts[instance].ret.clone();
-        Outcome::Done(ret, Impl::Op(OpImpl::Call { instance }))
+        self.poison()
     }
 
-    /// 再帰の呼び出し（`caller` のコードから呼び出しをさかのぼって、def のインスタンスがある。
-    /// 相互再帰も）なら、引数の型がすべて決まった def のインスタンスのうち、鍵の型変数を埋めれば
-    /// 鍵と同じになる最初のもの（同じ型変数は、どこでも同じ型で埋める）。あれば、鍵をその引数の型と
-    /// 単一化して番号を返す。
-    ///
-    /// 再帰の呼び出しの `f([], n - 1)` の `[]` は、作るたびに新しい型変数なので、新しいインスタンスを
-    /// 作ると、本体で要素の型が決まっても、また次の `[]` で作ることになる。再帰でない呼び出しには
-    /// 使わない。使うと、呼び出し側のリストの要素の型を、別の場所の呼び出しの型で決めてしまう
-    /// （`f(a)` が `len(a)` だけを使い、`f([1])` もあるとき、`x = []; f(x); g(x)` の x が
-    /// `list[int]` になり、後の g の `append("s")` が誤りになる）。
-    fn fitting_instance(
-        &mut self,
-        def: NodeId,
-        caller: usize,
-        real: bool,
-        key: &[Type],
-        span: Span,
-    ) -> Option<usize> {
-        if !self.in_call_chain(caller, def) {
-            return None;
-        }
-        let i = self.insts.iter().position(|i| {
-            // 実のコードは実のインスタンスだけを使う（found と同じ）。
-            if i.def != def || (real && !i.real) {
-                return false;
-            }
-            let params: Vec<Type> = i.params.iter().map(|t| self.store.zonk(t)).collect();
-            let mut filled = HashMap::new();
-            !params.iter().any(has_var)
-                && key
-                    .iter()
-                    .zip(&params)
-                    .all(|(k, p)| fits(k, p, &mut filled))
-        })?;
-        for (k, p) in key.iter().zip(&self.insts[i].params) {
-            // fits が確かめたので失敗しない。
-            let _ = self.store.unify(k, p, span);
-        }
-        Some(i)
-    }
-
-    /// slots の slot 番目のコードか、それを作った呼び出しをさかのぼったコードに、def のインスタンスが
-    /// あるか（`call_labels` と同じようにたどる）。
-    fn in_call_chain(&self, mut slot: usize, def: NodeId) -> bool {
-        while let Some(i) = self.insts.iter().position(|i| i.slot == slot) {
-            if self.insts[i].def == def {
-                return true;
-            }
-            slot = self.insts[i].caller;
-        }
-        false
-    }
-
-    /// def のインスタンスの、引数の型（zonk したもの）の種類の数。
-    fn signatures(&self, def: NodeId) -> usize {
-        let mut seen: Vec<Vec<Type>> = Vec::new();
-        for i in self.insts.iter().filter(|i| i.def == def) {
-            let params: Vec<Type> = i.params.iter().map(|t| self.store.zonk(t)).collect();
-            if !seen.contains(&params) {
-                seen.push(params);
-            }
-        }
-        seen.len()
-    }
-
-    /// def に、引数の型がまだ決まらないインスタンスがあるか（`force_round` が使う）。
-    pub(super) fn has_open_instance(&self, def: NodeId) -> bool {
-        self.insts
-            .iter()
-            .any(|i| i.def == def && i.params.iter().any(|t| has_var(&self.store.zonk(t))))
-    }
-
-    /// インスタンスを作り、本体を検査する。インスタンスの番号を返す。`call` は作った呼び出しの
-    /// 位置で、`caller` はその呼び出しのあるコード。
-    ///
-    /// 本体の検査で出た診断には、この呼び出しの副ラベルを添える。入れ子のインスタンスの診断も
-    /// ここを通るので、呼び出しが内から順に並ぶ。呼び出しのあるコードがインスタンスなら、その
-    /// 呼び出しは、外の instantiate か、制約を解いた solve_round が添える。
-    fn instantiate(
-        &mut self,
-        def: NodeId,
-        params: Vec<Type>,
-        real: bool,
-        call: Span,
-        caller: usize,
-    ) -> usize {
-        let slot = self.slots.len();
-        self.slots.push(Slot::new(real));
-        let ret = self.store.fresh();
-        let i = self.insts.len();
-        self.insts.push(Inst {
-            def,
-            params: params.clone(),
-            ret: ret.clone(),
-            slot,
-            real,
-            name_span: self.defs[&def].f.name.span,
-            call,
-            caller,
-        });
-        let from = self.diags.len();
-        self.check_body(def, slot, &params, &ret);
-        let label = (call, self.call_label(i));
-        self.add_call_labels(from, &[label]);
-        i
-    }
-
-    /// i 番目のインスタンスを作った呼び出しの副ラベルの文言。
-    fn call_label(&self, i: usize) -> String {
-        let args: Vec<String> = self.insts[i]
-            .params
-            .iter()
-            .map(|t| self.display(t))
-            .collect();
-        msg::call_site(&args)
-    }
-
-    /// slots の slot 番目のコードがインスタンスなら、それを作った呼び出しと、その呼び出しの
-    /// あるコードを作った呼び出し…を、内から順に。呼び出しのあるコードは、そのインスタンスより
-    /// 前に作ったコードなので、たどると終わる。
-    pub(super) fn call_labels(&self, mut slot: usize) -> Vec<(Span, String)> {
-        let mut out = Vec::new();
-        while let Some(i) = self.insts.iter().position(|i| i.slot == slot) {
-            out.push((self.insts[i].call, self.call_label(i)));
-            slot = self.insts[i].caller;
-        }
-        out
-    }
-
-    /// from 番目からの診断に、呼び出しの副ラベルを足す。同じ位置のラベルがあれば足さない
-    /// （再帰で型が大きくなるインスタンスは、同じ呼び出しから作られる）。
-    pub(super) fn add_call_labels(&mut self, from: usize, labels: &[(Span, String)]) {
-        for d in &mut self.diags[from..] {
-            for (span, text) in labels {
-                d.push_label(*span, text.clone());
-            }
-        }
-    }
-
-    /// 関数の本体を、slots の slot 番目のコードとして検査する。
-    fn check_body(&mut self, def: NodeId, slot: usize, params: &[Type], ret: &Type) {
+    /// def の本体を、その def の slot のコードとして検査する。
+    fn check_body(&mut self, def: NodeId) {
         let info = &self.defs[&def];
-        let (f, ret_ann) = (info.f, info.ret_ann.clone());
+        let (f, slot, params, ret) = (info.f, info.slot, info.params.clone(), info.ret.clone());
         let saved = (self.cur, self.ret.replace(ret.clone()));
-        let saved_return = std::mem::replace(&mut self.saw_return, false);
         self.cur = slot;
-        self.depth += 1;
-        if let Some((t, at)) = ret_ann {
-            // ret は新しい型変数なので失敗しない。
-            let _ = self.store.unify(ret, &t, at);
-        }
-        for (p, t) in f.params.iter().zip(params) {
+        self.saw_return = false;
+        for (p, t) in f.params.iter().zip(&params) {
             if let Some(Ref::Var(v)) = self.res.refs.get(&p.name.id).copied() {
+                // 引数の変数の型は、ここで初めて作る型変数なので、単一化は失敗しない。
                 let vt = self.var_type(v);
                 let _ = self.store.unify(&vt, t, p.name.span);
             }
         }
         self.stmts(&f.body.stmts);
         if self.falls_through(&f.body.stmts) {
-            self.fall_off_end(&f.body.stmts, params, ret);
+            self.fall_off_end(&f.body.stmts, &params, &ret);
         } else if !self.saw_return {
-            self.never_returns(&f.body.stmts, ret);
+            self.never_returns(&f.body.stmts, &ret);
         }
         (self.cur, self.ret) = saved;
-        self.saw_return = saved_return;
-        self.depth -= 1;
     }
 
     /// 最後まで到達できず return もない関数（`exit()` で終わる、`while True` から出ない）は、
@@ -461,9 +304,8 @@ impl<'a> Infer<'a> {
         if self.is_poisoned(ret) {
             return;
         }
-        // 呼ばれない関数の検査（引数が新しい型変数）で戻り値の型が決まっていなければ、None に
-        // しない。`return x` の x の型を None に決めてしまい、誤りでないものを誤りにする。
-        // 引数の型が決まらないまま作った実のインスタンス（`force_round`）は、生成するコードなので
+        // 使わない関数で、引数の型も戻り値の型も決まっていなければ、None にしない。`return x` の
+        // x の型を None に決めてしまい、誤りでないものを誤りにする。使う関数は生成するコードなので
         // None にする（しないと、後で決まった戻り値の型の関数が、値を返さずに終わる）。
         let open = !self.slots[self.cur].report_unresolved
             && params.iter().any(|t| has_var(&self.store.zonk(t)));
@@ -542,34 +384,6 @@ impl<'a> Infer<'a> {
             _ => false,
         }
     }
-
-    // ---- 呼ばれない関数 ----
-
-    /// インスタンスが1つもない関数を、診断だけのために1回検査する。引数は新しい型変数
-    /// （型注釈があればその型）。最後に、既定の型を入れずに制約を解き直す。
-    pub(super) fn check_uncalled(&mut self) {
-        for def in self.res.funcs.clone() {
-            let Some(info) = self.defs.get(&def) else {
-                continue;
-            };
-            if self.insts.iter().any(|i| i.def == def) {
-                continue;
-            }
-            let anns = info.anns.clone();
-            let params: Vec<Type> = anns
-                .into_iter()
-                .map(|a| match a {
-                    Some((t, _)) => t,
-                    None => self.store.fresh(),
-                })
-                .collect();
-            let slot = self.slots.len();
-            self.slots.push(Slot::new(false));
-            let ret = self.store.fresh();
-            self.check_body(def, slot, &params, &ret);
-        }
-        while self.solve_round(None) {}
-    }
 }
 
 /// 既定値に書ける定数の型。数・文字列・True/False・None・負の数と、それらのタプル。
@@ -588,45 +402,6 @@ fn const_type(e: &Expr) -> Option<Type> {
         ExprKind::Tuple(xs) => Type::Tuple(xs.iter().map(const_type).collect::<Option<_>>()?),
         _ => return None,
     })
-}
-
-/// 型の節の数。
-fn type_size(t: &Type) -> usize {
-    match t {
-        Type::Tuple(items) => 1 + items.iter().map(type_size).sum::<usize>(),
-        Type::List(t) | Type::Set(t) | Type::VarTuple(t) | Type::Iter(t) => 1 + type_size(t),
-        Type::Dict(k, v) => 1 + type_size(k) + type_size(v),
-        Type::Func(ps, r) => 1 + ps.iter().map(type_size).sum::<usize>() + type_size(r),
-        Type::Var(_) | Type::Int | Type::Float | Type::Bool | Type::Str | Type::None => 1,
-    }
-}
-
-/// 型 k の型変数を埋めれば、型変数のない型 p と同じになるか。埋めた型を `filled` に足す
-/// （すでに埋めた型変数は、同じ型のときだけ合う）。k は zonk したもの。
-fn fits(k: &Type, p: &Type, filled: &mut HashMap<TyVar, Type>) -> bool {
-    match (k, p) {
-        (Type::Var(v), _) => match filled.get(v) {
-            Some(t) => t == p,
-            None => {
-                filled.insert(*v, p.clone());
-                true
-            }
-        },
-        (Type::Tuple(a), Type::Tuple(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| fits(x, y, filled))
-        }
-        (Type::List(a), Type::List(b))
-        | (Type::Set(a), Type::Set(b))
-        | (Type::VarTuple(a), Type::VarTuple(b))
-        | (Type::Iter(a), Type::Iter(b)) => fits(a, b, filled),
-        (Type::Dict(a, b), Type::Dict(c, d)) => fits(a, c, filled) && fits(b, d, filled),
-        (Type::Func(a, r), Type::Func(b, s)) => {
-            a.len() == b.len()
-                && a.iter().zip(b).all(|(x, y)| fits(x, y, filled))
-                && fits(r, s, filled)
-        }
-        _ => k == p,
-    }
 }
 
 /// この while（か for）を抜ける break があるか。中の for・while の break は数えない。
@@ -649,21 +424,169 @@ fn keyword_span(args: &[Arg], name: &str) -> Option<Span> {
     })
 }
 
+/// 文の並びの中のすべての式（入れ子の式も）を、外から順に f に渡す。def 文の中には入らない。
+fn each_expr_in(ss: &[Stmt], f: &mut dyn FnMut(&Expr)) {
+    for s in ss {
+        match &s.kind {
+            StmtKind::Expr(e) | StmtKind::Return(Some(e)) => each_expr(e, f),
+            StmtKind::Assign { targets, value } => {
+                targets.iter().for_each(|t| each_expr(t, f));
+                each_expr(value, f);
+            }
+            StmtKind::AnnAssign { target, value, .. } => {
+                each_expr(target, f);
+                value.iter().for_each(|v| each_expr(v, f));
+            }
+            StmtKind::AugAssign { target, value, .. } => {
+                each_expr(target, f);
+                each_expr(value, f);
+            }
+            StmtKind::If { branches, orelse } => {
+                for (c, b) in branches {
+                    each_expr(c, f);
+                    each_expr_in(&b.stmts, f);
+                }
+                orelse.iter().for_each(|b| each_expr_in(&b.stmts, f));
+            }
+            StmtKind::While { cond, body } => {
+                each_expr(cond, f);
+                each_expr_in(&body.stmts, f);
+            }
+            StmtKind::For { target, iter, body } => {
+                each_expr(target, f);
+                each_expr(iter, f);
+                each_expr_in(&body.stmts, f);
+            }
+            StmtKind::Del(xs) => xs.iter().for_each(|x| each_expr(x, f)),
+            StmtKind::Assert { test, msg } => {
+                each_expr(test, f);
+                msg.iter().for_each(|m| each_expr(m, f));
+            }
+            StmtKind::Input(decls) => decls.iter().for_each(|d| each_expr_in_input(&d.ty, f)),
+            StmtKind::Return(None)
+            | StmtKind::Def(_)
+            | StmtKind::Break
+            | StmtKind::Continue
+            | StmtKind::Pass
+            | StmtKind::Global(_)
+            | StmtKind::Nonlocal(_)
+            | StmtKind::Import { .. }
+            | StmtKind::Error => {}
+        }
+    }
+}
+
+/// `input:` の配列の長さの式。
+fn each_expr_in_input(t: &InputType, f: &mut dyn FnMut(&Expr)) {
+    match t {
+        InputType::Array(item, len) => {
+            each_expr_in_input(item, f);
+            each_expr(len, f);
+        }
+        InputType::Tuple(items) => items.iter().for_each(|t| each_expr_in_input(t, f)),
+        InputType::Int | InputType::Int1 | InputType::Float | InputType::Str | InputType::Error => {
+        }
+    }
+}
+
+/// e と、その中のすべての式を、外から順に f に渡す。
+fn each_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    f(e);
+    let gens = |gens: &[Comprehension], f: &mut dyn FnMut(&Expr)| {
+        for g in gens {
+            each_expr(&g.target, f);
+            each_expr(&g.iter, f);
+            g.ifs.iter().for_each(|c| each_expr(c, f));
+        }
+    };
+    match &e.kind {
+        ExprKind::Unary(_, x)
+        | ExprKind::Starred(x)
+        | ExprKind::Attribute(x, _)
+        | ExprKind::Lambda { body: x, .. } => each_expr(x, f),
+        ExprKind::Binary(_, a, b)
+        | ExprKind::And(a, b)
+        | ExprKind::Or(a, b)
+        | ExprKind::Subscript(a, b) => {
+            each_expr(a, f);
+            each_expr(b, f);
+        }
+        ExprKind::Compare(a, rest) => {
+            each_expr(a, f);
+            rest.iter().for_each(|(_, x)| each_expr(x, f));
+        }
+        ExprKind::IfExpr { branches, orelse } => {
+            for (c, v) in branches {
+                each_expr(c, f);
+                each_expr(v, f);
+            }
+            each_expr(orelse, f);
+        }
+        ExprKind::Call { func, args } => {
+            each_expr(func, f);
+            for a in args {
+                match a {
+                    Arg::Positional(x) | Arg::Keyword(_, x) | Arg::Star(x) | Arg::Inclusive(x) => {
+                        each_expr(x, f)
+                    }
+                }
+            }
+        }
+        ExprKind::Slice { lo, hi, step } => {
+            [lo, hi, step]
+                .into_iter()
+                .flatten()
+                .for_each(|x| each_expr(x, f));
+        }
+        ExprKind::Tuple(xs) | ExprKind::List(xs) | ExprKind::Set(xs) => {
+            xs.iter().for_each(|x| each_expr(x, f));
+        }
+        ExprKind::Dict(kvs) => {
+            for (k, v) in kvs {
+                each_expr(k, f);
+                each_expr(v, f);
+            }
+        }
+        ExprKind::ListComp { elt, gens: g }
+        | ExprKind::SetComp { elt, gens: g }
+        | ExprKind::GenExp { elt, gens: g } => {
+            each_expr(elt, f);
+            gens(g, f);
+        }
+        ExprKind::DictComp {
+            key,
+            value,
+            gens: g,
+        } => {
+            each_expr(key, f);
+            each_expr(value, f);
+            gens(g, f);
+        }
+        ExprKind::FString(parts) => {
+            for p in parts {
+                if let FStringPart::Expr { expr, .. } = p {
+                    each_expr(expr, f);
+                }
+            }
+        }
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::None
+        | ExprKind::Name(_)
+        | ExprKind::Error => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::Infer;
     use super::super::tests::{errs, run, show, text_of, types, walk_stmts};
-    use super::MAX_RAW_INSTANCES;
     use crate::diag::Diagnostic;
     use crate::sema::checked::{Checked, OpImpl};
-    use crate::sema::resolve::resolve;
     use crate::sema::types::Type;
     use crate::source::SourceFile;
     use crate::syntax::ast::*;
-    use crate::syntax::parser::parse;
-    use std::sync::mpsc;
-    use std::thread;
-    use std::time::Duration;
 
     fn checked(src: &str) -> (SourceFile, Module, Checked) {
         let (file, m, c, ds) = run(src);
@@ -679,13 +602,13 @@ mod tests {
                 StmtKind::Def(f) if s.id == id => Some(f.name.name.clone()),
                 _ => None,
             })
-            .expect("インスタンスの def がない")
+            .expect("関数の def がない")
     }
 
-    /// インスタンスを作った順に `名前(引数の型, ...) -> 戻り値の型` を改行でつなぐ。
+    /// `Checked::functions` の順に `名前(引数の型, ...) -> 戻り値の型` を改行でつなぐ。
     fn funcs(src: &str) -> String {
         let (_, m, c) = checked(src);
-        c.instances
+        c.functions
             .iter()
             .map(|i| {
                 let ps: Vec<String> = i.params.iter().map(show).collect();
@@ -701,7 +624,7 @@ mod tests {
     }
 
     /// ソースの文字列が `text` の式の OpImpl。`body` が None ならモジュール直下、
-    /// Some(i) なら i 番目のインスタンスから探す。
+    /// Some(i) なら i 番目の関数から探す。
     fn op_at(src: &str, body: Option<usize>, text: &str) -> Option<OpImpl> {
         let (file, m, c) = checked(src);
         let mut nodes = Vec::new();
@@ -713,7 +636,7 @@ mod tests {
         }
         let b = match body {
             None => &c.main,
-            Some(i) => &c.instances[i].body,
+            Some(i) => &c.functions[i].body,
         };
         nodes
             .iter()
@@ -729,17 +652,22 @@ mod tests {
         (file, ds.into_iter().next().unwrap())
     }
 
-    fn call(instance: usize) -> Option<OpImpl> {
-        Some(OpImpl::Call { instance })
+    fn call(func: usize) -> Option<OpImpl> {
+        Some(OpImpl::Call { func })
     }
 
     // ---- 計画のテスト ----
 
     #[test]
-    fn instances_per_call() {
+    fn one_function_per_def() {
+        // 違う型で呼ぶと、後の呼び出しが型の食い違いになる。
         assert_eq!(
-            funcs("def f(x):\n  return x + 1\nprint(f(1), f(1.5))\n"),
-            "f(int) -> int\nf(float) -> float"
+            errs("def f(x):\n  return x + 1\nprint(f(1), f(1.5))\n"),
+            vec!["型が合いません：int と float"]
+        );
+        assert_eq!(
+            funcs("def f(x):\n  return x + 1\nprint(f(1), f(2))\n"),
+            "f(int) -> int"
         );
         assert_eq!(
             funcs(
@@ -817,57 +745,42 @@ mod tests {
     }
 
     #[test]
-    fn instance_diagnostics_show_the_call() {
-        // 本体の診断に、インスタンスを作った呼び出しを添える（同じ型の2回目の呼び出しではない）。
+    fn call_mismatch_points_at_the_deciding_call() {
+        // 引数の型が合わない呼び出しの主ラベルは、その呼び出しの引数。副ラベルは、引数の型を
+        // 決めた場所（先に呼んだときの引数、既定値、型注釈）。
+        let src = "def first(a):\n    return a[0]\nx = first([1])\ny = first([\"a\"])\n";
+        let (file, d) = one_diag(src);
+        let primary = d.labels.iter().find(|l| l.primary).unwrap();
+        assert_eq!(text_of(&file, primary.span), "[\"a\"]");
+        assert_eq!(primary.message, "ここで list[str] として使っています");
         assert_eq!(
-            side_labels("def f(x):\n  return x + 1\nf(1)\nf(\"a\")\nf(\"b\")\n"),
-            vec![label("f(\"a\")", "ここで呼んでいます（引数：str）")]
+            side_labels(src),
+            vec![label("[1]", "ここで list[int] になっています")]
         );
-        // 引数のない関数。既定値で埋めた引数も、インスタンスの引数として示す。
         assert_eq!(
-            side_labels("def f():\n  return 1 + \"a\"\nf()\n"),
-            vec![label("f()", "ここで呼んでいます")]
+            side_labels("def f(x):\n  return x + 1\nf(1)\nf(\"a\")\n"),
+            vec![label("1", "ここで int になっています")]
         );
+        assert_eq!(
+            side_labels("def f(a, k=0):\n  return a + k\nf(1, \"x\")\n"),
+            vec![label("0", "ここで int になっています")]
+        );
+        assert_eq!(
+            side_labels("def r(x: int) -> int:\n  return x\nr(\"a\")\n"),
+            vec![label("int", "ここで int になっています")]
+        );
+        // 本体は1回だけ検査するので、本体の診断に呼び出しを添えない。
+        assert_eq!(side_labels("def f():\n  return 1 + \"a\"\nf()\n"), vec![]);
         assert_eq!(
             side_labels("def f(a, b=\"s\"):\n  return a + b\nf(1)\n"),
-            vec![label("f(1)", "ここで呼んでいます（引数：int, str）")]
+            vec![]
         );
-        // 後で解いた制約の診断にも添える（f(n - 1) の型は、return 0 の後で決まる）。
-        assert_eq!(
-            side_labels(
-                "def f(n):\n  if n > 0:\n    return f(n - 1) + \"a\"\n  return 0\nprint(f(3))\n"
-            ),
-            vec![label("f(3)", "ここで呼んでいます（引数：int）")]
-        );
-        // 後で解いた呼び出しで作ったインスタンスと、その呼び出しのあるインスタンス。
-        assert_eq!(
-            side_labels(
-                "def g(x):\n  return -x\ndef f(n):\n  if n > 0:\n    return g(f(n - 1))\n  return \"s\"\nf(2)\n"
-            ),
-            vec![
-                label("g(f(n - 1))", "ここで呼んでいます（引数：str）"),
-                label("f(2)", "ここで呼んでいます（引数：int）")
-            ]
-        );
-        // 関数の最後まで到達するときの診断にも。
-        assert_eq!(
-            side_labels("def q(x):\n  if x > 0:\n    return 1\nq(1)\n"),
-            vec![label("q(1)", "ここで呼んでいます（引数：int）")]
-        );
-        // 呼ぶたびに型が大きくなる再帰は、同じ呼び出しのラベルを重ねない。
-        assert_eq!(
-            side_labels(
-                "def f(x, n):\n  if n == 0:\n    return 0\n  return f((x,), n - 1)\nprint(f(1, 3))\n"
-            ),
-            vec![label("f(1, 3)", "ここで呼んでいます（引数：int, int）")]
-        );
-        // 呼ばれない関数の検査の診断には、呼び出しがない。
         assert_eq!(side_labels("def u():\n  return 1 + \"a\"\n"), vec![]);
     }
 
     #[test]
     fn diagnostics_only_check_does_not_guess() {
-        // 呼ばれない関数の引数の型は決めない。既定の型（int・str）を入れて誤りを作らない。
+        // 使わない関数の引数の型は決めない。既定の型（int・str）を入れて誤りを作らない。
         assert_eq!(errs("def f(t):\n  return t[0] + 1\n"), Vec::<String>::new());
         assert_eq!(
             errs("def f(t):\n  return t[0] * t[1]\n"),
@@ -892,7 +805,7 @@ mod tests {
             errs("def q(x):\n  if x > 0:\n    return (x, 1)\n"),
             vec!["型が合いません：tuple[?, int] と None"]
         );
-        // 呼ばれない関数から呼んだ関数も検査するが、インスタンスには入れない。
+        // 使わない関数からだけ呼ぶ関数も、使わない関数（Checked に入れない）。
         assert_eq!(
             errs("def g(x):\n  return x\ndef f():\n  return g(1) + \"a\"\n"),
             vec!["+ は int と str の組み合わせに使えません"]
@@ -901,21 +814,26 @@ mod tests {
             funcs("def g(x):\n  return x\ndef f():\n  return g(1)\nprint(1)\n"),
             ""
         );
-        // そのインスタンスの引数の型は決まっているので、最後まで到達すれば None を返す。
+        // 使わない関数の本体は、呼び出しで引数の型が決まる前に検査するので、最後まで到達しても
+        // 戻り値を None にしない。使う関数なら None にする。
         assert_eq!(
             errs("def g(x):\n  print(x)\ndef f():\n  return g(1) + 1\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errs("def g(x):\n  print(x)\ndef f():\n  return g(1) + 1\nf()\n"),
             vec!["+ は None と int の組み合わせに使えません"]
         );
         assert_eq!(
             funcs("def g(x):\n  return x\nprint(g(1))\ndef f():\n  return g(1)\n"),
             "g(int) -> int"
         );
-        // 呼ばれない関数でも、型注釈のある引数はその型で検査する。
+        // 使わない関数でも、型注釈のある引数はその型で検査する。
         assert_eq!(
             errs("def f(x: int):\n  return x + \"a\"\n"),
             vec!["+ は int と str の組み合わせに使えません"]
         );
-        // 引数の誤りで呼び出しが毒になった関数も、診断だけのために検査する。
+        // 引数の誤りで呼び出しが毒になっても、本体の診断は出す。
         assert_eq!(
             errs("def f(x):\n  return 1 + \"a\"\nf(1 + \"b\")\n"),
             vec![
@@ -943,23 +861,27 @@ mod tests {
         assert_eq!(errs("def f():\n  return 1\ng = f\n"), want);
         assert_eq!(errs("def f():\n  return 1\nprint(f)\n"), want);
         assert_eq!(errs("def f(x):\n  return x\nprint(f(f))\n"), want);
-        // 関数の本体の中でも（インスタンスごとに検査しても1回）。
+        // 関数の本体の中でも。
         assert_eq!(
-            errs("def f():\n  return 1\ndef g(x):\n  print(f)\ng(1)\ng(2.5)\n"),
+            errs("def f():\n  return 1\ndef g(x):\n  print(f)\ng(1)\ng(2)\n"),
             want
         );
     }
 
     #[test]
     fn keyword_arguments_and_defaults() {
-        // 位置引数、名前つき引数、既定値の順に埋める。
+        // 位置引数、名前つき引数、既定値の順に埋める。既定値の型は、値を渡したときも引数の型。
         assert_eq!(
-            funcs("def k(a, b=2.5, c=\"s\"):\n  return c\nprint(k(1, c=5), k(1))\n"),
-            "k(int, float, int) -> int\nk(int, float, str) -> str"
+            funcs("def k(a, b=2.5, c=\"s\"):\n  return c\nprint(k(1, c=\"t\"), k(1))\n"),
+            "k(int, float, str) -> str"
         );
         assert_eq!(
-            funcs("def k(a, b=2.5, c=\"s\"):\n  return c\nprint(k(c=5, a=1))\n"),
-            "k(int, float, int) -> int"
+            funcs("def k(a, b=2.5, c=\"s\"):\n  return c\nprint(k(c=\"t\", a=1))\n"),
+            "k(int, float, str) -> str"
+        );
+        assert_eq!(
+            errs("def k(a, b=2.5, c=\"s\"):\n  return c\nprint(k(1, c=5))\n"),
+            vec!["型が合いません：str と int"]
         );
         assert_eq!(
             errs("def k(a, b=2, c=3):\n  pass\nk()\n"),
@@ -1028,21 +950,20 @@ mod tests {
     }
 
     #[test]
-    fn two_instances_and_call_indices() {
-        let src = "def f(x):\n  return x\na = f(1)\nb = f(2.5)\nc = f(3)\n";
-        assert_eq!(funcs(src), "f(int) -> int\nf(float) -> float");
+    fn one_function_and_call_indices() {
+        let src = "def f(x):\n  return x\na = f(1)\nb = f(2)\n";
+        assert_eq!(funcs(src), "f(int) -> int");
         assert_eq!(op_at(src, None, "f(1)"), call(0));
-        assert_eq!(op_at(src, None, "f(2.5)"), call(1));
-        assert_eq!(op_at(src, None, "f(3)"), call(0));
-        // インスタンスの本体の変数は、インスタンスごとの型。
+        assert_eq!(op_at(src, None, "f(2)"), call(0));
+        // 本体の変数の型は、関数の本体のコードに入る。
         let (_, _, c) = checked(src);
         let xs: Vec<Vec<&Type>> = c
-            .instances
+            .functions
             .iter()
             .map(|i| i.body.var_types.values().collect())
             .collect();
-        assert_eq!(xs, vec![vec![&Type::Int], vec![&Type::Float]]);
-        // 再帰の呼び出しは、検査中のインスタンスを指す。
+        assert_eq!(xs, vec![vec![&Type::Int]]);
+        // 再帰の呼び出しは、同じ関数を指す。
         let src =
             "def fact(n):\n  if n == 0:\n    return 1\n  return n * fact(n - 1)\nprint(fact(10))\n";
         assert_eq!(op_at(src, Some(0), "fact(n - 1)"), call(0));
@@ -1051,20 +972,30 @@ mod tests {
         let src = "def g():\n  return h(1)\ndef h(x):\n  return x\nprint(g())\n";
         assert_eq!(funcs(src), "g() -> int\nh(int) -> int");
         assert_eq!(op_at(src, Some(0), "h(1)"), call(1));
+        // 番号は、使う関数だけを def 文の順に数える。
+        let src =
+            "def a():\n  return 1\ndef b():\n  return c()\ndef c():\n  return 2\nprint(b())\n";
+        assert_eq!(funcs(src), "b() -> int\nc() -> int");
+        assert_eq!(op_at(src, Some(0), "c()"), call(1));
+        assert_eq!(op_at(src, None, "b()"), call(0));
     }
 
     #[test]
     fn locals_and_globals() {
         assert_eq!(
-            funcs("def f(x):\n  y = x\n  return y\nprint(f(1), f(\"a\"))\n"),
-            "f(int) -> int\nf(str) -> str"
+            funcs("def f(x):\n  y = x\n  return y\nprint(f(1), f(2))\n"),
+            "f(int) -> int"
+        );
+        assert_eq!(
+            errs("def f(x):\n  y = x\n  return y\nprint(f(1), f(\"a\"))\n"),
+            vec!["型が合いません：int と str"]
         );
         let want = vec!["cnt は int の変数なので、str は入れられません"];
         assert_eq!(
             errs("cnt = 0\ndef inc():\n  global cnt\n  cnt = \"a\"\ninc()\n"),
             want
         );
-        // 呼ばれない関数でも、モジュールの変数の型は同じ。
+        // 使わない関数でも、モジュールの変数の型は同じ。
         assert_eq!(
             errs("cnt = 0\ndef inc():\n  global cnt\n  cnt = \"a\"\n"),
             want
@@ -1072,36 +1003,37 @@ mod tests {
     }
 
     #[test]
-    fn deep_recursion_terminates() {
-        // 呼ぶたびに型が大きくなる再帰は、インスタンスが限りなく増えるので止める。
+    fn growing_recursion_is_a_mismatch() {
+        // 呼ぶたびに引数の型が大きくなる再帰は、引数の型がそれ自身を含むことになり、型が合わない
+        // （単一化の出現検査）。決まっていない型は ? と示す。
+        let mismatches = |src: &str| {
+            let ds = errs(src);
+            assert!(
+                !ds.is_empty() && ds.iter().all(|d| d.starts_with("型が合いません：")),
+                "{ds:?}"
+            );
+        };
         assert_eq!(
             errs(
                 "def f(x, n):\n  if n == 0:\n    return 0\n  return f((x,), n - 1)\nprint(f(1, 3))\n"
             ),
-            vec!["型が決まりません"]
+            vec!["型が合いません：? と tuple[?]"]
         );
-        let ds = errs(
+        mismatches(
             "def f(x, n):\n  if n == 0:\n    return 0\n  return g((x, x), n - 1)\ndef g(x, n):\n  return f((x, 1), n)\nprint(f(1, 3))\n",
         );
-        assert!(
-            !ds.is_empty() && ds.iter().all(|d| d == "型が決まりません"),
-            "{ds:?}"
-        );
-        let ds = errs(
+        mismatches(
             "def f(x, n):\n  if n == 0:\n    return 0\n  return f((x, x), n - 1) + f(((x,),), n - 1)\nprint(f(1, 3))\n",
         );
-        assert!(
-            !ds.is_empty() && ds.iter().all(|d| d == "型が決まりません"),
-            "{ds:?}"
+        mismatches(
+            "def f(x, n):\n  if n == 0:\n    return 0\n  return g((x,), n - 1)\ndef g(x, n):\n  return h((x,), n)\ndef h(x, n):\n  return f((x,), n)\nprint(f(1, 3))\n",
         );
-        // 3つの関数が順に型を大きくする（関数ごとの上限より先に、入れ子の深さの上限で止まる）。
+        // 使わない関数でも同じ。
         assert_eq!(
-            errs(
-                "def f(x, n):\n  if n == 0:\n    return 0\n  return g((x,), n - 1)\ndef g(x, n):\n  return h((x,), n)\ndef h(x, n):\n  return f((x,), n)\nprint(f(1, 3))\n"
-            ),
-            vec!["型が決まりません"]
+            errs("def f(x):\n  return g((x,))\ndef g(y):\n  return f(y)\n"),
+            vec!["型が合いません：? と tuple[?]"]
         );
-        // 本体の検査は再帰するので、入れ子の深さに上限がある。上限までは通る。
+        // 本体を入れ子に検査しないので、長い呼び出しの連鎖も通る。
         let chain = |n: usize| {
             let mut src = String::new();
             for i in 0..n {
@@ -1110,8 +1042,8 @@ mod tests {
             src + &format!("def f{n}(x):\n  return x\nprint(f0(1))\n")
         };
         assert_eq!(errs(&chain(40)), Vec::<String>::new());
-        assert_eq!(errs(&chain(300)), vec!["型が決まりません"]);
-        // 引数の型がまだ決まっていない呼び出しは、決まるまで待つ（インスタンスを増やさない）。
+        assert_eq!(errs(&chain(300)), Vec::<String>::new());
+        // 引数に自分の呼び出しの結果を渡す再帰。
         assert_eq!(
             funcs("def f(n):\n  if n > 0:\n    return f(f(n - 1))\n  return 0\nprint(f(3))\n"),
             "f(int) -> int"
@@ -1121,47 +1053,13 @@ mod tests {
             "f(int) -> int"
         );
         assert_eq!(errs("def f(x):\n  return f(x + 1)\n"), Vec::<String>::new());
-        assert_eq!(
-            errs("def f(x):\n  return g((x,))\ndef g(y):\n  return f(y)\n"),
-            Vec::<String>::new()
-        );
-        // 型の決まった相互再帰は、同じインスタンスに戻る。
+        // 相互再帰。
         assert_eq!(
             funcs(
                 "def f(n):\n  if n == 0:\n    return 0\n  return g(n - 1)\ndef g(n):\n  return h(n) + f(n)\ndef h(n):\n  return f(n)\nprint(f(5))\n"
             ),
             "f(int) -> int\ng(int) -> int\nh(int) -> int"
         );
-    }
-
-    /// check と同じ順に、モジュール直下をたどって制約を解き、作ったインスタンスの数（まとめる前）を
-    /// 返す。
-    fn raw_instances(src: &str) -> usize {
-        let file = SourceFile::new("t.pto", src);
-        let (m, _) = parse(&file);
-        let (res, _) = resolve(&m, &file);
-        let mut inf = Infer::new(res);
-        inf.collect_defs(&m);
-        inf.stmts(&m.body);
-        inf.solve(None);
-        inf.insts.len()
-    }
-
-    #[test]
-    fn forced_calls_terminate() {
-        // 型の決まらない引数（`[]`）で再帰する関数。作るインスタンスが、本体でどれも同じ引数の型に
-        // 決まっても（a の要素の型が、決まらない g の要素の型と結びつく）、数の上限で止まる。
-        // 止まらなければ、時間切れで失敗する（テストを止まらなくしない）。
-        let src = "g = []\ndef f(a, n):\n    if len(g) > 0:\n        a.append(g[0])\n    if n > 0:\n        f([], n - 1)\n    return\nx = []\nf(x, 2)\nprint(x)\n";
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let _ = tx.send((errs(src), raw_instances(src)));
-        });
-        let (ds, n) = rx
-            .recv_timeout(Duration::from_secs(60))
-            .expect("型推論が止まらない");
-        assert_eq!(ds, vec!["型が決まりません"]);
-        assert_eq!(n, MAX_RAW_INSTANCES);
     }
 
     #[test]
@@ -1334,11 +1232,11 @@ mod tests {
             funcs(
                 "def no():\n  exit()\ndef f(x):\n  if x > 0:\n    return 1\n  no()\n  return 2\nprint(f(1))\n"
             ),
-            "f(int) -> int\nno() -> None"
+            "no() -> None\nf(int) -> int"
         );
         assert_eq!(
             funcs("def g():\n  return 1\ndef no():\n  g()\n  exit()\nno()\n"),
-            "no() -> None\ng() -> int"
+            "g() -> int\nno() -> None"
         );
         // return があれば None にしない（戻り値の型は、後で解く制約で決まることがある）。
         assert_eq!(
@@ -1347,7 +1245,7 @@ mod tests {
             ),
             "f(int) -> int\ng(int) -> int"
         );
-        // 呼ばれない関数の検査でも。
+        // 使わない関数でも。
         assert_eq!(
             errs("def no(x):\n  print(x)\n  exit()\ndef f(y):\n  return no(y)\n"),
             Vec::<String>::new()
@@ -1380,9 +1278,9 @@ mod tests {
         );
         assert_eq!(
             funcs(
-                "def chmin(a, b):\n  if b < a:\n    return b\n  return a\nprint(chmin(3, 1), chmin(2.5, 1.5), chmin(\"b\", \"a\"))\n"
+                "def chmin(a, b):\n  if b < a:\n    return b\n  return a\nprint(chmin(3, 1), chmin(5, 7))\n"
             ),
-            "chmin(int, int) -> int\nchmin(float, float) -> float\nchmin(str, str) -> str"
+            "chmin(int, int) -> int"
         );
     }
 
@@ -1397,7 +1295,7 @@ mod tests {
             errs("c = 1\nif c:\n  def g(a=[]):\n    pass\n"),
             vec!["入れ子の def にはまだ対応していません"]
         );
-        // 同じ名前の2つ目の def は、呼ばれない関数として検査する。
+        // 同じ名前の2つ目の def は、使わない関数として検査する。
         assert_eq!(
             errs("def f():\n  return 1\ndef f():\n  return 1 + \"a\"\nprint(f())\n"),
             vec![

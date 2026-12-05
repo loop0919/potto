@@ -1,0 +1,6 @@
+call_arg_mismatch.pto:6:11: エラー: 型が合いません：list[int] と list[str]
+  |
+5 | x = first([1])
+  |           --- ここで list[int] になっています
+6 | y = first(["a"])
+  |           ^^^^^ ここで list[str] として使っています

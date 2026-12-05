@@ -62,7 +62,7 @@ impl Infer<'_> {
                 }
             }
             StmtKind::Input(decls) => self.input(decls),
-            // def の本体はインスタンスごとに func.rs がたどる。ここでは既定値の型を記録する。
+            // 既定値の型を記録し、本体を1回だけ検査する（func.rs）。
             StmtKind::Def(f) => self.def_stmt(s.id, f),
             StmtKind::Break
             | StmtKind::Continue

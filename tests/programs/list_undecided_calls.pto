@@ -1,5 +1,5 @@
 # expect: python
-# 引数の型が決まらないまま呼ぶ関数。要素の型を、関数の中の使い方で決める。
+# 要素の型の決まらないリストを渡す関数。要素の型を、関数の中の使い方で決める。
 
 
 # 最後まで到達できる関数は None も返す（x0 は list[None]）
@@ -100,7 +100,7 @@ for v in x7:
     down(v)
 print(len(x7))
 
-# 引数の型の違うインスタンスは、別のまま
+# 関数ごとに、別の要素の型に決まる
 x8 = []
 y8 = []
 fill_int(x8)
@@ -108,7 +108,7 @@ add_str(y8)
 print(x8, y8)
 
 
-# 再帰の呼び出しの [] は、型の決まったインスタンスを使う
+# 再帰の呼び出しに新しい [] を渡す
 def build(path, n, out):
     if n == 0:
         out.append(len(path))
@@ -142,12 +142,12 @@ ping(x9, 3)
 print(x9)
 
 
-# 再帰でない呼び出しは、別の呼び出しのインスタンスで要素の型を決めない
+# 先に呼んだときの引数の型（list[str]）が、後で渡すリストの要素の型も決める
 def count_len(a):
     print(len(a))
 
 
-count_len([1])
+count_len(["a"])
 x10 = []
 count_len(x10)
 add_str(x10)
@@ -155,7 +155,7 @@ print(x10)
 
 
 def main():
-    count_len([1, 2])
+    count_len(["x", "y"])
     names = []
     count_len(names)
     add_str(names)

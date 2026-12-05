@@ -7,7 +7,6 @@ def h(z):
 
 
 def main():
-    print(g(2.5))
     print(g("b"))
 
 

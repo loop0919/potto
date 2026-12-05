@@ -1,0 +1,6 @@
+def first(a):
+    return a[0]
+
+
+x = first([1])
+y = first(["a"])
