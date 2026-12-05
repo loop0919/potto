@@ -66,7 +66,7 @@
 - 辞書と集合を回す順は、入れた順である。
 - 新しいランタイムのヘッダーも、tests/runtime.rs の組み合わせ（`POTTO_CHECKED` の 0 と 1、`-O0` と `-O2`、UBSan）で警告なく通ること。ヘッダーを足したら `runtime/potto.hpp` と `src/driver.rs` の埋め込みの一覧に、`core, int, float, str, list, dict, iter, io, print, format, main` の順で並べる。
 - テストの期待値は手で書かず、python3 で作る。Python としても動くプログラムは `# expect: python` にする。要素が2つ以上の集合を出力するもの（順が Python と違う）と、potto だけの書き方（`=>`、if 式、`input:`）を使うものは `.out` にする。その `.out` は、`=>` を `lambda` に直すなどした Python で作る（集合の順だけは、上の判断6に従って手で並べる）。
-- `unsupported(what)` の `what` に使う語は次のとおり：`* による展開`、`デコレータ`、`class`、`is`、`この del`、`この型注釈`、`この添字`、`bytes`、`スライスへの代入`、`ここでのジェネレータ式`、`既定値のない get`、`後で定義する入れ子の def の呼び出し`、`書式の中の {}`、`f 文字列の変換（!r など）`、`メソッドを値として使うこと`、`この関数を値として使うこと`。計画1の `リスト`・`辞書`・`集合`・`内包表記`・`無名関数`・`スライス`・`f 文字列`・`入れ子の def`・`nonlocal`・`関数を値として使うこと`・`del`・`この for`・`このメソッド` は、その書き方を通すか、下の新しいメッセージに置き換える。
+- `unsupported(what)` の `what` に使う語は次のとおり：`* による展開`、`デコレータ`、`class`、`is`、`この del`、`この型注釈`、`この添字`、`bytes`、`スライスへの代入`、`ここでのジェネレータ式`、`既定値のない get`、`後で定義する入れ子の def の呼び出し`、`書式の中の {}`、`f 文字列の変換（!r など）`、`メソッドを値として使うこと`、`この関数を値として使うこと`、`後で定義する入れ子の def を値として使うこと`（実行中に追加）、`内包表記の for で a[i] に入れる書き方`（実行中に追加）。計画1の `リスト`・`辞書`・`集合`・`内包表記`・`無名関数`・`スライス`・`f 文字列`・`入れ子の def`・`nonlocal`・`関数を値として使うこと`・`del`・`この for`・`このメソッド` は、その書き方を通すか、下の新しいメッセージに置き換える。（実行中に追加）このうち `スライス`（`a[0:1, 1]` のような添字の中のスライス）、`入れ子の def`（モジュール直下の if や for の中の def）、`このメソッド`（`sys.stdin.readline` などのモジュールの属性）は、計画1のまま残した。
 
 ## メッセージ
 
@@ -78,13 +78,24 @@
 | `immutable_item(ty)` | `{ty} の要素には代入できません` |
 | `unhashable(ty)` | `{ty} は辞書のキーや集合の要素にできません` |
 | `method_unavailable(ty, name)` | `{ty} の {name} は使えません` |
-| `iter_value(what)` | `{what} の値は、for や sum などにそのまま渡してください`（what が ASCII で終わらなければ空白なし。`unsupported` と同じ `word`）。ヒント `何度も使うなら list(...) で包んでください` |
-| `func_escape()` | `関数の値をここには入れられません`。ヒント `関数の値は、引数に渡すか、一度だけ代入する変数に入れて使います` |
+| `iter_value(what)` | `{what} の値は、for や sum などにそのまま渡してください`（what が ASCII で終わらなければ空白なし。`unsupported` と同じ `word`）。ヒント（`iter_value_help()`）`何度も使うなら list(...) で包んでください` |
+| `func_escape()` | `関数の値をここには入れられません`。ヒント（`func_escape_help()`）`関数の値は、引数に渡すか、一度だけ代入する変数に入れて使います` |
 | `bad_format_spec(spec, ty)` | `書式 "{spec}" は {ty} に使えません` |
 | `nonlocal_unbound(name)` | `{name} は外側の関数の変数ではありません` |
-| `local_before_assign` のヒント（外側が関数のとき） | `外の {name} を書き換えるなら、関数の先頭に nonlocal {name} と書いてください` |
+| `local_before_assign` のヒント（外側が関数のとき。`local_before_assign_nonlocal_help(name)`） | `外の {name} を書き換えるなら、関数の先頭に nonlocal {name} と書いてください` |
 | `detail_positional_after_keyword()` | `名前つき引数の後に、位置で渡す引数があります`（`syntax(detail)` に入れる） |
 | `detail_fstring_brace()` | `f 文字列の { が閉じていません`（`syntax(detail)` に入れる） |
+| `genexp_needs_parens()`（実行中に追加） | `ジェネレータ式をほかの引数と並べるときは ( ) で囲んでください` |
+| `comp_target_before(name)`（実行中に追加） | `{name} は内包表記の for で値が入る前に使えません` |
+| `lambda_later(name)`（実行中に追加） | `無名関数の中では、後で代入する {name} は使えません`。ヒント（`lambda_later_help()`）`再帰には def を使ってください` |
+| `default_func_value_help()`（実行中に追加） | `既定値のある引数も、関数の値として使うときは省けません`（既定値のある def を関数の値として使い、引数の数が合わないときの `type_mismatch` のヒント） |
+| `used_before_def(name, line)`（実行中に追加） | `{name} を定義する前に使っています（{line}行目で定義しています）` |
+| `nested_before_assign(name, func)`（実行中に追加） | `{name} に値が入る前に {func} を使っています` |
+| `detail_used_before_declaration(keyword, name)`（実行中に追加） | `{keyword} {name} より前に {name} を使っています`（keyword は `global` か `nonlocal`。`syntax(detail)` に入れる） |
+| `detail_global_param(name)`（実行中に追加） | `引数 {name} に global を書いています`（`syntax(detail)` に入れる） |
+| `detail_global_and_nonlocal(name)`（実行中に追加） | `{name} に global と nonlocal の両方を書いています`（`syntax(detail)` に入れる） |
+| `detail_annotated_declaration(keyword, name)`（実行中に追加） | `{keyword} の {name} には型注釈を書けません`（`syntax(detail)` に入れる） |
+| `arg_count(func, expected, actual)`・`unknown_kw(func, kw)`（実行中に変更） | 計画1の文言のまま、func の後の空白を `word` で付ける（func が ASCII で終わらなければ空白なし）。名前でない関数の値を呼んだときの func は `無名関数` か `関数` |
 
 `iter_value` の `what` は、作った関数の名前（`range`、`enumerate`、`zip`、`reversed`、`map`、`filter`、`keys`、`values`、`items`）か `ジェネレータ式`。
 `sum` などを使えない型に使ったときは、計画1の `op_types` の単項の形（`sum は list[str] に使えません`）を使う。
@@ -107,6 +118,10 @@
 | スライスの step が 0 | `スライスの step に 0 は使えません` | はい |
 | 辞書を回している途中のキーの増減 | `繰り返しの途中で辞書のキーを足したり消したりしました` | いいえ |
 | 集合を回している途中の要素の増減 | `繰り返しの途中で集合の要素を足したり消したりしました` | いいえ |
+| 繰り返しの値の分解で、値が多すぎる（実行中に追加。N + 1 個目までしか取り出さない） | `値の数が合いません（{N} 個のところに {N + 1} 個以上）` | はい |
+| `sort` の `key=` が並べているリストを変えた（実行中に追加） | `並べ替えの途中でリストを変えました` | はい |
+| `ljust`・`rjust`・`center` の詰め文字が1バイトでない（実行中に追加） | `詰め文字は1バイトの文字列にしてください` | はい |
+| 関数の値を入れるモジュールの変数を、入れる前に def の中から呼んだ（実行中に追加） | `関数を入れる前の変数を呼びました` | はい |
 
 ## Review Focus
 

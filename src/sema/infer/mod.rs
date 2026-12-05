@@ -644,7 +644,9 @@ impl<'a> Infer<'a> {
     }
 
     /// `empty_elems` のうち、生成するコードに書いた、まだ決まっていない最初の型変数を int にする。
-    /// したら true。要素が1つも入らないので、どの型にしても出力は変わらない。毒の型変数には入れない。
+    /// したら true。毒の型変数には入れない。要素は1つも入らないが、`sum` の結果には要素の型が出る
+    /// （`print(sum(x))` は、int なら `0`、float なら `0.0`）。int なら、Python の `sum([])` と同じ `0`
+    /// になる。
     fn elem_default_round(&mut self) -> bool {
         let found = self
             .empty_elems
