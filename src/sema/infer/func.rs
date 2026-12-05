@@ -29,7 +29,9 @@ use crate::sema::types::Type;
 use crate::source::Span;
 use crate::syntax::ast::*;
 
-/// 1つの関数のインスタンスの数の上限。呼ぶたびに引数の型が変わる再帰を止める。
+/// 1つの関数のインスタンスの、引数の型の種類の数の上限。呼ぶたびに引数の型が変わる再帰を止める。
+/// 引数の型が決まった後で同じ型になったインスタンスは1つと数える（`into_checked` が1つに
+/// まとめる。`x0 = []; add(x0)`、`x1 = []; add(x1)`…）。
 const MAX_INSTANCES: usize = 32;
 /// インスタンスの鍵（引数の型すべて）の大きさ（型の節の数）の上限。
 const MAX_KEY_SIZE: usize = 256;
@@ -244,9 +246,11 @@ impl<'a> Infer<'a> {
         let instance = match found {
             Some(i) => i,
             None => {
-                let count = self.insts.iter().filter(|i| i.def == def).count();
                 let size: usize = key.iter().map(type_size).sum();
-                if count >= MAX_INSTANCES || size > MAX_KEY_SIZE || self.depth >= MAX_DEPTH {
+                if self.signatures(def) >= MAX_INSTANCES
+                    || size > MAX_KEY_SIZE
+                    || self.depth >= MAX_DEPTH
+                {
                     return Outcome::Fail(Diagnostic::error(msg::unresolved(), span));
                 }
                 self.instantiate(def, key, real, span, caller)
@@ -254,6 +258,25 @@ impl<'a> Infer<'a> {
         };
         let ret = self.insts[instance].ret.clone();
         Outcome::Done(ret, Impl::Op(OpImpl::Call { instance }))
+    }
+
+    /// def のインスタンスの、引数の型（zonk したもの）の種類の数。
+    fn signatures(&self, def: NodeId) -> usize {
+        let mut seen: Vec<Vec<Type>> = Vec::new();
+        for i in self.insts.iter().filter(|i| i.def == def) {
+            let params: Vec<Type> = i.params.iter().map(|t| self.store.zonk(t)).collect();
+            if !seen.contains(&params) {
+                seen.push(params);
+            }
+        }
+        seen.len()
+    }
+
+    /// def に、引数の型がまだ決まらないインスタンスがあるか（`force_round` が使う）。
+    pub(super) fn has_open_instance(&self, def: NodeId) -> bool {
+        self.insts
+            .iter()
+            .any(|i| i.def == def && i.params.iter().any(|t| has_var(&self.store.zonk(t))))
     }
 
     /// インスタンスを作り、本体を検査する。インスタンスの番号を返す。`call` は作った呼び出しの
@@ -371,7 +394,10 @@ impl<'a> Infer<'a> {
         }
         // 呼ばれない関数の検査（引数が新しい型変数）で戻り値の型が決まっていなければ、None に
         // しない。`return x` の x の型を None に決めてしまい、誤りでないものを誤りにする。
-        let open = params.iter().any(|t| has_var(&self.store.zonk(t)));
+        // 引数の型が決まらないまま作った実のインスタンス（`force_round`）は、生成するコードなので
+        // None にする（しないと、後で決まった戻り値の型の関数が、値を返さずに終わる）。
+        let open = !self.slots[self.cur].report_unresolved
+            && params.iter().any(|t| has_var(&self.store.zonk(t)));
         if open && matches!(self.store.resolve(ret), Type::Var(_)) {
             return;
         }

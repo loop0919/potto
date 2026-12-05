@@ -8,7 +8,8 @@
 //!   （それまでは `unsupported("このメソッド")`）。
 //! - 受け手の要素の型を決める引数（`append(x)` の x）は、要素の型と単一化する。int の引数
 //!   （`pop(i)`・`insert(i, x)` の i）と `sort` の `reverse=` は、決まっていなければ int・bool にする。
-//! - `extend` は引数の型の先頭が、`sort` は要素の型のすべてが決まるまで待つ。
+//! - `extend` は引数の型の先頭が決まるまで待つ。`sort` の値（None）はすぐに決め、要素を並べられるか
+//!   だけを、要素の型がすべて決まるまで待つ（`Rule::Sortable`）。
 
 use super::expr::{Allow, CallArgs, int_like, orderable};
 use super::{Impl, Infer, Outcome, Rule, has_var};
@@ -55,7 +56,7 @@ impl Infer<'_> {
         if bad {
             return self.poison();
         }
-        let mut all = vec![(recv, base.span)];
+        let mut all = vec![(recv.clone(), base.span)];
         all.extend(pos);
         let mut kws = Vec::new();
         for (k, t, span) in kw {
@@ -66,7 +67,32 @@ impl Infer<'_> {
             name: attr.name.clone(),
             kws,
         };
-        self.rule(e.id, e.span, rule, all)
+        let t = self.rule(e.id, e.span, rule, all);
+        if attr.name == "sort" {
+            // 要素の型は、後の append か、空のリテラルの既定の int で決まることがある
+            // （`a = []; a.sort()`）。メソッドの呼び出しが毒なら（受け手が sort のない型、引数の
+            // 誤り）、何もしない。
+            let args = vec![(recv, base.span), (t.clone(), e.span)];
+            self.rule_at(None, e.span, Rule::Sortable, args);
+        }
+        t
+    }
+
+    /// `Rule::Sortable`。recv は受け手の型の先頭。sort の値が決まったので、受け手はリスト（ほかの
+    /// 型の sort は、メソッドの呼び出しが診断を出し、毒になる）。
+    pub(super) fn sortable_rule(&mut self, recv: &Type, span: Span) -> Outcome {
+        let Type::List(elem) = recv else {
+            return Outcome::Done(Type::None, Impl::None);
+        };
+        let elem = self.store.zonk(elem);
+        if has_var(&elem) {
+            Outcome::Wait
+        } else if orderable(&elem) {
+            Outcome::Done(Type::None, Impl::None)
+        } else {
+            let shown = self.display(recv);
+            Outcome::Fail(Diagnostic::error(msg::op_types("sort", &shown, None), span))
+        }
     }
 
     /// `Rule::Method`。args は、受け手、位置引数、名前つき引数（kws の順）。受け手の型の先頭が
@@ -131,18 +157,11 @@ impl Infer<'_> {
             let d = Diagnostic::error(msg::arg_count(call.name, expected, n), call.span);
             return Outcome::Fail(d);
         }
-        // extend の引数は、要素の型を見るので、先頭が決まるまで待つ。sort は、要素を並べられるか
-        // （`<` があるか）を見るので、要素の型がすべて決まるまで待つ（`a = []; a.sort()` の要素は、
-        // 後の `append` か、空のリテラルの既定の int で決まる）。
-        let wait = match m {
-            L::Extend => matches!(self.store.resolve(&call.pos[0].0), Type::Var(_)),
-            L::Sort => has_var(&self.store.zonk(elem)),
-            _ => false,
-        };
-        if wait {
+        // extend の引数は、要素の型を見るので、先頭が決まるまで待つ。
+        if m == L::Extend && matches!(self.store.resolve(&call.pos[0].0), Type::Var(_)) {
             return Outcome::Wait;
         }
-        if let Err(d) = self.list_method_args(m, call, recv, elem) {
+        if let Err(d) = self.list_method_args(m, call, elem) {
             return Outcome::Fail(d);
         }
         let ret = match m {
@@ -161,7 +180,6 @@ impl Infer<'_> {
         &mut self,
         m: ListMethod,
         call: &MethodArgs,
-        recv: &Type,
         elem: &Type,
     ) -> Result<(), Diagnostic> {
         use ListMethod as L;
@@ -186,19 +204,11 @@ impl Infer<'_> {
                 };
                 self.elem_arg(elem, &(x, *span))
             }
-            L::Sort => {
-                if !orderable(&self.store.zonk(elem)) {
-                    let shown = self.display(recv);
-                    return Err(Diagnostic::error(
-                        msg::op_types(call.name, &shown, None),
-                        call.span,
-                    ));
-                }
-                match call.kw.first() {
-                    Some((_, reverse)) => self.bool_arg(reverse),
-                    None => Ok(()),
-                }
-            }
+            // 要素を並べられるかは `Rule::Sortable` が確かめる。
+            L::Sort => match call.kw.first() {
+                Some((_, reverse)) => self.bool_arg(reverse),
+                None => Ok(()),
+            },
             L::Reverse | L::Copy | L::Clear => Ok(()),
         }
     }

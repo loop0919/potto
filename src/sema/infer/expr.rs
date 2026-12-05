@@ -515,6 +515,7 @@ impl Infer<'_> {
             }
             Rule::Index(lit, access) => self.index_rule(*lit, *access, args, &heads, span),
             Rule::Call(b) => self.builtin_rule(*b, &heads, span),
+            Rule::Sortable => self.sortable_rule(&heads[0], span),
             Rule::UserCall { .. } | Rule::Method { .. } => unreachable!("上で当てはめた"),
         }
     }

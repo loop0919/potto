@@ -1299,6 +1299,19 @@ fn list_method_errors() {
         "a = []\na.sort()\na.append(None)\n",
         "sort は list[None] に使えません",
     );
+    // 要素の型が最後まで決まらなくても、sort の値（None）は決まっている（診断は要素の1つだけ）。
+    one(
+        "def f(n):\n    return f(n)\na = [f(1)]\na.sort()\n",
+        "型が決まりません",
+    );
+    one(
+        "a = [None]\na.sort(1)\n",
+        "sort の引数の数が合いません（0 個のところに 1 個）",
+    );
+    one(
+        "s = \"ab\"\ns.sort()\n",
+        "このメソッドにはまだ対応していません",
+    );
     one("a = [1]\na.extend(5)\n", "int は繰り返しに使えません");
     one("a = [1]\na.extend([\"x\"])\n", "型が合いません：int と str");
     one("a = [1]\na.remove(\"x\")\n", "型が合いません：int と str");
@@ -1367,13 +1380,92 @@ fn calls_with_undecided_arguments() {
     let src = "def g(a):\n    a.append(2.5)\ndef h(a):\n    a.append(1)\nx = []\ng(x)\nh(x)\n";
     assert_eq!(errs(src), vec!["型が合いません：float と int"]);
     // 呼ぶたびに引数の型が大きくなる再帰も、インスタンスの数の上限で止まる。
-    let ds = errs("def f(a):\n    f([a])\nx = []\nf(x)\n");
-    assert!(
-        !ds.is_empty() && ds.iter().all(|d| d == "型が決まりません"),
-        "{ds:?}"
+    assert_eq!(
+        errs("def f(a):\n    f([a])\nx = []\nf(x)\n"),
+        vec!["型が決まりません"]
     );
+    // インスタンスの数の上限は、引数の型の違うものを数える（同じ型になったものは1つ）。
+    let mut src = String::from("def add(a):\n    a.append(1)\n");
+    for i in 0..40 {
+        src += &format!("x{i} = []\nadd(x{i})\n");
+    }
+    assert_eq!(errs(&src), Vec::<String>::new());
+    assert_eq!(instances(&src), 1);
     // インスタンスの中の空のリストも int になる。
     assert_eq!(types("def f():\n    return []\nx = f()\n"), "x: list[int]");
+}
+
+#[test]
+fn forced_instances_fall_off_end() {
+    // 引数の型が決まらないまま作ったインスタンスも実のコードなので、最後まで到達できれば None を
+    // 返す。ここで要素の型が None に決まり、後の append(7) が合わなくなる。
+    let src = "def first(a):\n    if len(a) > 0:\n        return a[0]\ndef fill(a):\n    a.append(7)\n    return\nx = []\ny = first(x)\nfill(x)\nprint(y, x)\n";
+    let (_, _, _, ds) = run(src);
+    let msgs: Vec<&str> = ds.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(msgs, vec!["型が合いません：None と int"]);
+    assert_eq!(ds[0].primary_span().start as usize, src.find("7)").unwrap());
+    assert_eq!(
+        types("def first(a):\n    if len(a) > 0:\n        return a[0]\nx = []\nprint(first(x))\n"),
+        "x: list[None]"
+    );
+    // 本体で要素の型を決めない関数も通る。
+    for src in [
+        "def show(a):\n    for v in a:\n        print(v)\nx = []\nshow(x)\n",
+        "def f(a):\n    print(len(a))\nx = []\nf(x)\n",
+        "def f(a):\n    pass\nx = []\nf(x)\nprint(x)\n",
+    ] {
+        assert_eq!(errs(src), Vec::<String>::new(), "{src}");
+    }
+    // 診断を重ねない。
+    assert_eq!(
+        errs("def add(a):\n    a.append(1 + \"x\")\nx = []\nadd(x)\n"),
+        vec!["+ は int と str の組み合わせに使えません"]
+    );
+}
+
+#[test]
+fn calls_decide_elements_before_defaults() {
+    // 演算の既定の型より先に、引数の型が決まらない呼び出しのインスタンスを作り、関数の中の使い方で
+    // 要素の型を決める。どれも Python で通る。
+    let fill_float = "def fill(a):\n    a.append(1.5)\n    a.append(2.5)\npts = []\nfill(pts)\n";
+    let fill_int = "def fill(a):\n    a.append(1)\n";
+    let cases = [
+        (
+            "def add(a):\n    a.append(\"s\")\nx = []\nadd(x)\nprint(x[0] + x[0])\n".to_string(),
+            "x: list[str]",
+        ),
+        (
+            format!("{fill_float}print(pts[0] + pts[1])\n"),
+            "pts: list[float]",
+        ),
+        (
+            format!("{fill_float}print(pts[1] * 2)\n"),
+            "pts: list[float]",
+        ),
+        // 先に呼ぶ関数の中の演算（v + 0.5）より、後で呼ぶ関数の append で決める。
+        (
+            format!(
+                "def show(a):\n    for v in a:\n        print(v + 0.5)\n{fill_int}x = []\nshow(x)\nfill(x)\n"
+            ),
+            "x: list[int]",
+        ),
+        // 再帰の呼び出しは、作りかけのインスタンスを待ち、ほかの呼び出しを先にする。
+        (
+            format!(
+                "def walk(a, i):\n    if i < len(a):\n        walk(a, i + a[i])\n{fill_int}x = []\nwalk(x, 0)\nfill(x)\n"
+            ),
+            "x: list[int]",
+        ),
+        (
+            "def f(v):\n    if v > 0:\n        f(v - 1)\nx = []\nfor v in x:\n    f(v)\n"
+                .to_string(),
+            "x: list[int]",
+        ),
+    ];
+    for (src, want) in &cases {
+        assert_eq!(errs(src), Vec::<String>::new(), "{src}");
+        has_types(src, &[want]);
+    }
 }
 
 #[test]

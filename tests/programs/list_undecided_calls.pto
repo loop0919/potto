@@ -1,0 +1,108 @@
+# expect: python
+# 引数の型が決まらないまま呼ぶ関数。要素の型を、関数の中の使い方で決める。
+
+
+# 最後まで到達できる関数は None も返す（x0 は list[None]）
+def first(a):
+    if len(a) > 0:
+        return a[0]
+
+
+x0 = []
+print(first(x0))
+
+
+# 要素の型を決めない関数
+def show(a):
+    for v in a:
+        print(v)
+
+
+x1 = []
+show(x1)
+
+
+def size(a):
+    print(len(a))
+
+
+x2 = []
+size(x2)
+
+
+def nothing(a):
+    pass
+
+
+x3 = []
+nothing(x3)
+print(x3)
+
+
+# 演算の既定の型より先に、関数の中の append で決める
+def add_str(a):
+    a.append("s")
+
+
+x4 = []
+add_str(x4)
+print(x4[0] + x4[0])
+
+
+def fill_float(a):
+    a.append(1.5)
+    a.append(2.5)
+
+
+pts = []
+fill_float(pts)
+print(pts[0] + pts[1])
+qts = []
+fill_float(qts)
+print(qts[1] * 2)
+
+
+def show_half(a):
+    for v in a:
+        print(v + 0.5)
+
+
+def fill_int(a):
+    a.append(1)
+
+
+x5 = []
+show_half(x5)
+fill_int(x5)
+show_half(x5)
+
+
+def walk(a, i):
+    if i < len(a):
+        print(a[i])
+        walk(a, i + a[i])
+
+
+x6 = []
+walk(x6, 0)
+fill_int(x6)
+fill_int(x6)
+walk(x6, 0)
+
+
+def down(v):
+    if v > 0:
+        down(v - 1)
+
+
+x7 = []
+for v in x7:
+    down(v)
+print(len(x7))
+
+# 引数の型の違うインスタンスは、別のまま
+x8 = []
+y8 = []
+fill_int(x8)
+add_str(y8)
+print(x8, y8)

@@ -6,7 +6,7 @@
 //! たどり終えた後に `solve` で解き直す。
 //!
 //! 順番：def の引数の型注釈と既定値 → モジュール直下（呼び出しのたびにインスタンスを作って本体を
-//! 検査する）→ `solve`（既定の型を入れ、引数の型が決まらない呼び出しのインスタンスを作り、空の
+//! 検査する）→ `solve`（引数の型が決まらない呼び出しのインスタンスを作り、既定の型を入れ、空の
 //! リテラルの要素を int にする）→ unresolved → 呼ばれない関数の、診断だけのための検査（既定の型は
 //! 入れない）。
 //!
@@ -124,6 +124,10 @@ pub(super) enum Rule {
         name: String,
         kws: Vec<String>,
     },
+    /// `受け手.sort()` の要素を並べられるか。引数は受け手と、メソッドの呼び出しの結果。どちらの
+    /// 先頭も決まり、要素の型がすべて決まってから確かめる（sort の値の None は、メソッドの呼び出しが
+    /// 先に決める）。ops には書かない。
+    Sortable,
 }
 
 /// 添字をどう使うか。
@@ -445,19 +449,32 @@ impl<'a> Infer<'a> {
     }
 
     /// 保留した制約を解く。`only` があれば、そのコードの制約だけを解く。
-    /// 進まなくなったら、次のうち最初に進むものを1つして、また解き直す。
-    /// 1. 片方が決まっている演算はもう片方を同じ型にし、どれも決まっていない演算は int（`in` と
+    /// 進まなくなったら、次のうち最初に進むものを1つして、また解き直す（2・4・5 は `only` が
+    /// None のときだけ）。
+    /// 1. 解けるものをすべて解く（`solve_round`）。
+    /// 2. 引数の型が決まらない関数の呼び出しのうち、ソースで最も前のもののインスタンスを作る。
+    ///    ただし、引数の型が決まらないインスタンスがもうある関数の呼び出し（作りかけの
+    ///    インスタンスの中の再帰）は飛ばす（`force_round(true)`）。
+    /// 3. 片方が決まっている演算はもう片方を同じ型にし、どれも決まっていない演算は int（`in` と
     ///    `len` は str）にする（`default_round`）。
-    /// 2. 引数の型が決まらない関数の呼び出しのうち、ソースで最も前のもののインスタンスを作る
-    ///    （`force_round`。`only` が None のときだけ）。
-    /// 3. 空のリテラルの要素の型を int にする（`elem_default_round`。`only` が None のときだけ）。
+    /// 4. 2 で飛ばした呼び出しのインスタンスを作る（`force_round(false)`）。
+    /// 5. 空のリテラルの要素の型を int にする（`elem_default_round`）。
+    ///
+    /// 2 を 3 より先にするのは、要素の型を、既定の型より先に関数の中の使い方（`append` など）で
+    /// 決めるため。`x = []; add(x); print(x[0] + x[0])` の `add` が str を入れるなら、x は
+    /// `list[str]`。
+    ///
+    /// 通らないもの（Python では通る）：`x = []` が空のまま `for v in x: print(f(v + v))` とし、
+    /// `f(n)` が `n + 1.5` を返す。f のインスタンスが先にでき、n（`v + v` の値）を float に
+    /// してから、`v + v` の v が int になる。
     pub(super) fn solve(&mut self, only: Option<usize>) {
+        let all = only.is_none();
         loop {
             while self.solve_round(only) {}
-            if self.default_round(only) {
-                continue;
-            }
-            if only.is_none() && (self.force_round() || self.elem_default_round()) {
+            if (all && self.force_round(true))
+                || self.default_round(only)
+                || (all && (self.force_round(false) || self.elem_default_round()))
+            {
                 continue;
             }
             return;
@@ -517,9 +534,15 @@ impl<'a> Infer<'a> {
     /// 引数の型が決まらずに保留している関数の呼び出しのうち、ソースで最も前のものを、今の引数の
     /// 型（決まっていない型変数は呼び出し側と共有したまま）でインスタンスにする。したら true。
     /// `x = []; add(x)` の x の要素の型を、`add` の中の `append` から決めるため。
-    fn force_round(&mut self) -> bool {
+    ///
+    /// `strict` なら、引数の型が決まらないインスタンスがもうある関数の呼び出しは飛ばす。
+    /// 作りかけのインスタンスの中の再帰（相互再帰も）を、既定の型を入れる前に広げないため。
+    fn force_round(&mut self, strict: bool) -> bool {
         let first = (0..self.pending.len())
-            .filter(|&i| matches!(self.pending[i].rule, Rule::UserCall { .. }))
+            .filter(|&i| match self.pending[i].rule {
+                Rule::UserCall { def, .. } => !strict || !self.has_open_instance(def),
+                _ => false,
+            })
             .min_by_key(|&i| (self.pending[i].span.start, self.pending[i].span.end));
         let Some(i) = first else { return false };
         let d = self.pending.remove(i);
@@ -688,7 +711,7 @@ impl<'a> Infer<'a> {
 /// 決まっていない引数 k に入れる型。`known` は決まっている引数の型（なければ None）。
 fn default_arg(rule: &Rule, k: usize, known: Option<&Type>) -> Option<Type> {
     Some(match rule {
-        Rule::AndOr | Rule::UserCall { .. } | Rule::Method { .. } => return None,
+        Rule::AndOr | Rule::UserCall { .. } | Rule::Method { .. } | Rule::Sortable => return None,
         // 代入と del の対象は、何にしても誤りになりうるので決めない（読み出しは str にする）。
         Rule::Index(_, Access::Store | Access::Del) if k == 0 => return None,
         Rule::Index(_, Access::Read) if k == 0 => Type::Str,
