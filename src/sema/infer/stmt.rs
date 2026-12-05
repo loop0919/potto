@@ -1,7 +1,7 @@
 //! 文の型。代入、型注釈、`input:`、`for`、`del`。
 
-use super::Infer;
 use super::expr::{Allow, CallArgs};
+use super::{Infer, Rule};
 use crate::diag::Diagnostic;
 use crate::msg;
 use crate::sema::builtins::Builtin;
@@ -132,9 +132,15 @@ impl Infer<'_> {
         let items = match head {
             Type::Tuple(items) if items.len() == xs.len() => items,
             Type::List(elem) | Type::VarTuple(elem) => vec![*elem; xs.len()],
+            // 値の型が決まるまで待つ（`Rule::Unpack`）。決まらないまま既定の型を入れるなら、値を
+            // 代入先の数のタプルにする。
             Type::Var(_) => {
+                let r = self.rule_at(None, at, Rule::Unpack(xs.len()), vec![(t.clone(), at)]);
                 let items: Vec<Type> = xs.iter().map(|_| self.store.fresh()).collect();
-                let _ = self.store.unify(t, &Type::Tuple(items.clone()), at);
+                // r は待っている規則の新しい型変数なので、単一化は失敗しない。
+                let _ = self
+                    .store
+                    .unify(&r, &Type::Tuple(items.clone()), target.span);
                 items
             }
             _ => {

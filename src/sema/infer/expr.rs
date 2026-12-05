@@ -512,6 +512,13 @@ impl Infer<'_> {
             Rule::Index(lit, access) => self.index_rule(*lit, *access, args, &heads, span),
             Rule::Call(b) => self.builtin_rule(*b, &heads, span),
             Rule::Sortable => self.sortable_rule(&heads[0], span),
+            // 合わない型（要素数の違うタプルも）はそのまま返し、結果のタプルとの単一化で診断を出す。
+            Rule::Unpack(n) => match &heads[0] {
+                Type::List(e) | Type::VarTuple(e) => {
+                    Outcome::Done(Type::Tuple(vec![(**e).clone(); *n]), Impl::None)
+                }
+                head => Outcome::Done(head.clone(), Impl::None),
+            },
             Rule::Method { .. } => unreachable!("上で当てはめた"),
         }
     }

@@ -338,6 +338,16 @@ fn one_type_per_def() {
         errs("def f(n):\n    return n + 1.5\nx = []\nfor v in x:\n    print(f(v + v))\n")
             .is_empty()
     );
+    // 通らないもの（Python では通る。`solve` の説明を参照）。
+    for arg in ["v * 2", "v + v + v"] {
+        assert_eq!(
+            errs(&format!(
+                "def f(n):\n    return n + 1.5\nx = []\nfor v in x:\n    print(f({arg}))\n"
+            )),
+            vec!["型が合いません：float と int"],
+            "{arg}"
+        );
+    }
     // 使わない関数は、型が決まらなくても誤りにせず、C++ も作らない
     assert!(errs("def g(a):\n    return a\n").is_empty());
     assert!(errs("def g(a):\n    return h(a)\ndef h(b):\n    return b\n").is_empty());
@@ -1450,13 +1460,17 @@ fn calls_with_undecided_arguments() {
 
 #[test]
 fn list_arguments_and_fall_off_end() {
-    // 使う関数は、最後まで到達できれば None も返す。ここで要素の型が None に決まり、後の
-    // append(7) が合わなくなる。
+    // 使う関数は、最後まで到達できれば None も返す。呼び出しと本体の制約（fill の append(7)）で
+    // 要素の型が int に決まってから確かめるので、first の戻り値の int が None と合わない。
     let src = "def first(a):\n    if len(a) > 0:\n        return a[0]\ndef fill(a):\n    a.append(7)\n    return\nx = []\ny = first(x)\nfill(x)\nprint(y, x)\n";
     let (_, _, _, ds) = run(src);
     let msgs: Vec<&str> = ds.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(msgs, vec!["型が合いません：None と int"]);
-    assert_eq!(ds[0].primary_span().start as usize, src.find("7)").unwrap());
+    assert_eq!(msgs, vec!["型が合いません：int と None"]);
+    assert_eq!(
+        ds[0].primary_span().start as usize,
+        src.find("if len").unwrap()
+    );
+    // 要素の型が決まらない空のリストなら、戻り値は None に、要素の型も None になる。
     assert_eq!(
         types("def first(a):\n    if len(a) > 0:\n        return a[0]\nx = []\nprint(first(x))\n"),
         "x: list[None]"

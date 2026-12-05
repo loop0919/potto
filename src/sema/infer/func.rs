@@ -3,11 +3,13 @@
 //! - `collect_defs` が、モジュール直下の def ごとに、引数の型と戻り値の型を作る（新しい型変数で、
 //!   型注釈があればその型と単一化する）。既定値の定数の型は、渡されたかどうかにかかわらず、引数の
 //!   型と単一化する（`def f(a, k=0)` の k は int）。
-//! - 使う関数は、モジュール直下のコードから、def を指す名前（`Ref::Func`）をたどって届く def。
-//!   def の本体ごとにその名前を集め、幅優先でたどる。def ごとにコード（slot）を1つ作る。使わない
+//! - 使う関数は、モジュール直下のコードから、呼び出しをたどって届く def。def の本体ごとに呼び出す
+//!   名前（`Ref::Func`）を集め、幅優先でたどる。def ごとにコード（slot）を1つ作る。使わない
 //!   関数の slot は `report_unresolved` が false で、診断は出すが、既定の型を入れず、unresolved も
 //!   出さず、Checked にも入れない。
-//! - def の本体は1回だけ、def 文の位置（`def_stmt`）で、その def の slot で検査する。
+//! - def の本体は1回だけ、def 文の位置（`def_stmt`）で、その def の slot で検査する。最後まで
+//!   到達できる使う関数の戻り値が None でもよいかは、呼び出しで型が決まってから確かめる
+//!   （`fall_off_end`、mod.rs の `fall_off_round`）。
 //! - 呼び出しは、位置引数、名前つき引数、既定値の順に引数を埋め、def の引数の型と1つずつ
 //!   単一化する。合わなければ型の食い違いを出す（副ラベルは引数の型が決まった場所）。式の型は def の
 //!   戻り値の型。
@@ -145,12 +147,15 @@ impl<'a> Infer<'a> {
         used
     }
 
-    /// 文の並びの中の、def を指す名前（`Ref::Func`）の def を out に足す。def 文の中には入らない
-    /// （モジュール直下の def の本体は `used_defs` がたどり、入れ子の def は名前解決が報告した）。
+    /// 文の並びの中で呼び出す def（呼び出しの関数の位置にある、def を指す名前 `Ref::Func`）を
+    /// out に足す。def 文の中には入らない（モジュール直下の def の本体は `used_defs` がたどり、
+    /// 入れ子の def は名前解決が報告した）。値として使う名前（`g = f`、`print(f)`）は、まだ
+    /// 対応していないので数えない。Task 11 で値としての参照を足す。
     fn func_refs(&self, ss: &[Stmt], out: &mut VecDeque<NodeId>) {
         each_expr_in(ss, &mut |e| {
-            if let ExprKind::Name(_) = e.kind
-                && let Some(Ref::Func(d)) = self.res.refs.get(&e.id)
+            if let ExprKind::Call { func, .. } = &e.kind
+                && let ExprKind::Name(_) = func.kind
+                && let Some(Ref::Func(d)) = self.res.refs.get(&func.id)
             {
                 out.push_back(*d);
             }
@@ -304,11 +309,16 @@ impl<'a> Infer<'a> {
         if self.is_poisoned(ret) {
             return;
         }
+        // 使う関数は生成するコードなので、戻り値が None でもなければならない。ただし、ここで
+        // None にすると、後の呼び出しで決まる引数の型より先に、`return x` の x を None に決めて
+        // しまう。呼び出しと return で戻り値の型が決まってから、`fall_off_round` が確かめる。
+        if self.slots[self.cur].report_unresolved {
+            self.fall_offs.push((ret.clone(), last.span, self.cur));
+            return;
+        }
         // 使わない関数で、引数の型も戻り値の型も決まっていなければ、None にしない。`return x` の
-        // x の型を None に決めてしまい、誤りでないものを誤りにする。使う関数は生成するコードなので
-        // None にする（しないと、後で決まった戻り値の型の関数が、値を返さずに終わる）。
-        let open = !self.slots[self.cur].report_unresolved
-            && params.iter().any(|t| has_var(&self.store.zonk(t)));
+        // x の型を None に決めてしまい、誤りでないものを誤りにする。
+        let open = params.iter().any(|t| has_var(&self.store.zonk(t)));
         if open && matches!(self.store.resolve(ret), Type::Var(_)) {
             return;
         }
@@ -814,6 +824,11 @@ mod tests {
             funcs("def g(x):\n  return x\ndef f():\n  return g(1)\nprint(1)\n"),
             ""
         );
+        // 使わない関数の空のタプルの要素の型も、後で解いたときに決めない。
+        assert_eq!(
+            errs("def h(a):\n  for v in a:\n    print(v + \"s\")\ndef g():\n  h(())\n"),
+            Vec::<String>::new()
+        );
         // 使わない関数の本体は、呼び出しで引数の型が決まる前に検査するので、最後まで到達しても
         // 戻り値を None にしない。使う関数なら None にする。
         assert_eq!(
@@ -865,6 +880,82 @@ mod tests {
         assert_eq!(
             errs("def f():\n  return 1\ndef g(x):\n  print(f)\ng(1)\ng(2)\n"),
             want
+        );
+        // 値として使うだけの関数は使う関数ではない。引数の型が決まらなくても、診断を重ねない。
+        assert_eq!(errs("def f(x):\n    return x\n\n\nprint(f)\n"), want);
+        assert_eq!(errs("def f(x):\n    return x\n\n\ng = f\n"), want);
+    }
+
+    #[test]
+    fn unpacking_waits_for_the_value() {
+        // 分解する値の型が決まっていなければ、決まるまで待つ。リストなら、数は実行時に確かめる。
+        // どれも Python で通る。
+        for src in [
+            "def f(a):\n    x, y = a\n    return x + y\n\n\nprint(f([1, 2]))\n",
+            "def f(a):\n    for x, y in a:\n        print(x + y)\n\n\nf([[1, 2], [3, 4]])\n",
+            "def main():\n    x, y = read_pair()\n    print(x + y)\n\n\ndef read_pair():\n    return [1, 2]\n\n\nmain()\n",
+            "def main():\n    g = make()\n    for u, v in g:\n        print(u, v)\n\n\ndef make():\n    e = []\n    e.append([1, 2])\n    return e\n\n\nmain()\n",
+        ] {
+            assert_eq!(errs(src), Vec::<String>::new(), "{src}");
+        }
+        assert_eq!(
+            funcs("def f(a):\n    x, y = a\n    return x + y\nprint(f([1, 2]))\n"),
+            "f(list[int]) -> int"
+        );
+        assert_eq!(
+            funcs("def f(a):\n    x, y = a\n    return x + y\nprint(f((1, 2.5)))\n"),
+            "f(tuple[int, float]) -> float"
+        );
+        // 何も決まらなければ、既定の型を入れるときにタプルにする。
+        assert_eq!(
+            funcs(
+                "def g(p):\n    x, y = p\n    return x + y\ndef h():\n    return h()\nprint(g(h()))\n"
+            ),
+            "g(tuple[int, int]) -> int\nh() -> tuple[int, int]"
+        );
+        // 決まった型を分解できなければ、診断は1つ。分解した変数に unresolved を重ねない。
+        let src = "def f(a):\n    x, y = a\n    print(x)\nf(5)\n";
+        let (_, d) = one_diag(src);
+        assert_eq!(d.message, "型が合いません：tuple[?, ?] と int");
+        assert_eq!(d.primary_span().start as usize, src.find("a\n").unwrap());
+        assert_eq!(
+            side_labels(src),
+            vec![label("x, y", "ここで tuple[?, ?] になっています")]
+        );
+        assert_eq!(
+            errs("def f(a):\n    for x, y in a:\n        print(x)\nf([1, 2])\n"),
+            vec!["型が合いません：tuple[?, ?] と int"]
+        );
+    }
+
+    #[test]
+    fn fall_off_end_of_used_defs_waits_for_calls() {
+        // 使う関数が最後まで到達できるときは、呼び出しで戻り値の型が決まってから確かめる。
+        // 診断は1つで、本体の最後の文に付ける。
+        let src = "def half(n):\n    if n > 0:\n        return n // 2\n\n\nprint(half(4))\n";
+        let (file, d) = one_diag(src);
+        assert_eq!(d.message, "型が合いません：int と None");
+        assert_eq!(file.line_col(d.primary_span().start as usize), (2, 5));
+        assert_eq!(d.labels.len(), 1);
+        assert_eq!(d.labels[0].message, "ここで関数が終わると None を返します");
+        let src = "def pick(x, y):\n    if x > y:\n        return x\n\n\nprint(pick(5, 3))\n";
+        let (file, d) = one_diag(src);
+        assert_eq!(d.message, "型が合いません：int と None");
+        assert_eq!(file.line_col(d.primary_span().start as usize), (2, 5));
+        let src = "def first(a):\n    if len(a) > 0:\n        return a[0]\n\n\nx = [1]\nprint(first(x))\n";
+        let (file, d) = one_diag(src);
+        assert_eq!(d.message, "型が合いません：int と None");
+        assert_eq!(file.line_col(d.primary_span().start as usize), (2, 5));
+        // 戻り値の型が決まらないままなら None にする。
+        assert_eq!(
+            funcs("def f(x):\n    if x > 0:\n        return\n    print(x)\nf(1)\n"),
+            "f(int) -> None"
+        );
+        assert_eq!(
+            types(
+                "def first(a):\n    if len(a) > 0:\n        return a[0]\nx = []\nprint(first(x))\n"
+            ),
+            "x: list[None]"
         );
     }
 

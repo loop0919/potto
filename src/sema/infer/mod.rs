@@ -118,6 +118,11 @@ pub(super) enum Rule {
     /// 先頭も決まり、要素の型がすべて決まってから確かめる（sort の値の None は、メソッドの呼び出しが
     /// 先に決める）。ops には書かない。
     Sortable,
+    /// n 個の代入先への分解（`x, y = v`、`for x, y in a`）。引数は分解する値1つ。結果は、要素の型の
+    /// タプル（同じ要素数のタプルはそのまま、リストと可変長タプルは要素の型を n 個並べたもの）。
+    /// それ以外の型は結果のタプルと合わない。どれも決まっていないときに既定の型を入れるなら、
+    /// 値を結果のタプルにする。ops には書かない。
+    Unpack(usize),
 }
 
 /// 添字をどう使うか。
@@ -192,6 +197,9 @@ pub(super) struct Infer<'a> {
     /// 位置と、それを書いたコードの slots の番号。最後まで決まらなければ `elem_default_round` が
     /// int にする。
     pub(super) empty_elems: Vec<(Type, Span, usize)>,
+    /// 最後まで到達できる、使う関数の戻り値の型と、本体の最後の文の位置と、本体のコードの slots の
+    /// 番号。解き直しが進まなくなったら `fall_off_round` が確かめる。
+    pub(super) fall_offs: Vec<(Type, Span, usize)>,
 }
 
 impl<'a> Infer<'a> {
@@ -209,6 +217,7 @@ impl<'a> Infer<'a> {
             ret: None,
             saw_return: false,
             empty_elems: Vec::new(),
+            fall_offs: Vec::new(),
         }
     }
 
@@ -434,21 +443,68 @@ impl<'a> Infer<'a> {
     }
 
     /// 保留した制約を解く。`only` があれば、そのコードの制約だけを解く。
-    /// 進まなくなったら、次のうち最初に進むものを1つして、また解き直す（3 は `only` が None の
-    /// ときだけ）。2 と 3 は、生成するコード（`Slot::report_unresolved`）のものだけ。
+    /// 進まなくなったら、次のうち最初に進むものを1つして、また解き直す（4 は `only` が None の
+    /// ときだけ）。2 から 4 は、生成するコード（`Slot::report_unresolved`）のものだけ。
     /// 1. 解けるものをすべて解く（`solve_round`）。
-    /// 2. 片方が決まっている演算はもう片方を同じ型にし、どれも決まっていない演算は int（`in` と
+    /// 2. 最後まで到達できる関数の戻り値の型を確かめる。決まっていて None でなければ誤り、
+    ///    決まっていなければ None にする（`fall_off_round`）。呼び出しと return で決まった型を、
+    ///    既定の型より先に見る。
+    /// 3. 片方が決まっている演算はもう片方を同じ型にし、どれも決まっていない演算は int（`in` と
     ///    `len` は str）にする。ただし、どれも決まっていない算術の演算の結果が float に決まって
-    ///    いれば float にする（`default_round`）。
-    /// 3. 空のリテラルの要素の型を int にする（`elem_default_round`）。
+    ///    いれば float にする。分解する値はタプルにする（`default_round`）。
+    /// 4. 空のリテラルの要素の型を int にする（`elem_default_round`）。
+    ///
+    /// 通らないもの（Python では通る）：空のままのリストの要素の演算の結果を、本体でそれを float に
+    /// する関数に渡す。`x = []` が空のままで、`f(n)` が `n + 1.5` を返すとき、
+    /// `for v in x: print(f(v * 2))` は、片方が決まっている `v * 2` の v を 2 と同じ int にする。
+    /// `for v in x: print(f(v + v + v))` は、先に解く `v + v` の結果がまだ float に決まっていない
+    /// ので、v を int にする。どちらも、int の演算の結果が f の引数の float と合わない。
     pub(super) fn solve(&mut self, only: Option<usize>) {
         loop {
             while self.solve_round(only) {}
-            if self.default_round(only) || (only.is_none() && self.elem_default_round()) {
+            if self.fall_off_round(only)
+                || self.default_round(only)
+                || (only.is_none() && self.elem_default_round())
+            {
                 continue;
             }
             return;
         }
+    }
+
+    /// 最後まで到達できる、使う関数の戻り値の型を確かめる（`fall_offs`）。決まっていて None で
+    /// なければ no_return_path を本体の最後の文に出す。決まっていなければ None にする。これは
+    /// 1つだけにして true を返す（解き直すと、ほかの関数の戻り値の型が決まることがある）。
+    /// 確かめたものは `fall_offs` から除く。
+    fn fall_off_round(&mut self, only: Option<usize>) -> bool {
+        let mut progress = false;
+        let mut rest = Vec::new();
+        for (ret, at, body) in std::mem::take(&mut self.fall_offs) {
+            let open = matches!(self.store.resolve(&ret), Type::Var(_));
+            if only.is_some_and(|b| b != body) || (progress && open) {
+                rest.push((ret, at, body));
+                continue;
+            }
+            if self.is_poisoned(&ret) {
+                continue;
+            }
+            match self.store.resolve(&ret) {
+                Type::None => {}
+                Type::Var(_) => {
+                    // 決まっていない型変数と None の単一化は失敗しない。
+                    let _ = self.store.unify(&ret, &Type::None, at);
+                    progress = true;
+                }
+                _ => {
+                    let shown = self.display(&ret);
+                    let d = Diagnostic::error(msg::no_return_path(&shown), at)
+                        .primary_label(msg::no_return_path_label());
+                    self.diags.push(d);
+                }
+            }
+        }
+        self.fall_offs = rest;
+        progress
     }
 
     fn solve_round(&mut self, only: Option<usize>) -> bool {
@@ -463,7 +519,11 @@ impl<'a> Infer<'a> {
                 progress = true;
                 continue;
             }
-            match self.apply(&d.rule, &d.args, d.span) {
+            // 規則が作る型変数（空のタプルの要素の型）は、その制約のコードに覚える。
+            let saved = std::mem::replace(&mut self.cur, d.body);
+            let out = self.apply(&d.rule, &d.args, d.span);
+            self.cur = saved;
+            match out {
                 Outcome::Wait => self.pending.push(d),
                 out => {
                     self.settle(d, out);
@@ -479,9 +539,11 @@ impl<'a> Infer<'a> {
         match out {
             Outcome::Done(t, imp) => {
                 if let Err(e) = self.store.unify(&d.result, &t, d.span) {
-                    // 結果を使う側が、先に別の型に決めていた。
+                    // 結果を使う側が、先に別の型に決めていた。結果のまだ決まっていない部分（分解の
+                    // 代入先など）には、unresolved を重ねない。
                     let origin = self.store.origin(&d.result);
                     self.mismatch(&e.left, &e.right, d.span, origin);
+                    self.mark_poison(&d.result);
                 }
                 self.put_impl(d.body, d.id, imp);
             }
@@ -569,8 +631,13 @@ impl<'a> Infer<'a> {
         let span = d.span;
         let mut fills = Vec::new();
         for (k, (t, _)) in d.args.iter().enumerate() {
+            // 分解する値は、代入先の数のタプル（結果の型）にする。
+            let def = match d.rule {
+                Rule::Unpack(_) => Some(d.result.clone()),
+                _ => default_arg(&d.rule, k, known),
+            };
             if matches!(self.store.resolve(t), Type::Var(_))
-                && let Some(def) = default_arg(&d.rule, k, known)
+                && let Some(def) = def
             {
                 fills.push((t.clone(), def));
             }
@@ -670,7 +737,8 @@ impl<'a> Infer<'a> {
 /// 決まっていない引数 k に入れる型。`known` は決まっている引数の型（なければ None）。
 fn default_arg(rule: &Rule, k: usize, known: Option<&Type>) -> Option<Type> {
     Some(match rule {
-        Rule::AndOr | Rule::Method { .. } | Rule::Sortable => return None,
+        // 分解（`Rule::Unpack`）は `fill_defaults` が入れる。
+        Rule::AndOr | Rule::Method { .. } | Rule::Sortable | Rule::Unpack(_) => return None,
         // 代入と del の対象は、何にしても誤りになりうるので決めない（読み出しは str にする）。
         Rule::Index(_, Access::Store | Access::Del) if k == 0 => return None,
         Rule::Index(_, Access::Read) if k == 0 => Type::Str,

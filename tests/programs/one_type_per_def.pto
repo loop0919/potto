@@ -82,3 +82,39 @@ def power(b, e=2, mod=1000000007):
 
 
 print(power(3), power(3, 5), power(2, e=10), power(2, mod=7, e=10))
+
+
+# 後で定義する関数の戻り値や、引数を分解する（値の型が決まるまで待つ）
+def show_pairs():
+    x, y = read_pair()
+    print(x + y)
+    g = make_pairs()
+    for u, v in g:
+        print(u, v)
+    print(add_pair([7, 8]), add_pair_rows([[1, 2], [3, 4]]))
+
+
+def read_pair():
+    return [1, 2]
+
+
+def make_pairs():
+    e = []
+    e.append([3, 4])
+    e.append([5, 6])
+    return e
+
+
+def add_pair(a):
+    x, y = a
+    return x + y
+
+
+def add_pair_rows(a):
+    s = 0
+    for x, y in a:
+        s += x * y
+    return s
+
+
+show_pairs()
