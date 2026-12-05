@@ -8,14 +8,19 @@
 //!   保留し、決まってからインスタンスを選ぶ。それでも決まらなければ、`solve` の `force_round` が、
 //!   ソースで前の呼び出しから順に、決まっていない型変数を呼び出し側と共有したままインスタンスにする
 //!   （`x = []; add(x)` の x の要素の型が、add の中の append で決まる）。そのインスタンスの中の
-//!   再帰の呼び出しは、同じ型変数の鍵なので、検査中のインスタンスを使う。型が決まった後で同じ鍵に
+//!   再帰の呼び出しは、同じ型変数の鍵なので、検査中のインスタンスを使う。作る前に、引数の型が
+//!   すべて決まったインスタンスのうち、鍵の型変数を埋めれば同じになるものがあれば、それを使う
+//!   （再帰の `f([], n - 1)` の `[]` で、インスタンスを作り続けない）。型が決まった後で同じ鍵に
 //!   なったインスタンスは、`into_checked` が1つにまとめる。
-//! - 呼ぶたびに型が大きくなる再帰（`f((x,))`）は、関数ごとのインスタンスの数、鍵の大きさ、
-//!   検査中のインスタンスの入れ子の深さに上限を置いて止め、unresolved を出す。
+//! - 呼ぶたびに型が大きくなる再帰（`f((x,))`）は、関数ごとのインスタンスの引数の型の種類の数と
+//!   インスタンスの数、鍵の大きさ、検査中のインスタンスの入れ子の深さに上限を置いて止め、
+//!   unresolved を出す。
 //! - インスタンスの本体の診断には、そのインスタンスを作った呼び出しを副ラベルで添える。入れ子の
 //!   インスタンスなら、呼び出しをさかのぼってすべて添える（`instantiate`、`call_labels`）。
 //! - インスタンスが1つもできなかった関数は、引数を新しい型変数（型注釈があればその型）にして
 //!   1回だけ検査し、診断だけを出す。このとき既定の型は入れず、unresolved も出さない。
+
+use std::collections::HashMap;
 
 use super::expr::{Allow, CallArgs};
 use super::stmt::type_expr_span;
@@ -25,7 +30,7 @@ use crate::msg;
 use crate::sema::builtins::{Builtin, LibModule};
 use crate::sema::checked::OpImpl;
 use crate::sema::resolve::Ref;
-use crate::sema::types::Type;
+use crate::sema::types::{TyVar, Type};
 use crate::source::Span;
 use crate::syntax::ast::*;
 
@@ -33,6 +38,10 @@ use crate::syntax::ast::*;
 /// 引数の型が決まった後で同じ型になったインスタンスは1つと数える（`into_checked` が1つに
 /// まとめる。`x0 = []; add(x0)`、`x1 = []; add(x1)`…）。
 const MAX_INSTANCES: usize = 32;
+/// 1つの関数のインスタンスの数（同じ引数の型になったものも数える）の上限。型の決まらない引数
+/// （再帰の `f([], n - 1)` の `[]`）で作ったインスタンスが、作るたびに既にある引数の型に決まると、
+/// 種類の数は増えない（要素の型が、決まらないグローバルの要素の型と結びつくときなど）。
+const MAX_RAW_INSTANCES: usize = 8 * MAX_INSTANCES;
 /// インスタンスの鍵（引数の型すべて）の大きさ（型の節の数）の上限。
 const MAX_KEY_SIZE: usize = 256;
 /// 検査中のインスタンスの入れ子の深さの上限。本体の検査は再帰するので、スタックを守る
@@ -220,8 +229,10 @@ impl<'a> Infer<'a> {
     }
 
     /// `Rule::UserCall` を当てはめる。同じ引数の型のインスタンスがあれば選ぶ。なければ、引数の
-    /// 型がすべて決まっているか、`force` なら作る。実のコードは実のインスタンスだけを使う。呼ばれ
-    /// ない関数の検査は、どちらでも使う。`caller` は呼び出しのあるコード、`span` は呼び出しの位置。
+    /// 型がすべて決まっているか、`force` なら作る。`force` で作る前に、引数の型がすべて決まった
+    /// インスタンスのうち、鍵の型変数を埋めれば同じになるものがあれば、鍵をその型に決めて使う
+    /// （`fitting_instance`）。実のコードは実のインスタンスだけを使う。呼ばれない関数の検査は、
+    /// どちらでも使う。`caller` は呼び出しのあるコード、`span` は呼び出しの位置。
     pub(super) fn user_call_rule(
         &mut self,
         def: NodeId,
@@ -232,7 +243,7 @@ impl<'a> Infer<'a> {
     ) -> Outcome {
         let key: Vec<Type> = args.iter().map(|(t, _)| self.store.zonk(t)).collect();
         let real = self.slots[caller].report_unresolved;
-        let found = self.insts.iter().position(|i| {
+        let mut found = self.insts.iter().position(|i| {
             i.def == def
                 && (i.real || !real)
                 && i.params
@@ -243,11 +254,16 @@ impl<'a> Infer<'a> {
         if found.is_none() && !force && key.iter().any(has_var) {
             return Outcome::Wait;
         }
+        if found.is_none() && force {
+            found = self.fitting_instance(def, real, &key, span);
+        }
         let instance = match found {
             Some(i) => i,
             None => {
                 let size: usize = key.iter().map(type_size).sum();
+                let count = self.insts.iter().filter(|i| i.def == def).count();
                 if self.signatures(def) >= MAX_INSTANCES
+                    || count >= MAX_RAW_INSTANCES
                     || size > MAX_KEY_SIZE
                     || self.depth >= MAX_DEPTH
                 {
@@ -258,6 +274,37 @@ impl<'a> Infer<'a> {
         };
         let ret = self.insts[instance].ret.clone();
         Outcome::Done(ret, Impl::Op(OpImpl::Call { instance }))
+    }
+
+    /// 引数の型がすべて決まった def のインスタンスのうち、鍵の型変数を埋めれば鍵と同じになる
+    /// 最初のもの（同じ型変数は、どこでも同じ型で埋める）。あれば、鍵をその引数の型と単一化して
+    /// 番号を返す。再帰の呼び出しの `f([], n - 1)` の `[]` は、作るたびに新しい型変数なので、
+    /// 新しいインスタンスを作ると、本体で要素の型が決まっても、また次の `[]` で作ることになる。
+    fn fitting_instance(
+        &mut self,
+        def: NodeId,
+        real: bool,
+        key: &[Type],
+        span: Span,
+    ) -> Option<usize> {
+        let i = self.insts.iter().position(|i| {
+            // 実のコードは実のインスタンスだけを使う（found と同じ）。
+            if i.def != def || (real && !i.real) {
+                return false;
+            }
+            let params: Vec<Type> = i.params.iter().map(|t| self.store.zonk(t)).collect();
+            let mut filled = HashMap::new();
+            !params.iter().any(has_var)
+                && key
+                    .iter()
+                    .zip(&params)
+                    .all(|(k, p)| fits(k, p, &mut filled))
+        })?;
+        for (k, p) in key.iter().zip(&self.insts[i].params) {
+            // fits が確かめたので失敗しない。
+            let _ = self.store.unify(k, p, span);
+        }
+        Some(i)
     }
 
     /// def のインスタンスの、引数の型（zonk したもの）の種類の数。
@@ -532,6 +579,34 @@ fn type_size(t: &Type) -> usize {
     }
 }
 
+/// 型 k の型変数を埋めれば、型変数のない型 p と同じになるか。埋めた型を `filled` に足す
+/// （すでに埋めた型変数は、同じ型のときだけ合う）。k は zonk したもの。
+fn fits(k: &Type, p: &Type, filled: &mut HashMap<TyVar, Type>) -> bool {
+    match (k, p) {
+        (Type::Var(v), _) => match filled.get(v) {
+            Some(t) => t == p,
+            None => {
+                filled.insert(*v, p.clone());
+                true
+            }
+        },
+        (Type::Tuple(a), Type::Tuple(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| fits(x, y, filled))
+        }
+        (Type::List(a), Type::List(b))
+        | (Type::Set(a), Type::Set(b))
+        | (Type::VarTuple(a), Type::VarTuple(b))
+        | (Type::Iter(a), Type::Iter(b)) => fits(a, b, filled),
+        (Type::Dict(a, b), Type::Dict(c, d)) => fits(a, c, filled) && fits(b, d, filled),
+        (Type::Func(a, r), Type::Func(b, s)) => {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(x, y)| fits(x, y, filled))
+                && fits(r, s, filled)
+        }
+        _ => k == p,
+    }
+}
+
 /// この while（か for）を抜ける break があるか。中の for・while の break は数えない。
 fn breaks(ss: &[Stmt]) -> bool {
     ss.iter().any(|s| match &s.kind {
@@ -554,12 +629,19 @@ fn keyword_span(args: &[Arg], name: &str) -> Option<Span> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Infer;
     use super::super::tests::{errs, run, show, text_of, types, walk_stmts};
+    use super::MAX_RAW_INSTANCES;
     use crate::diag::Diagnostic;
     use crate::sema::checked::{Checked, OpImpl};
+    use crate::sema::resolve::resolve;
     use crate::sema::types::Type;
     use crate::source::SourceFile;
     use crate::syntax::ast::*;
+    use crate::syntax::parser::parse;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
 
     fn checked(src: &str) -> (SourceFile, Module, Checked) {
         let (file, m, c, ds) = run(src);
@@ -1028,6 +1110,36 @@ mod tests {
             ),
             "f(int) -> int\ng(int) -> int\nh(int) -> int"
         );
+    }
+
+    /// check と同じ順に、モジュール直下をたどって制約を解き、作ったインスタンスの数（まとめる前）を
+    /// 返す。
+    fn raw_instances(src: &str) -> usize {
+        let file = SourceFile::new("t.pto", src);
+        let (m, _) = parse(&file);
+        let (res, _) = resolve(&m, &file);
+        let mut inf = Infer::new(res);
+        inf.collect_defs(&m);
+        inf.stmts(&m.body);
+        inf.solve(None);
+        inf.insts.len()
+    }
+
+    #[test]
+    fn forced_calls_terminate() {
+        // 型の決まらない引数（`[]`）で再帰する関数。作るインスタンスが、本体でどれも同じ引数の型に
+        // 決まっても（a の要素の型が、決まらない g の要素の型と結びつく）、数の上限で止まる。
+        // 止まらなければ、時間切れで失敗する（テストを止まらなくしない）。
+        let src = "g = []\ndef f(a, n):\n    if len(g) > 0:\n        a.append(g[0])\n    if n > 0:\n        f([], n - 1)\n    return\nx = []\nf(x, 2)\nprint(x)\n";
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send((errs(src), raw_instances(src)));
+        });
+        let (ds, n) = rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("型推論が止まらない");
+        assert_eq!(ds, vec!["型が決まりません"]);
+        assert_eq!(n, MAX_RAW_INSTANCES);
     }
 
     #[test]

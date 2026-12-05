@@ -1469,6 +1469,31 @@ fn calls_decide_elements_before_defaults() {
 }
 
 #[test]
+fn forced_recursion_with_fresh_lists() {
+    // 再帰の呼び出しの `[]` は、引数の型がすべて決まったインスタンスに、型変数を埋めて合えば、
+    // それを使う（インスタンスを限りなく作らない）。どれも Python で通る。
+    let rec = "def f(a, n):\n    a.append(1)\n    if n > 0:\n        f([], n - 1)\n    return\n";
+    let h9 = format!("{rec}f([5], 3)\n");
+    let h7 = format!("{rec}x = []\nf(x, 3)\nprint(x)\n");
+    let h10 = "def build(path, n, out):\n    if n == 0:\n        out.append(len(path))\n        return\n    path.append(n)\n    build(path, n - 1, out)\n    build([], n - 1, out)\nres = []\nbuild([], 3, res)\nprint(res)\n".to_string();
+    let mr2 = "def f(a, n):\n    a.append(1)\n    if n > 0:\n        g([], n - 1)\n    return\ndef g(b, n):\n    b.append(2)\n    if n > 0:\n        f([], n - 1)\n    return\nx = []\nf(x, 3)\nprint(x)\n".to_string();
+    for src in [&h9, &h7, &h10, &mr2] {
+        assert_eq!(errs(src), Vec::<String>::new(), "{src}");
+    }
+    let instances = |src: &str| run(src).2.expect("Checked がない").instances.len();
+    assert_eq!(instances(&h9), 1);
+    assert_eq!(instances(&h7), 1);
+    assert_eq!(instances(&mr2), 2);
+    has_types(&h10, &["res: list[int]"]);
+    // 本体で要素の型が決まらなければ、合うインスタンスがないので、数の上限で止まる（Python では通る）。
+    let h8 = "def f(a, n):\n    if n > 0:\n        f([], n - 1)\n    return\nx = []\nf(x, 3)\nprint(x)\n";
+    let h11 = "g = []\ndef f(a, n):\n    if len(g) > 0:\n        a.append(g[0])\n    if n > 0:\n        f([], n - 1)\n    return\nx = []\nf(x, 2)\nprint(x)\n";
+    for src in [h8, h11] {
+        assert_eq!(errs(src), vec!["型が決まりません"], "{src}");
+    }
+}
+
+#[test]
 fn empty_elements_default_to_int() {
     assert_eq!(errs("print(*[])\n"), Vec::<String>::new());
     assert_eq!(

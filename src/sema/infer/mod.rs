@@ -464,9 +464,10 @@ impl<'a> Infer<'a> {
     /// 決めるため。`x = []; add(x); print(x[0] + x[0])` の `add` が str を入れるなら、x は
     /// `list[str]`。
     ///
-    /// 通らないもの（Python では通る）：`x = []` が空のまま `for v in x: print(f(v + v))` とし、
-    /// `f(n)` が `n + 1.5` を返す。f のインスタンスが先にでき、n（`v + v` の値）を float に
-    /// してから、`v + v` の v が int になる。
+    /// 通らないもの（Python では通る）：空のままのリストの要素の演算の結果を、本体でそれを float に
+    /// する関数に渡す。`x = []` が空のまま `for v in x: print(f(v + v))` とし、`f(n)` が `n + 1.5`
+    /// を返すなど（`f(v * 2)` も同じ）。f のインスタンスが先にでき、n（`v + v` の値）を float に
+    /// してから、`v + v` の v が既定の int になり、int の演算の結果と float が合わない。
     pub(super) fn solve(&mut self, only: Option<usize>) {
         let all = only.is_none();
         loop {

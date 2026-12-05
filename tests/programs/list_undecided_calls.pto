@@ -106,3 +106,37 @@ y8 = []
 fill_int(x8)
 add_str(y8)
 print(x8, y8)
+
+
+# 再帰の呼び出しの [] は、型の決まったインスタンスを使う
+def build(path, n, out):
+    if n == 0:
+        out.append(len(path))
+        return
+    path.append(n)
+    build(path, n - 1, out)
+    build([], n - 1, out)
+
+
+res = []
+build([], 3, res)
+print(res)
+
+
+def ping(a, n):
+    a.append(1)
+    if n > 0:
+        pong([], n - 1)
+    return
+
+
+def pong(b, n):
+    b.append(2)
+    if n > 0:
+        ping([], n - 1)
+    return
+
+
+x9 = []
+ping(x9, 3)
+print(x9)
