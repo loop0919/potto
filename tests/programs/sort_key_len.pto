@@ -1,0 +1,21 @@
+# expect: python
+a = [3, 1, 2]
+seen = []
+
+
+def k(x):
+    seen.append(len(a))
+    return x
+
+
+a.sort(key=k)
+print(a, seen)
+b = [2, 1, 3]
+
+
+def kb(x):
+    return x + len(b) * 10
+
+
+b.sort(key=kb, reverse=True)
+print(b, sorted(b, key=kb))

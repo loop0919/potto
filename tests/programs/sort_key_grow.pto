@@ -1,0 +1,12 @@
+# expect: python
+g = [[3, 1, 2]]
+
+
+def k(x):
+    for i in range(100):
+        g.append([i])
+    return x
+
+
+g[0].sort(key=k)
+print(g[0], len(g))

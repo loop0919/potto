@@ -311,9 +311,11 @@ List<iter_value_t<S>> sorted(S&& src, bool reverse) {
   return r;
 }
 
-// a.sort(key=, reverse=)。key は要素ごとに先頭から1回ずつ、並べる前に呼ぶ（list.hpp の List::sort_by）。
+// a.sort(key=, reverse=)。key は要素ごとに先頭から1回ずつ、並べる前に呼ぶ（list.hpp の List::sort_by）。a はハンドルの
+// コピーで受け取る。key がほかのリストの要素だった a を動かしても（`g[0].sort(key=k)` の k が g を伸ばす）、a の
+// 変数を別のリストにしても（`global b`）、並べるのは呼んだときのリスト。
 template <class T, class F>
-void sort_by(const List<T>& a, F key, bool reverse) {
+void sort_by(List<T> a, F key, bool reverse) {
   a.sort_by(key, reverse);
 }
 

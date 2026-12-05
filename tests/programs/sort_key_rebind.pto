@@ -1,0 +1,13 @@
+# expect: python
+b = [3, 1, 2]
+c = b
+
+
+def k(x):
+    global b
+    b = [9]
+    return x
+
+
+b.sort(key=k)
+print(b, c)

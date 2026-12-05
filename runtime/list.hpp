@@ -118,9 +118,10 @@ class List {
     else
       std::stable_sort(v().begin(), v().end(), [](const detail::Slot<T>& a, const detail::Slot<T>& b) { return a.v < b.v; });
   }
-  // key で安定に並べ替える（iter.hpp の sort_by）。key は要素ごとに先頭から1回ずつ、並べる前に呼ぶ。key を呼ぶ間、
-  // リストは空に見える（Python と同じ。要素は取り出して持つので、key がリストを変えても要素は無事）。key の
-  // 間にリストに入れたものは、並べた要素で置き換える。reverse は比較を逆にする（等しい要素は元の順のまま）。
+  // key で安定に並べ替える（iter.hpp の sort_by が、ハンドルのコピーで呼ぶ）。key は要素ごとに先頭から1回ずつ、
+  // 並べる前に呼ぶ。Python と同じく、key を呼ぶ間、リストは空に見える（要素は取り出して持つので、key がリストを
+  // 変えても要素は無事）。key がリストを変えたら（要素がある、または一度でも領域を取った）、build でも止まる
+  // （検査は O(1)）。reverse は比較を逆にする（等しい要素は元の順のまま）。
   template <class F>
   void sort_by(F& key, bool reverse) const {
     std::vector<detail::Slot<T>> items = std::exchange(v(), {});
@@ -128,6 +129,8 @@ class List {
     std::vector<K> keys;
     keys.reserve(items.size());
     for (const auto& s : items) keys.push_back(key(s.v));
+    if (!v().empty() || v().capacity() != 0) [[unlikely]]
+      fail(msg::list_changed_in_sort);
     std::vector<std::size_t> order(items.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     if (reverse)
