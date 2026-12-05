@@ -153,10 +153,13 @@ class Dict {
     ++b().mods;
   }
   Dict copy() const {
+    // 消した要素は値を取り出した後の空の状態なので、コピーせず、生きている要素だけを写す。
     Dict r;
-    r.b() = detail::DictBox<K, V>(b());
-    r.b().rc = 1;
-    r.b().mods = 0;
+    auto& rb = r.b();
+    rb.entries.reserve(b().entries.size() - b().dead);
+    for (const auto& e : b().entries)
+      if (e.live) rb.entries.push_back(e);
+    r.rebuild();
     return r;
   }
   // 同じ辞書を指しているか。
@@ -176,6 +179,8 @@ class Dict {
  private:
   template <class, class, detail::IterMode, bool>
   friend class detail::DictIter;
+  // 要素の配列が大きくなるとき、消した要素（値が空）をコピーしてしまわないよう、必ず移動させる。
+  static_assert(std::is_nothrow_move_constructible_v<detail::DictEntry<K, V>>);
   detail::DictBox<K, V>* box_;
 
   detail::DictBox<K, V>& b() const { return *box_; }

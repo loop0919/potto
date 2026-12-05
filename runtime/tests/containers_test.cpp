@@ -240,6 +240,36 @@ static void set_update() {
   CHECK(it.next(x) && (x == std::tuple<i64, i64>{1, 2}) && it.next(x) && !it.next(x));
 }
 
+static void copy_after_removal() {
+  pt::Dict<i64, pt::List<i64>> d{{1, {1}}, {2, {2}}, {3, {3}}};
+  d.pop(1);
+  auto c = d.copy();
+  c.get(2).append(7);  // 値のリストは共有する
+  CHECK(pt::to_str(c) == "{2: [2, 7], 3: [3]}" && pt::to_str(d) == "{2: [2, 7], 3: [3]}");
+  c.set(1, pt::List<i64>{});
+  CHECK(c.len() == 3 && d.len() == 2);
+  pt::Dict<i64, pt::Dict<i64, i64>> dd{{1, {{1, 1}}}, {2, {{2, 2}}}};
+  dd.erase(1);
+  CHECK(pt::to_str(dd.copy()) == "{2: {2: 2}}");
+  pt::Dict<i64, pt::Set<i64>> ds{{1, {1}}, {2, {2}}};
+  ds.erase(2);
+  CHECK(pt::to_str(ds.copy()) == "{1: {1}}");
+  pt::Dict<i64, pt::VTuple<i64>> dv;
+  dv.set(1, pt::to_vtuple(pt::List<i64>{4}));
+  dv.set(2, pt::to_vtuple(pt::List<i64>{5}));
+  dv.pop(1);
+  CHECK(pt::to_str(dv.copy()) == "{2: (5,)}");
+  pt::Set<std::tuple<i64, i64>> st{{1, 2}, {2, 1}, {3, 3}};
+  st.remove({2, 1});
+  auto sc = st.copy();
+  CHECK(pt::to_str(sc) == "{(1, 2), (3, 3)}" && sc == st);
+  sc.add({9, 9});
+  CHECK(st.len() == 2 && sc.len() == 3);
+  // 消した要素の後に増やしても落ちない
+  for (i64 i = 10; i < 200; ++i) d.set(i, pt::List<i64>{i});
+  CHECK(d.len() == 192);
+}
+
 static void unpack() {
   auto [p, q] = pt::unpack<2>(pt::List<i64>{7, 8});
   CHECK(p == 7 && q == 8);
@@ -259,6 +289,7 @@ int main() {
   dict_items();
   set_basic();
   set_update();
+  copy_after_removal();
   if (failures != 0) {
     std::fprintf(stderr, "%d 件の CHECK が失敗しました\n", failures);
     return 1;
