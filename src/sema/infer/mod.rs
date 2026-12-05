@@ -238,6 +238,8 @@ pub(super) struct Infer<'a> {
     /// ほかに誤りがなければ出す、値として使う str・bool に関数の値か繰り返しの値を渡した誤り（名前、
     /// 渡した値の型、位置。value.rs）。
     late_diags: Vec<(&'static str, Type, Span)>,
+    /// 値として使った、既定値のある def の名前の位置（value.rs）。
+    default_refs: HashSet<Span>,
 }
 
 impl<'a> Infer<'a> {
@@ -262,6 +264,7 @@ impl<'a> Infer<'a> {
             func_exprs: Vec::new(),
             var_stores: Vec::new(),
             late_diags: Vec::new(),
+            default_refs: HashSet::new(),
         }
     }
 
@@ -304,6 +307,14 @@ impl<'a> Infer<'a> {
             .primary_label(msg::type_mismatch_primary(&a));
         if let Some(o) = origin {
             d = d.label(o, msg::type_mismatch_secondary(&e));
+        }
+        // 既定値のある def を関数の値として使い、引数の数が合わない。
+        if self.default_refs.contains(&at)
+            && let (Type::Func(ps, _), Type::Func(qs, _)) =
+                (self.store.resolve(expected), self.store.resolve(actual))
+            && ps.len() != qs.len()
+        {
+            d = d.help(msg::default_func_value_help());
         }
         d
     }

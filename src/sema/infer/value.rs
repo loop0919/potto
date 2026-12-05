@@ -124,6 +124,10 @@ impl Infer<'_> {
             return self.poison();
         };
         let (params, ret, func) = (info.params.clone(), info.ret.clone(), info.func);
+        if info.f.params.iter().any(|p| p.default.is_some()) {
+            // 引数の数の食い違いに、既定値は省けないというヒントを添える（`mismatch_diag`）。
+            self.default_refs.insert(e.span);
+        }
         self.note_func_expr(e);
         // 使わない関数の本体の中の名前（そのコードは Checked に入れない）には書かない。
         if let Some(func) = func {
@@ -251,7 +255,16 @@ impl Infer<'_> {
                 self.put_op(e.id, OpImpl::CallValue);
                 *r
             }
-            Type::Var(_) | Type::Func(..) => {
+            // 引数の数が違えば、def の呼び出しと同じ文言にする。
+            Type::Func(ps, _) => {
+                self.error(msg::arg_count(&fname, ps.len(), pos.len()), e.span);
+                self.mark_poison(&ft);
+                for (t, _) in &pos {
+                    self.mark_poison(t);
+                }
+                self.poison()
+            }
+            Type::Var(_) => {
                 let ret = self.store.fresh();
                 let shape = Type::Func(
                     pos.iter().map(|(t, _)| t.clone()).collect(),

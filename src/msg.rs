@@ -127,10 +127,13 @@ pub fn constant_lookalike_help(name: &str) -> String {
     format!("半角で {name} と書いてください")
 }
 pub fn arg_count(func: &str, expected: usize, actual: usize) -> String {
-    format!("{func} の引数の数が合いません（{expected} 個のところに {actual} 個）")
+    format!(
+        "{}の引数の数が合いません（{expected} 個のところに {actual} 個）",
+        word(func)
+    )
 }
 pub fn unknown_kw(func: &str, kw: &str) -> String {
-    format!("{func} に {kw} という引数はありません")
+    format!("{}に {kw} という引数はありません", word(func))
 }
 pub fn redefined_func(name: &str) -> String {
     format!("{name} はすでに関数として定義されています")
@@ -165,6 +168,9 @@ pub fn iter_value_help() -> String {
 }
 pub fn func_escape() -> String {
     "関数の値をここには入れられません".to_string()
+}
+pub fn default_func_value_help() -> String {
+    "既定値のある引数も、関数の値として使うときは省けません".to_string()
 }
 pub fn func_escape_help() -> String {
     "関数の値は、引数に渡すか、一度だけ代入する変数に入れて使います".to_string()

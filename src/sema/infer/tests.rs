@@ -2372,7 +2372,7 @@ fn lambda_and_call_value_types() {
     // 引数の数が違う、関数でない値の呼び出し、名前つき引数。
     assert_eq!(
         errs("f = x => x\nb = f(1, 2)\n"),
-        vec!["型が合いません：(?) => ? と (int, int) => ?"]
+        vec!["f の引数の数が合いません（1 個のところに 2 個）"]
     );
     assert_eq!(errs("n = 1\nb = n(2)\n"), vec!["() は int に使えません"]);
     assert_eq!(
@@ -2625,5 +2625,68 @@ fn function_value_cascades() {
     assert_eq!(
         errs("def h():\n    f = x => x + k\n    return f(1)\n\n\nprint(h())\n"),
         vec!["k は定義されていません"]
+    );
+}
+
+#[test]
+fn function_value_arity() {
+    // 関数の値の呼び出しの引数の数の誤りは、def の呼び出しと同じ文言（関数の型の食い違いにしない）。
+    assert_eq!(
+        errs("f = x => x + 1\nprint(f(1, 2))\n"),
+        vec!["f の引数の数が合いません（1 個のところに 2 個）"]
+    );
+    assert_eq!(
+        errs("print((x => x)(1, 2))\n"),
+        vec!["無名関数の引数の数が合いません（1 個のところに 2 個）"]
+    );
+    assert_eq!(
+        errs("def f(x):\n    return x\n\n\ng = f\nprint(g())\n"),
+        vec!["g の引数の数が合いません（1 個のところに 0 個）"]
+    );
+    // 渡した無名関数の引数に、unresolved を重ねない。
+    assert_eq!(
+        errs("f = x => x + 1\nprint(f(1, y => y))\n"),
+        vec!["f の引数の数が合いません（1 個のところに 2 個）"]
+    );
+    // 既定値のある def を関数の値として使い、引数の数が合わなければ、ヒントを添える。
+    let helps = |src: &str| -> Vec<(String, Option<String>)> {
+        run(src)
+            .3
+            .into_iter()
+            .map(|d| (d.message, d.help))
+            .collect()
+    };
+    let hint = Some("既定値のある引数も、関数の値として使うときは省けません".to_string());
+    let f = "def f(x, k=1):\n    return x + k\n\n\n";
+    assert_eq!(
+        helps(&format!("{f}print(list(map(f, [1, 2])))\n")),
+        vec![(
+            "型が合いません：(int) => ? と (?, int) => ?".to_string(),
+            hint.clone()
+        )]
+    );
+    assert_eq!(
+        helps(&format!("{f}print(sorted([3, 1], key=f))\n")),
+        vec![(
+            "型が合いません：(int) => ? と (?, int) => ?".to_string(),
+            hint.clone()
+        )]
+    );
+    assert_eq!(
+        helps(&format!(
+            "{f}def apply(g):\n    return g(1)\n\n\nprint(apply(f))\n"
+        )),
+        vec![(
+            "型が合いません：(int) => ? と (?, int) => ?".to_string(),
+            hint
+        )]
+    );
+    // 既定値のない def には添えない。
+    assert_eq!(
+        helps("def f(x, k):\n    return x + k\n\n\nprint(list(map(f, [1, 2])))\n"),
+        vec![(
+            "型が合いません：(int) => ? と (?, ?) => ?".to_string(),
+            None
+        )]
     );
 }
