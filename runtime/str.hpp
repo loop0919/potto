@@ -209,26 +209,49 @@ inline Str str_rstrip(const Str& s, const Str& chars) {
   return detail::strip_by(s, false, true, [&](char c) { return chars.find(c) != Str::npos; });
 }
 
-// 重ならない一致の数。sub が空なら len + 1。
-inline i64 str_count(const Str& s, const Str& sub) {
-  if (sub.empty()) return static_cast<i64>(s.size()) + 1;
+namespace detail {
+// s[start:end] の窓（Python の ADJUST_INDICES：負の端は後ろから数え、0 と長さの間に切り詰める）。
+// start が end より後なら空の窓ではなく、「窓がない」（nullopt）。count は 0、find は -1、startswith は偽になる。
+inline std::optional<std::string_view> window(const Str& s, i64 start, i64 end) {
+  const i64 n = static_cast<i64>(s.size());
+  if (end > n) {
+    end = n;
+  } else if (end < 0) {
+    end = std::max<i64>(end + n, 0);
+  }
+  if (start < 0) start = std::max<i64>(start + n, 0);
+  if (start > end) return std::nullopt;
+  return std::string_view(s).substr(static_cast<std::size_t>(start), static_cast<std::size_t>(end - start));
+}
+inline constexpr i64 to_end = std::numeric_limits<i64>::max();
+}  // namespace detail
+
+// s[start:end] の中の、重ならない一致の数。sub が空なら窓の長さ + 1。
+inline i64 str_count(const Str& s, const Str& sub, i64 start = 0, i64 end = detail::to_end) {
+  const auto w = detail::window(s, start, end);
+  if (!w) return 0;
+  if (sub.empty()) return static_cast<i64>(w->size()) + 1;
   i64 n = 0;
-  for (std::size_t p = s.find(sub); p != Str::npos; p = s.find(sub, p + sub.size())) ++n;
+  for (std::size_t p = w->find(sub); p != std::string_view::npos; p = w->find(sub, p + sub.size())) ++n;
   return n;
 }
 
-// 見つからなければ -1。
-inline i64 str_find(const Str& s, const Str& sub) {
-  const std::size_t p = s.find(sub);
-  return p == Str::npos ? -1 : static_cast<i64>(p);
+// s[start:end] の中の最初（rfind は最後）の一致の位置（s の中での位置）。見つからなければ -1。
+inline i64 str_find(const Str& s, const Str& sub, i64 start = 0, i64 end = detail::to_end) {
+  const auto w = detail::window(s, start, end);
+  if (!w) return -1;
+  const std::size_t p = w->find(sub);
+  return p == std::string_view::npos ? -1 : static_cast<i64>(p) + static_cast<i64>(w->data() - s.data());
 }
-inline i64 str_rfind(const Str& s, const Str& sub) {
-  const std::size_t p = s.rfind(sub);
-  return p == Str::npos ? -1 : static_cast<i64>(p);
+inline i64 str_rfind(const Str& s, const Str& sub, i64 start = 0, i64 end = detail::to_end) {
+  const auto w = detail::window(s, start, end);
+  if (!w) return -1;
+  const std::size_t p = w->rfind(sub);
+  return p == std::string_view::npos ? -1 : static_cast<i64>(p) + static_cast<i64>(w->data() - s.data());
 }
 // s.index(sub)（str_index は s[i]）。find と同じだが、見つからなければ（build でも）止まる。
-inline i64 str_index_of(const Str& s, const Str& sub) {
-  const i64 p = str_find(s, sub);
+inline i64 str_index_of(const Str& s, const Str& sub, i64 start = 0, i64 end = detail::to_end) {
+  const i64 p = str_find(s, sub, start, end);
   if (p < 0) [[unlikely]]
     fail(msg::str_not_found(repr_str(sub)));
   return p;
@@ -262,8 +285,14 @@ inline Str str_replace(const Str& s, const Str& old, const Str& repl, i64 count 
   return out;
 }
 
-inline bool str_startswith(const Str& s, const Str& p) { return s.starts_with(p); }
-inline bool str_endswith(const Str& s, const Str& p) { return s.ends_with(p); }
+inline bool str_startswith(const Str& s, const Str& p, i64 start = 0, i64 end = detail::to_end) {
+  const auto w = detail::window(s, start, end);
+  return w && w->starts_with(p);
+}
+inline bool str_endswith(const Str& s, const Str& p, i64 start = 0, i64 end = detail::to_end) {
+  const auto w = detail::window(s, start, end);
+  return w && w->ends_with(p);
+}
 
 inline Str str_upper(Str s) {
   for (char& c : s)

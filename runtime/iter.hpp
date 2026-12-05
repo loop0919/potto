@@ -366,28 +366,38 @@ std::array<iter_value_t<S>, N> unpack_iter(S&& src) {
 
 // ---- 文字列と繰り返し ----
 
-// s.split()。空白（str.hpp の is_space）で区切り、空の要素は作らない。
-inline List<Str> str_split(const Str& s) {
+// s.split(maxsplit=...)。空白（str.hpp の is_space）で区切り、空の要素は作らない。maxsplit が負なら回数の上限なし。
+// 上限まで切った後は、前の空白だけを飛ばし、残りは後ろの空白も含めて1つの要素にする。
+inline List<Str> str_split_ws(const Str& s, i64 maxsplit = -1) {
   List<Str> r;
   std::size_t i = 0;
   const std::size_t n = s.size();
+  i64 k = 0;
   while (true) {
     while (i < n && detail::is_space(s[i])) ++i;
     if (i == n) return r;
+    if (k == maxsplit) {
+      r.append(s.substr(i));
+      return r;
+    }
     std::size_t j = i;
     while (j < n && !detail::is_space(s[j])) ++j;
     r.append(s.substr(i, j - i));
+    ++k;
     i = j;
   }
 }
+inline List<Str> str_split(const Str& s) { return str_split_ws(s); }
 
-// s.split(sep)。sep が空なら（build でも）止まる。
-inline List<Str> str_split(const Str& s, const Str& sep) {
+// s.split(sep, maxsplit)。sep が空なら（build でも）止まる。maxsplit が負なら回数の上限なし。
+inline List<Str> str_split(const Str& s, const Str& sep, i64 maxsplit = -1) {
   if (sep.empty()) [[unlikely]]
     fail(msg::split_empty_sep);
   List<Str> r;
   std::size_t from = 0;
-  for (std::size_t p = s.find(sep); p != Str::npos; p = s.find(sep, from)) {
+  for (i64 k = 0; k != maxsplit; ++k) {
+    const std::size_t p = s.find(sep, from);
+    if (p == Str::npos) break;
     r.append(s.substr(from, p - from));
     from = p + sep.size();
   }

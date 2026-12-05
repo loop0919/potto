@@ -514,6 +514,31 @@ static void str_methods() {
   // 負の端の値でも、符号を反転するときにあふれない。
   CHECK(pt::bin(std::numeric_limits<i64>::min()) == "-0b1" + Str(63, '0'));
   CHECK(pt::bin(std::numeric_limits<i64>::max()) == "0b" + Str(63, '1'));
+  // maxsplit。残りは後ろの空白も含めて1つの要素。
+  CHECK(pt::to_str(pt::str_split_ws("  a b  c ", 1)) == "['a', 'b  c ']");
+  CHECK(pt::to_str(pt::str_split_ws("  a b  c ", 0)) == "['a b  c ']");
+  CHECK(pt::to_str(pt::str_split_ws("  a b  c ", -1)) == "['a', 'b', 'c']");
+  CHECK(pt::to_str(pt::str_split_ws(" a ", 1)) == "['a']" && pt::to_str(pt::str_split_ws("   ", 1)) == "[]");
+  CHECK(pt::to_str(pt::str_split("a,b,,c", ",", 1)) == "['a', 'b,,c']");
+  CHECK(pt::to_str(pt::str_split("a,b,,c", ",", 2)) == "['a', 'b', ',c']");
+  CHECK(pt::to_str(pt::str_split("a,b", ",", 0)) == "['a,b']" && pt::to_str(pt::str_split("a,b", ",", -7)) == "['a', 'b']");
+  CHECK(pt::to_str(pt::str_split("", ",", 3)) == "['']" && pt::to_str(pt::str_split(",a", ",", 5)) == "['', 'a']");
+  // start と end は Python のスライスと同じく切り詰める（負は後ろから）。値は python3 で確かめた。
+  const Str t = "abcabcabc";
+  CHECK(pt::str_find(t, "c", 3) == 5 && pt::str_find(t, "c", 6, 8) == -1 && pt::str_find(t, "c", -3) == 8);
+  CHECK(pt::str_find(t, "a", -100) == 0 && pt::str_find(t, "a", 0, -3) == 0 && pt::str_find(t, "a", 100) == -1);
+  CHECK(pt::str_find(t, "a", 1, 0) == -1 && pt::str_find("abc", "", 5) == -1 && pt::str_find("abc", "", 3) == 3);
+  CHECK(pt::str_find("", "") == 0 && pt::str_find("", "", 1) == -1);
+  CHECK(pt::str_rfind(t, "a", 0, 7) == 6 && pt::str_rfind(t, "a", -4, -1) == 6 && pt::str_rfind(t, "c", 0, 2) == -1);
+  CHECK(pt::str_rfind(t, "", 2, 5) == 5 && pt::str_rfind(t, "", 5, 2) == -1);
+  CHECK(pt::str_count(t, "abc", 1) == 2 && pt::str_count(t, "abc", 0, 6) == 2 && pt::str_count(t, "a", -5) == 1);
+  CHECK(pt::str_count(t, "", 1) == 9 && pt::str_count(t, "", 100) == 0 && pt::str_count(t, "", 0, -100) == 1);
+  CHECK(pt::str_count(t, "", -2) == 3 && pt::str_count("abc", "", 1) == 3 && pt::str_count("abc", "", 4) == 0);
+  CHECK(pt::str_index_of(t, "c", 3) == 5 && pt::str_index_of(t, "b", -2, 9) == 7 && pt::str_index_of(t, "", 9) == 9);
+  CHECK(pt::str_startswith(t, "bc", 1) && !pt::str_startswith(t, "abc", 3, 5) && pt::str_startswith(t, "c", -1));
+  CHECK(pt::str_startswith(t, "", 9) && !pt::str_startswith(t, "", 10) && !pt::str_startswith(t, "a", 0, 0));
+  CHECK(pt::str_endswith(t, "ab", 0, 5) && pt::str_endswith(t, "abc", 3, 6) && pt::str_endswith(t, "bc", -3, 100));
+  CHECK(pt::str_endswith(t, "", 9) && !pt::str_endswith(t, "", 3, 2) && !pt::str_endswith(t, "c", 0, -1));
   // 2×10^5 バイトでも線形の時間で終わる。
   Str big;
   for (int i = 0; i < 100000; ++i) big += "a,";

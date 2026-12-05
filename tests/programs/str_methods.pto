@@ -30,3 +30,25 @@ n = 12
 print(bin(n).count("1"), bin(n)[2:], len(bin(n)) - 2)
 t = "a" * 3
 print(t.upper().lower().strip().replace("a", "b"))
+# split の maxsplit と sep=
+print("  a b  c ".split(maxsplit=1))
+print("  a b  c ".split(maxsplit=0), "  a b  c ".split(maxsplit=-1), "a b".split(maxsplit=5), " a ".split(maxsplit=1), "   ".split(maxsplit=1))
+print("a,b,,c".split(",", 1), "a,b,,c".split(",", maxsplit=2), "a,b,,c".split(sep=","), "a,b,,c".split(sep=",", maxsplit=1))
+print("a,b".split(",", 0), "".split(",", 3), "a,b,c".split(",", -1), "a,b,c".split(maxsplit=2, sep=","), ",a".split(",", 5))
+# start と end（負の値、範囲外を含む）
+t = "abcabcabc"
+print(t.find("c", 3), t.find("c", 6, 8), t.find("c", -3), t.find("a", -100), t.find("a", 0, -3), t.find("a", 100), t.find("a", 1, 0))
+print(t.rfind("a", 0, 7), t.rfind("a", 1), t.rfind("a", -4, -1), t.rfind("c", 0, 2), t.rfind("", 2, 5), t.rfind("", 5, 2))
+print(t.count("abc", 1), t.count("abc", 0, 6), t.count("a", -5), t.count("", 1), t.count("", 100), t.count("", 0, -100), t.count("", -2))
+print(t.index("c", 3), t.index("b", -2, 9), t.index("", 4), t.index("", 9))
+print(t.startswith("bc", 1), t.startswith("abc", 3, 5), t.startswith("c", -1), t.startswith("", 9), t.startswith("", 10), t.startswith("a", 0, 0))
+print(t.endswith("ab", 0, 5), t.endswith("abc", 3, 6), t.endswith("bc", -3, 100), t.endswith("", 9), t.endswith("", 3, 2), t.endswith("c", 0, -1))
+print("abc".find("", 5), "abc".find("", 3), "abc".count("", 1), "abc".count("", 4), "".find(""), "".find("", 1))
+pos = t.find("b")
+found = []
+while pos != -1:
+    found.append(pos)
+    pos = t.find("b", pos + 1)
+print(found, [t.find("abc", 0), t.find("abc", 1), t.find("abc", 7)])
+# replace の count=
+print("aaaa".replace("a", "b", count=2), "aaaa".replace("a", "b", count=0), "aaaa".replace("a", "b", count=-1), "abc".replace("", "-", count=1))

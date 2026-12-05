@@ -268,47 +268,49 @@ impl Infer<'_> {
         Outcome::Done(ret, Impl::Op(OpImpl::Method(MethodCall::Set(m))))
     }
 
-    /// 文字列のメソッド。recv は `str`。引数は、`join` が str の繰り返し、`ints` の位置が int、
-    /// ほかは str。
+    /// 文字列のメソッド。recv は `str`。引数の名前・並びは `StrMethod::params`（Python の引数と同じ）。
+    /// 名前つき引数で渡せるのは `split` の sep・maxsplit と `replace` の count だけ。
     fn str_method(&mut self, call: &MethodArgs, recv: &Type) -> Outcome {
         use StrMethod as S;
-        // (メソッド, 位置引数の数の下限と上限, int の引数の位置, 結果の型)
-        let (m, arity, ints, ret): (StrMethod, (usize, usize), &[usize], Type) = match call.name {
-            "split" => (S::Split, (0, 1), &[], Type::list(Type::Str)),
-            "strip" => (S::Strip, (0, 1), &[], Type::Str),
-            "lstrip" => (S::Lstrip, (0, 1), &[], Type::Str),
-            "rstrip" => (S::Rstrip, (0, 1), &[], Type::Str),
-            "join" => (S::Join, (1, 1), &[], Type::Str),
-            "count" => (S::Count, (1, 1), &[], Type::Int),
-            "find" => (S::Find, (1, 1), &[], Type::Int),
-            "rfind" => (S::Rfind, (1, 1), &[], Type::Int),
-            "index" => (S::Index, (1, 1), &[], Type::Int),
-            "replace" => (S::Replace, (2, 3), &[2], Type::Str),
-            "startswith" => (S::Startswith, (1, 1), &[], Type::Bool),
-            "endswith" => (S::Endswith, (1, 1), &[], Type::Bool),
-            "upper" => (S::Upper, (0, 0), &[], Type::Str),
-            "lower" => (S::Lower, (0, 0), &[], Type::Str),
-            "isdigit" => (S::Isdigit, (0, 0), &[], Type::Bool),
-            "isalpha" => (S::Isalpha, (0, 0), &[], Type::Bool),
-            "isupper" => (S::Isupper, (0, 0), &[], Type::Bool),
-            "islower" => (S::Islower, (0, 0), &[], Type::Bool),
-            "zfill" => (S::Zfill, (1, 1), &[0], Type::Str),
-            "ljust" => (S::Ljust, (1, 2), &[0], Type::Str),
-            "rjust" => (S::Rjust, (1, 2), &[0], Type::Str),
-            "center" => (S::Center, (1, 2), &[0], Type::Str),
+        // (メソッド, 省けない引数の数, 名前つきで渡せる引数, 結果の型)
+        let (m, lo, kw_ok, ret): (StrMethod, usize, &[&str], Type) = match call.name {
+            "split" => (S::Split, 0, &["sep", "maxsplit"], Type::list(Type::Str)),
+            "strip" => (S::Strip, 0, &[], Type::Str),
+            "lstrip" => (S::Lstrip, 0, &[], Type::Str),
+            "rstrip" => (S::Rstrip, 0, &[], Type::Str),
+            "join" => (S::Join, 1, &[], Type::Str),
+            "count" => (S::Count, 1, &[], Type::Int),
+            "find" => (S::Find, 1, &[], Type::Int),
+            "rfind" => (S::Rfind, 1, &[], Type::Int),
+            "index" => (S::Index, 1, &[], Type::Int),
+            "replace" => (S::Replace, 2, &["count"], Type::Str),
+            "startswith" => (S::Startswith, 1, &[], Type::Bool),
+            "endswith" => (S::Endswith, 1, &[], Type::Bool),
+            "upper" => (S::Upper, 0, &[], Type::Str),
+            "lower" => (S::Lower, 0, &[], Type::Str),
+            "isdigit" => (S::Isdigit, 0, &[], Type::Bool),
+            "isalpha" => (S::Isalpha, 0, &[], Type::Bool),
+            "isupper" => (S::Isupper, 0, &[], Type::Bool),
+            "islower" => (S::Islower, 0, &[], Type::Bool),
+            "zfill" => (S::Zfill, 1, &[], Type::Str),
+            "ljust" => (S::Ljust, 1, &[], Type::Str),
+            "rjust" => (S::Rjust, 1, &[], Type::Str),
+            "center" => (S::Center, 1, &[], Type::Str),
             _ => return self.method_unavailable(recv, call.name, call.span),
         };
-        if let Err(d) = self.method_shape(call, arity, &[]) {
-            return Outcome::Fail(d);
-        }
+        let slots = match Self::str_slots(call, m.params(), lo, kw_ok) {
+            Ok(slots) => slots,
+            Err(d) => return Outcome::Fail(d),
+        };
         // join の引数は、要素の型を見るので、先頭が決まるまで待つ。
         if m == S::Join && matches!(self.store.resolve(&call.pos[0].0), Type::Var(_)) {
             return Outcome::Wait;
         }
-        for (i, arg) in call.pos.iter().enumerate() {
+        for (name, arg) in m.params().iter().zip(slots) {
+            let Some(arg) = arg else { continue };
             let checked = if m == S::Join {
                 self.join_arg(arg)
-            } else if ints.contains(&i) {
+            } else if m.int_params().contains(name) {
                 self.int_arg(call.name, arg)
             } else {
                 self.elem_arg(&Type::Str, arg)
@@ -318,6 +320,46 @@ impl Infer<'_> {
             }
         }
         Outcome::Done(ret, Impl::Op(OpImpl::Method(MethodCall::Str(m))))
+    }
+
+    /// 位置引数と名前つき引数を、`params` の並びの引数に割り当てる。`kw_ok` 以外の名前、多すぎる引数、
+    /// 同じ引数への2回の値、省けない引数（先頭の lo 個）の不足は診断にする。
+    fn str_slots<'a>(
+        call: &MethodArgs<'a>,
+        params: &[&str],
+        lo: usize,
+        kw_ok: &[&str],
+    ) -> Result<Vec<Option<&'a (Type, Span)>>, Diagnostic> {
+        if let Some((k, _)) = call.kw.iter().find(|(k, _)| !kw_ok.contains(k)) {
+            return Err(Diagnostic::error(msg::unknown_kw(call.name, k), call.span));
+        }
+        let given = call.pos.len() + call.kw.len();
+        if call.pos.len() > params.len() {
+            let d = msg::arg_count(call.name, params.len(), given);
+            return Err(Diagnostic::error(d, call.span));
+        }
+        let mut slots: Vec<Option<&(Type, Span)>> = vec![None; params.len()];
+        for (slot, arg) in slots.iter_mut().zip(call.pos) {
+            *slot = Some(arg);
+        }
+        for (k, arg) in &call.kw {
+            // kw_ok は params の名前だけ。
+            let i = params
+                .iter()
+                .position(|p| p == k)
+                .expect("名前つき引数の名前");
+            if slots[i].is_some() {
+                let d = msg::syntax(&msg::detail_arg_twice(k));
+                return Err(Diagnostic::error(d, call.span));
+            }
+            slots[i] = Some(arg);
+        }
+        let filled = slots[..lo].iter().flatten().count();
+        if filled < lo {
+            let d = msg::arg_count(call.name, lo, filled);
+            return Err(Diagnostic::error(d, call.span));
+        }
+        Ok(slots)
     }
 
     /// `sep.join(x)` の x。要素が str の繰り返し（先頭は決まっている）。

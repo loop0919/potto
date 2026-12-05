@@ -239,6 +239,31 @@ pub enum StrMethod {
     Center,
 }
 
+impl StrMethod {
+    /// 引数の名前（Python の引数の並び）。位置で渡す順で、`split` の sep・maxsplit と `replace` の
+    /// count だけは名前でも渡せる。
+    pub fn params(self) -> &'static [&'static str] {
+        use StrMethod as S;
+        match self {
+            S::Split => &["sep", "maxsplit"],
+            S::Strip | S::Lstrip | S::Rstrip => &["chars"],
+            S::Join => &["iterable"],
+            S::Count | S::Find | S::Rfind | S::Index | S::Startswith | S::Endswith => {
+                &["sub", "start", "end"]
+            }
+            S::Replace => &["old", "new", "count"],
+            S::Upper | S::Lower | S::Isdigit | S::Isalpha | S::Isupper | S::Islower => &[],
+            S::Zfill => &["width"],
+            S::Ljust | S::Rjust | S::Center => &["width", "fillchar"],
+        }
+    }
+
+    /// `params` のうち int の引数。ほかは str（`join` の引数は繰り返し）。
+    pub fn int_params(self) -> &'static [&'static str] {
+        &["maxsplit", "start", "end", "count", "width"]
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CmpImpl {
     /// 両方 int、または int と bool。

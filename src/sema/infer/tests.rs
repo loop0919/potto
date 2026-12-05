@@ -2220,13 +2220,80 @@ fn str_methods() {
     );
     assert_eq!(errs("x = \"a\".foo()\n"), vec!["str の foo は使えません"]);
     assert_eq!(
-        errs("x = \"a\".split(sep=\",\")\n"),
-        vec!["split に sep という引数はありません"]
-    );
-    assert_eq!(
         errs("x = \"a\".startswith((\"a\", \"b\"))\n"),
         vec!["型が合いません：str と tuple[str, str]"]
     );
     assert_eq!(errs("x = bin(\"a\")\n"), vec!["bin は str に使えません"]);
     assert_eq!(errs("x = bin(1.5)\n"), vec!["bin は float に使えません"]);
+}
+
+#[test]
+fn str_method_optional_arguments() {
+    let src = "s = \"a\"\na = s.split(maxsplit=1)\nb = s.split(\",\", 2)\nc = s.split(sep=\",\", maxsplit=1)\n\
+               d = s.find(\"a\", 1)\ne = s.rfind(\"a\", 1, -1)\nf = s.count(\"a\", 0, 5)\ng = s.index(\"a\", 1)\n\
+               h = s.startswith(\"a\", 1)\ni = s.endswith(\"a\", 1, 2)\nj = s.replace(\"a\", \"b\", count=1)\n";
+    assert_eq!(
+        types(src),
+        "s: str\na: list[str]\nb: list[str]\nc: list[str]\nd: int\ne: int\nf: int\ng: int\nh: bool\ni: bool\nj: str"
+    );
+    // 引数の数は、Python の最大の数で数える。
+    assert_eq!(
+        errs("x = \"a\".find(\"a\", 1, 2, 3)\n"),
+        vec!["find の引数の数が合いません（3 個のところに 4 個）"]
+    );
+    assert_eq!(
+        errs("x = \"a\".split(\",\", 1, 2)\n"),
+        vec!["split の引数の数が合いません（2 個のところに 3 個）"]
+    );
+    assert_eq!(
+        errs("x = \"a\".find()\n"),
+        vec!["find の引数の数が合いません（1 個のところに 0 個）"]
+    );
+    assert_eq!(
+        errs("x = \"a\".startswith(\"a\", 0, 1, 2)\n"),
+        vec!["startswith の引数の数が合いません（3 個のところに 4 個）"]
+    );
+    // 型。
+    assert_eq!(
+        errs("x = \"a\".find(\"a\", \"1\")\n"),
+        vec!["find は str に使えません"]
+    );
+    assert_eq!(
+        errs("x = \"a\".split(maxsplit=\"1\")\n"),
+        vec!["split は str に使えません"]
+    );
+    assert_eq!(
+        errs("x = \"a\".replace(\"a\", \"b\", count=\"1\")\n"),
+        vec!["replace は str に使えません"]
+    );
+    // None は値でないので、split(None, 1) は maxsplit= で書く。
+    assert_eq!(
+        errs("x = \"a b\".split(None, 1)\n"),
+        vec!["型が合いません：str と None"]
+    );
+    // 名前で渡せるのは split の sep・maxsplit と replace の count だけ。
+    assert_eq!(
+        errs("x = \"a\".split(\",\", sep=\",\")\n"),
+        vec!["書き方が正しくありません：`sep` に値を2回渡しています"]
+    );
+    assert_eq!(
+        errs("x = \"a\".strip(chars=\"a\")\n"),
+        vec!["strip に chars という引数はありません"]
+    );
+    assert_eq!(
+        errs("x = \"a\".ljust(width=3)\n"),
+        vec!["ljust に width という引数はありません"]
+    );
+    assert_eq!(
+        errs("x = \"a\".find(\"a\", start=1)\n"),
+        vec!["find に start という引数はありません"]
+    );
+    assert_eq!(
+        errs("x = \"a\".replace(old=\"a\", new=\"b\")\n"),
+        vec!["replace に old という引数はありません"]
+    );
+    assert_eq!(
+        errs("x = \"a\".replace(\"a\", count=1)\n"),
+        vec!["replace の引数の数が合いません（2 個のところに 1 個）"]
+    );
 }

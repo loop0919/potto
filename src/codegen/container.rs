@@ -295,7 +295,7 @@ impl<'a> Gen<'a> {
         use StrMethod as S;
         let xs: Vec<&Expr> = args.iter().map(arg_expr).collect();
         let (pre, c) = self.receiver_and_args(base, &xs);
-        let name = match m {
+        let mut name = match m {
             S::Split => "split",
             S::Strip => "strip",
             S::Lstrip => "lstrip",
@@ -320,16 +320,48 @@ impl<'a> Gen<'a> {
             S::Rjust => "rjust",
             S::Center => "center",
         };
-        let mut call: Vec<String> = c.clone();
-        for (i, x) in xs.iter().enumerate() {
-            call[i + 1] = match (m, i) {
-                (S::Join, 0) => source(&c[1], self.ty(x), &Type::Str),
-                // replace の count、zfill・ljust・rjust・center の width。
-                (S::Replace, 2) | (S::Zfill | S::Ljust | S::Rjust | S::Center, 0) => {
-                    as_int(c[i + 1].clone(), self.ty(x))
+        // 引数を Python の並びに直す（名前つき引数は名前の位置へ）。書いていない引数は None。
+        let params = m.params();
+        let mut slots: Vec<Option<String>> = vec![None; params.len()];
+        let mut next = 0;
+        for (i, a) in args.iter().enumerate() {
+            let slot = match a {
+                Arg::Keyword(k, _) => params.iter().position(|p| *p == k.name),
+                _ => {
+                    next += 1;
+                    Some(next - 1)
                 }
-                _ => c[i + 1].clone(),
             };
+            let slot = slot.expect("型検査が引数の名前を確かめた");
+            let x = xs[i];
+            slots[slot] = Some(match m {
+                S::Join => source(&c[i + 1], self.ty(x), &Type::Str),
+                _ if m.int_params().contains(&params[slot]) => as_int(c[i + 1].clone(), self.ty(x)),
+                _ => c[i + 1].clone(),
+            });
+        }
+        let get = |name: &str| {
+            params
+                .iter()
+                .position(|p| *p == name)
+                .and_then(|i| slots[i].clone())
+        };
+        let mut call = vec![c[0].clone()];
+        match m {
+            // sep がなければ空白で区切る。
+            S::Split if slots[0].is_none() => {
+                name = "split_ws";
+                call.extend(get("maxsplit"));
+            }
+            // 省いた引数の前に書かなかった引数があれば、既定値で埋める（maxsplit だけ名前で渡した形）。
+            _ => {
+                let used = slots.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
+                call.extend(
+                    slots[..used]
+                        .iter()
+                        .map(|x| x.clone().expect("前の引数がある")),
+                );
+            }
         }
         wrap(pre, format!("pt::str_{name}({})", call.join(", ")))
     }
