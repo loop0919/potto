@@ -144,6 +144,19 @@ pub fn immutable_item(ty: &str) -> String {
 pub fn method_unavailable(ty: &str, name: &str) -> String {
     format!("{ty} の {name} は使えません")
 }
+pub fn unhashable(ty: &str) -> String {
+    format!("{ty} は辞書のキーや集合の要素にできません")
+}
+/// what は繰り返しの値を作った関数の名前（`keys` など）か `ジェネレータ式`。
+pub fn iter_value(what: &str) -> String {
+    format!(
+        "{}の値は、for や sum などにそのまま渡してください",
+        word(what)
+    )
+}
+pub fn iter_value_help() -> String {
+    "何度も使うなら list(...) で包んでください".to_string()
+}
 pub fn tuple_index(i: i64, n: usize) -> String {
     format!("添字 {i} は長さ {n} のタプルの範囲外です")
 }
@@ -419,6 +432,14 @@ mod tests {
             "f の引数の数が合いません（2 個のところに 3 個）"
         );
         assert_eq!(tuple_index(5, 2), "添字 5 は長さ 2 のタプルの範囲外です");
+        assert_eq!(
+            iter_value("keys"),
+            "keys の値は、for や sum などにそのまま渡してください"
+        );
+        assert_eq!(
+            iter_value("ジェネレータ式"),
+            "ジェネレータ式の値は、for や sum などにそのまま渡してください"
+        );
         // what が ASCII の文字で終わるときだけ、あとに空白を入れる。
         assert_eq!(unsupported("リスト"), "リストにはまだ対応していません");
         assert_eq!(unsupported("f 文字列"), "f 文字列にはまだ対応していません");

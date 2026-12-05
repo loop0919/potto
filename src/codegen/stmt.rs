@@ -223,8 +223,8 @@ impl<'a> Gen<'a> {
         if *imp == OpImpl::StrConcat && self.append(target, value) {
             return;
         }
-        if matches!(imp, OpImpl::ListExtend | OpImpl::ListRepeatInPlace) {
-            return self.list_in_place(imp, target, value);
+        if super::container::is_in_place(imp) {
+            return self.var_in_place(imp, target, value);
         }
         let name = self.var_code(self.var_of(target.id));
         let code = self.binary(imp, target, value);

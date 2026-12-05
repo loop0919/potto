@@ -1,13 +1,16 @@
 //! メソッドの型。`受け手.name(引数)` は、受け手の型の外側が決まってから（`Rule::Method`）、受け手の
-//! 型ごとの関数（`list_method`）で型を決める。
+//! 型ごとの関数（`list_method`・`dict_method`・`set_method`）で型を決める。
 //!
 //! - 引数は、受け手、位置引数、名前つき引数の順に評価する（生成も同じ順）。
 //! - 名前つき引数の名前は、受け手の型が決まってから確かめる（`unknown_kw`）。同じ名前を2回
 //!   書いたものは、呼び出しの場所で診断を出す。
-//! - 知らないメソッドは `method_unavailable`。文字列・辞書・集合のメソッドは Task 7・10 で入れる
-//!   （それまでは `unsupported("このメソッド")`）。
-//! - 受け手の要素の型を決める引数（`append(x)` の x）は、要素の型と単一化する。int の引数
-//!   （`pop(i)`・`insert(i, x)` の i）と `sort` の `reverse=` は、決まっていなければ int・bool にする。
+//! - 知らないメソッドは `method_unavailable`。文字列のメソッドは Task 10 で入れる（それまでは
+//!   `unsupported("このメソッド")`）。
+//! - 受け手の要素の型を決める引数（`append(x)` の x、`d.get(k, v)` の k と v）は、要素（キー・値）の
+//!   型と単一化する。int の引数（`pop(i)`・`insert(i, x)` の i）と `sort` の `reverse=` は、
+//!   決まっていなければ int・bool にする。
+//! - 辞書の `keys`・`values`・`items` は繰り返しの値（Iterator）を返す。置き場所は iter.rs が確かめる。
+//!   既定値のない `get` は使えない（判断7）。
 //! - `extend` は引数の型の先頭が決まるまで待つ。`sort` の値（None）はすぐに決め、要素を並べられるか
 //!   だけを、要素の型がすべて決まるまで待つ（`Rule::Sortable`）。
 
@@ -15,7 +18,7 @@ use super::expr::{Allow, CallArgs, int_like, orderable};
 use super::{Impl, Infer, Outcome, Rule, has_var};
 use crate::diag::Diagnostic;
 use crate::msg;
-use crate::sema::checked::{ListMethod, MethodCall, OpImpl};
+use crate::sema::checked::{DictMethod, ListMethod, MethodCall, OpImpl, SetMethod};
 use crate::sema::types::Type;
 use crate::source::Span;
 use crate::syntax::ast::*;
@@ -40,6 +43,12 @@ impl Infer<'_> {
         args: &[Arg],
     ) -> Type {
         let recv = self.expr(base);
+        if attr.name == "extend"
+            && let Some(Arg::Positional(x)) = args.first()
+        {
+            // a.extend(x) の x には、繰り返しの値をそのまま置ける。
+            self.consume(x);
+        }
         // どの名前つき引数を受け付けるかは受け手の型で決まるので、ここでは書いた名前をすべて通す。
         let names: Vec<&str> = args
             .iter()
@@ -68,6 +77,12 @@ impl Infer<'_> {
             kws,
         };
         let t = self.rule(e.id, e.span, rule, all);
+        match attr.name.as_str() {
+            "keys" => self.note_iter_value(e, "keys"),
+            "values" => self.note_iter_value(e, "values"),
+            "items" => self.note_iter_value(e, "items"),
+            _ => {}
+        }
         if attr.name == "sort" {
             // 要素の型は、後の append か、空のリテラルの既定の int で決まることがある
             // （`a = []; a.sort()`）。メソッドの呼び出しが毒なら（受け手が sort のない型、引数の
@@ -115,10 +130,10 @@ impl Infer<'_> {
         match &recv {
             Type::Var(_) => Outcome::Wait,
             Type::List(elem) => self.list_method(&call, &recv, elem),
-            // Task 7（辞書・集合）と Task 10（文字列）で入れる。
-            Type::Str | Type::Dict(..) | Type::Set(_) => {
-                Outcome::Fail(Diagnostic::error(msg::unsupported("このメソッド"), span))
-            }
+            Type::Dict(k, v) => self.dict_method(&call, &recv, k, v),
+            Type::Set(elem) => self.set_method(&call, &recv, elem),
+            // Task 10 で入れる。
+            Type::Str => Outcome::Fail(Diagnostic::error(msg::unsupported("このメソッド"), span)),
             _ => self.method_unavailable(&recv, name, span),
         }
     }
@@ -126,6 +141,25 @@ impl Infer<'_> {
     fn method_unavailable(&self, recv: &Type, name: &str, span: Span) -> Outcome {
         let d = Diagnostic::error(msg::method_unavailable(&self.display(recv), name), span);
         Outcome::Fail(d)
+    }
+
+    /// 名前つき引数がすべて `kw_ok` のどれかで、位置引数の数が lo 以上 hi 以下か。
+    fn method_shape(
+        &self,
+        call: &MethodArgs,
+        (lo, hi): (usize, usize),
+        kw_ok: &[&str],
+    ) -> Result<(), Diagnostic> {
+        if let Some((k, _)) = call.kw.iter().find(|(k, _)| !kw_ok.contains(k)) {
+            return Err(Diagnostic::error(msg::unknown_kw(call.name, k), call.span));
+        }
+        let n = call.pos.len();
+        if n < lo || n > hi {
+            let expected = if n < lo { lo } else { hi };
+            let d = Diagnostic::error(msg::arg_count(call.name, expected, n), call.span);
+            return Err(d);
+        }
+        Ok(())
     }
 
     /// リストのメソッド。recv は受け手の型（`list[elem]`）。
@@ -147,14 +181,7 @@ impl Infer<'_> {
             "clear" => (L::Clear, (0, 0), &[]),
             _ => return self.method_unavailable(recv, call.name, call.span),
         };
-        if let Some((k, _)) = call.kw.iter().find(|(k, _)| !kw_ok.contains(k)) {
-            let d = Diagnostic::error(msg::unknown_kw(call.name, k), call.span);
-            return Outcome::Fail(d);
-        }
-        let n = call.pos.len();
-        if n < lo || n > hi {
-            let expected = if n < lo { lo } else { hi };
-            let d = Diagnostic::error(msg::arg_count(call.name, expected, n), call.span);
+        if let Err(d) = self.method_shape(call, (lo, hi), kw_ok) {
             return Outcome::Fail(d);
         }
         // extend の引数は、要素の型を見るので、先頭が決まるまで待つ。
@@ -173,6 +200,73 @@ impl Infer<'_> {
             }
         };
         Outcome::Done(ret, Impl::Op(OpImpl::Method(MethodCall::List(m))))
+    }
+
+    /// 辞書のメソッド。recv は受け手の型（`dict[key, value]`）。
+    fn dict_method(&mut self, call: &MethodArgs, recv: &Type, key: &Type, value: &Type) -> Outcome {
+        use DictMethod as D;
+        let (m, arity) = match call.name {
+            "get" => (D::Get, (2, 2)),
+            "keys" => (D::Keys, (0, 0)),
+            "values" => (D::Values, (0, 0)),
+            "items" => (D::Items, (0, 0)),
+            "pop" => (D::Pop, (1, 2)),
+            "setdefault" => (D::Setdefault, (2, 2)),
+            "clear" => (D::Clear, (0, 0)),
+            "copy" => (D::Copy, (0, 0)),
+            _ => return self.method_unavailable(recv, call.name, call.span),
+        };
+        if m == D::Get && call.pos.len() == 1 && call.kw.is_empty() {
+            // 判断7：見つからないときに返す None を、値として持てない。
+            let d = Diagnostic::error(msg::unsupported("既定値のない get"), call.span);
+            return Outcome::Fail(d);
+        }
+        if let Err(d) = self.method_shape(call, arity, &[]) {
+            return Outcome::Fail(d);
+        }
+        // 1つ目の引数はキー、2つ目の引数（既定値）は値。
+        for (want, arg) in [(key, call.pos.first()), (value, call.pos.get(1))] {
+            if let Some(arg) = arg
+                && let Err(d) = self.elem_arg(want, arg)
+            {
+                return Outcome::Fail(d);
+            }
+        }
+        let ret = match m {
+            D::Get | D::Pop | D::Setdefault => value.clone(),
+            D::Keys => Type::iter(key.clone()),
+            D::Values => Type::iter(value.clone()),
+            D::Items => Type::iter(Type::Tuple(vec![key.clone(), value.clone()])),
+            D::Clear => Type::None,
+            D::Copy => recv.clone(),
+        };
+        Outcome::Done(ret, Impl::Op(OpImpl::Method(MethodCall::Dict(m))))
+    }
+
+    /// 集合のメソッド。recv は受け手の型（`set[elem]`）。
+    fn set_method(&mut self, call: &MethodArgs, recv: &Type, elem: &Type) -> Outcome {
+        use SetMethod as S;
+        let (m, arity) = match call.name {
+            "add" => (S::Add, (1, 1)),
+            "remove" => (S::Remove, (1, 1)),
+            "discard" => (S::Discard, (1, 1)),
+            "clear" => (S::Clear, (0, 0)),
+            "copy" => (S::Copy, (0, 0)),
+            _ => return self.method_unavailable(recv, call.name, call.span),
+        };
+        if let Err(d) = self.method_shape(call, arity, &[]) {
+            return Outcome::Fail(d);
+        }
+        if let Some(arg) = call.pos.first()
+            && let Err(d) = self.elem_arg(elem, arg)
+        {
+            return Outcome::Fail(d);
+        }
+        let ret = match m {
+            S::Copy => recv.clone(),
+            S::Add | S::Remove | S::Discard | S::Clear => Type::None,
+        };
+        Outcome::Done(ret, Impl::Op(OpImpl::Method(MethodCall::Set(m))))
     }
 
     /// リストのメソッドの引数の型を確かめる（数は確かめた）。

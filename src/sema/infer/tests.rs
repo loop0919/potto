@@ -718,17 +718,17 @@ fn for_reassigns_outer_variable() {
 #[test]
 fn checking_goes_on_after_unsupported() {
     assert_eq!(
-        errs("a = {1: 2}\nb = 1 + \"x\"\n"),
+        errs("a = [c for c in \"ab\"]\nb = 1 + \"x\"\n"),
         vec![
-            "辞書にはまだ対応していません",
+            "内包表記にはまだ対応していません",
             "+ は int と str の組み合わせに使えません"
         ]
     );
     // 対応していない式から作った変数を使っても、ほかの診断は出ない。
     assert_eq!(
-        errs("a = {1: 2}\nprint(a)\nb = a + 1\nx = 1\nx = 2.5\n"),
+        errs("a = [c for c in \"ab\"]\nprint(a)\nb = a + 1\nx = 1\nx = 2.5\n"),
         vec![
-            "辞書にはまだ対応していません",
+            "内包表記にはまだ対応していません",
             "x は int の変数なので、float は入れられません"
         ]
     );
@@ -744,8 +744,7 @@ fn unsupported_constructs() {
         assert_eq!(errs(src), vec![msg::unsupported(what)], "{src}");
     };
     one("x = 1\ndel x\n", "この del");
-    one("d = {1: 2}\n", "辞書");
-    one("s = {1, 2}\n", "集合");
+    one("s = {*\"ab\"}\n", "* による展開");
     one("a = [c for c in \"ab\"]\n", "内包表記");
     one("g = (c for c in \"ab\")\n", "内包表記");
     one("f = x => x + 1\n", "無名関数");
@@ -1581,4 +1580,353 @@ fn empty_elements_default_to_int() {
         errs("a = [1 + \"x\"]\nb = []\nb.append(a[0])\n"),
         vec!["+ は int と str の組み合わせに使えません"]
     );
+}
+
+// ---- 辞書と集合（計画の Step 1） ----
+
+#[test]
+fn dicts_and_sets() {
+    assert_eq!(
+        types("d = {}\nd[\"a\"] = 1\ns = set()\ns.add((1, 2))\ne = {1: [2]}\nf = {1, 2}\n"),
+        "d: dict[str, int]\ns: set[tuple[int, int]]\ne: dict[int, list[int]]\nf: set[int]"
+    );
+    assert_eq!(
+        errs("d = {[1]: 2}\n"),
+        vec!["list[int] は辞書のキーや集合の要素にできません"]
+    );
+    assert_eq!(
+        errs("s = {1.5}\n"),
+        vec!["float は辞書のキーや集合の要素にできません"]
+    );
+    assert_eq!(
+        errs("d = {1: 2}\nx = d.items()\n"),
+        vec!["items の値は、for や sum などにそのまま渡してください"]
+    );
+    assert_eq!(
+        errs("d = {1: 2}\nprint(d.get(1))\n"),
+        vec!["既定値のない get にはまだ対応していません"]
+    );
+    assert_eq!(
+        errs("b = {1} < {2}\n")[0],
+        "< は set[int] と set[int] の組み合わせに使えません"
+    );
+}
+
+// ---- 辞書と集合（計画の外のテスト） ----
+
+#[test]
+fn dict_and_set_ops() {
+    let src = "d = {1: \"a\"}\ne = d\nx = d[1]\nd[2] = \"b\"\nd[1] += \"c\"\ndel d[2]\nb = 1 in d\nc = d == e\nn = len(d)\ns = {1}\nt = s | {2}\nu = s & s\nv = s - s\nw = s ^ s\ns |= t\ns &= t\ns -= t\ns ^= t\nk = 2 not in s\nq = s != t\n";
+    let ops = [
+        ("d[1]", "DictIndex"),
+        ("d[1] += \"c\"", "StrConcat"),
+        ("1 in d", "Compare([In { negate: false }])"),
+        ("d == e", "Compare([Unordered])"),
+        ("len(d)", "Builtin(Len)"),
+        ("s | {2}", "SetOp(Or)"),
+        ("s & s", "SetOp(And)"),
+        ("s - s", "SetOp(Sub)"),
+        ("s ^ s", "SetOp(Xor)"),
+        ("s |= t", "SetOp(Or)"),
+        ("s &= t", "SetOp(And)"),
+        ("s -= t", "SetOp(Sub)"),
+        ("s ^= t", "SetOp(Xor)"),
+        ("2 not in s", "Compare([In { negate: true }])"),
+        ("s != t", "Compare([Unordered])"),
+        ("set()", "Builtin(Set)"),
+        ("dict()", "Builtin(Dict)"),
+    ];
+    let src = format!("{src}y = set()\nz = dict()\n");
+    for (text, op) in ops {
+        assert_eq!(op_of(&src, text), op, "{text}");
+    }
+    has_types(
+        &src,
+        &[
+            "d: dict[int, str]",
+            "x: str",
+            "b: bool",
+            "c: bool",
+            "s: set[int]",
+            "t: set[int]",
+            "y: set[int]",
+            "z: dict[int, int]",
+        ],
+    );
+    // 代入の左辺と del の添字にも DictIndex を入れる。
+    assert_eq!(op_of("d = {1: 2}\nd[3] = 4\n", "d[3]"), "DictIndex");
+    // キーの型は、添字・in・メソッドの引数と単一化する。
+    assert_eq!(
+        types("d = {}\nx = 1 in d\ny = {}\ny[\"k\"] = [1.5]\n"),
+        "d: dict[int, int]\nx: bool\ny: dict[str, list[float]]"
+    );
+    assert_eq!(
+        types("def f(k):\n    return k in {\"a\": 1}\nx = f(\"b\")\n"),
+        "x: bool"
+    );
+    // in の左辺は、右辺がコンテナなら要素の型にする（str にしない）。
+    assert_eq!(
+        types("a = [1]\nfor x in []:\n    print(x in a)\n"),
+        "a: list[int]\nx: int"
+    );
+}
+
+#[test]
+fn dict_and_set_methods() {
+    let src = "d = {\"a\": 1}\na = d.get(\"a\", 0)\nb = d.pop(\"a\")\nc = d.pop(\"a\", 5)\ne = d.setdefault(\"x\", 2)\nd.clear()\nf = d.copy()\nfor k in d.keys():\n    pass\nfor v in d.values():\n    pass\nfor p in d.items():\n    pass\ns = {1}\ns.add(2)\ns.remove(2)\ns.discard(3)\ns.clear()\nt = s.copy()\n";
+    let ops = [
+        ("d.get(\"a\", 0)", "Method(Dict(Get))"),
+        ("d.pop(\"a\")", "Method(Dict(Pop))"),
+        ("d.pop(\"a\", 5)", "Method(Dict(Pop))"),
+        ("d.setdefault(\"x\", 2)", "Method(Dict(Setdefault))"),
+        ("d.clear()", "Method(Dict(Clear))"),
+        ("d.copy()", "Method(Dict(Copy))"),
+        ("d.keys()", "Method(Dict(Keys))"),
+        ("d.values()", "Method(Dict(Values))"),
+        ("d.items()", "Method(Dict(Items))"),
+        ("s.add(2)", "Method(Set(Add))"),
+        ("s.remove(2)", "Method(Set(Remove))"),
+        ("s.discard(3)", "Method(Set(Discard))"),
+        ("s.clear()", "Method(Set(Clear))"),
+        ("s.copy()", "Method(Set(Copy))"),
+    ];
+    for (text, op) in ops {
+        assert_eq!(op_of(src, text), op, "{text}");
+    }
+    has_types(
+        src,
+        &[
+            "a: int",
+            "b: int",
+            "c: int",
+            "e: int",
+            "f: dict[str, int]",
+            "k: str",
+            "v: int",
+            "p: tuple[str, int]",
+            "t: set[int]",
+        ],
+    );
+    assert_eq!(type_of(src, "d.keys()"), "Iterator[str]");
+    assert_eq!(type_of(src, "d.values()"), "Iterator[int]");
+    assert_eq!(type_of(src, "d.items()"), "Iterator[tuple[str, int]]");
+    assert_eq!(type_of(src, "s.add(2)"), "None");
+    assert_eq!(type_of(src, "d.clear()"), "None");
+    // setdefault の値は、辞書の値（共有する）。
+    assert_eq!(
+        types("g = {}\ng.setdefault(1, []).append(\"x\")\n"),
+        "g: dict[int, list[str]]"
+    );
+    let one = |src: &str, want: &str| assert_eq!(errs(src), vec![want.to_string()], "{src}");
+    one(
+        "d = {1: 2}\nd.update({3: 4})\n",
+        "dict[int, int] の update は使えません",
+    );
+    one("s = {1}\nprint(s.pop())\n", "set[int] の pop は使えません");
+    one(
+        "d = {1: 2}\nprint(d.get())\n",
+        "get の引数の数が合いません（2 個のところに 0 個）",
+    );
+    one(
+        "d = {1: 2}\nprint(d.setdefault(1))\n",
+        "setdefault の引数の数が合いません（2 個のところに 1 個）",
+    );
+    one(
+        "d = {1: 2}\nprint(d.pop())\n",
+        "pop の引数の数が合いません（1 個のところに 0 個）",
+    );
+    one(
+        "d = {1: 2}\nprint(d.get(1, default=0))\n",
+        "get に default という引数はありません",
+    );
+    one(
+        "d = {1: 2}\nprint(d.get(\"a\", 0))\n",
+        "型が合いません：int と str",
+    );
+    one(
+        "d = {1: 2}\nprint(d.pop(1, \"x\"))\n",
+        "型が合いません：int と str",
+    );
+    one("s = {1}\ns.add(\"a\")\n", "型が合いません：int と str");
+    one(
+        "s = set()\ns.add([1])\n",
+        "list[int] は辞書のキーや集合の要素にできません",
+    );
+    // 文字列のメソッドは Task 10 で入れる。
+    one(
+        "t = \"a\"\nprint(t.upper())\n",
+        &msg::unsupported("このメソッド"),
+    );
+}
+
+#[test]
+fn dict_and_set_errors() {
+    let one = |src: &str, want: &str| assert_eq!(errs(src), vec![want.to_string()], "{src}");
+    one("d = {1: 2, \"a\": 3}\n", "型が合いません：int と str");
+    one("s = {1, \"a\"}\n", "型が合いません：int と str");
+    one(
+        "d = {\"a\": 1}\nprint(d[1])\n",
+        "[] は dict[str, int] と int の組み合わせに使えません",
+    );
+    one(
+        "d = {\"a\": 1}\nd[\"b\"] = \"x\"\n",
+        "型が合いません：int と str",
+    );
+    one("s = {1}\nprint(s[0])\n", "[] は set[int] に使えません");
+    one("s = {1}\ns[0] = 1\n", "[] は set[int] に使えません");
+    one(
+        "s = {1}\nt = s | {\"a\"}\n",
+        "| は set[int] と set[str] の組み合わせに使えません",
+    );
+    one(
+        "s = {1}\nt = s + s\n",
+        "+ は set[int] と set[int] の組み合わせに使えません",
+    );
+    one(
+        "s = {1}\nb = s == {\"a\"}\n",
+        "== は set[int] と set[str] の組み合わせに使えません",
+    );
+    one(
+        "d = {1: 2}\nb = d < d\n",
+        "< は dict[int, int] と dict[int, int] の組み合わせに使えません",
+    );
+    one(
+        "d = {1: 2}\nb = \"a\" in d\n",
+        "in は str と dict[int, int] の組み合わせに使えません",
+    );
+    one("print(max({1}, {2}))\n", "max は set[int] に使えません");
+    // キーと要素にできるのは int・str・bool と、それらのタプル・可変長タプルだけ。
+    one(
+        "s = {(1, [2])}\n",
+        "tuple[int, list[int]] は辞書のキーや集合の要素にできません",
+    );
+    one(
+        "d = {None: 1}\n",
+        "None は辞書のキーや集合の要素にできません",
+    );
+    one(
+        "s = {{1}}\n",
+        "set[int] は辞書のキーや集合の要素にできません",
+    );
+    one(
+        "d: dict[list[int], int] = {}\n",
+        "list[int] は辞書のキーや集合の要素にできません",
+    );
+    one(
+        "c: set[list[int]] = set()\n",
+        "list[int] は辞書のキーや集合の要素にできません",
+    );
+    one(
+        "def f(s: set[float]):\n    return len(s)\nprint(f({1}))\n",
+        "float は辞書のキーや集合の要素にできません",
+    );
+    // 別々のリテラルの誤りは、それぞれに出す。
+    assert_eq!(
+        errs("a = {[1]: 2}\nb = {[3]: 4}\n"),
+        vec!["list[int] は辞書のキーや集合の要素にできません"; 2]
+    );
+    // 型が後で決まっても確かめる。
+    one(
+        "d = {}\nk = []\nk.append(1)\nd[k] = 1\n",
+        "list[int] は辞書のキーや集合の要素にできません",
+    );
+    assert!(
+        errs("s = {(1, \"a\", True)}\ndef f(v: tuple[int, ...]):\n    return {v: 1}\n").is_empty()
+    );
+    assert!(errs("d = {}\ndel d[1]\n").is_empty());
+    // set() と dict() の引数（繰り返し）は Task 8 で入れる。
+    one(
+        "s = set(\"ab\")\n",
+        "set の引数の数が合いません（0 個のところに 1 個）",
+    );
+}
+
+#[test]
+fn iterator_values() {
+    let one = |src: &str, want: &str| assert_eq!(errs(src), vec![want.to_string()], "{src}");
+    let d = "d = {1: 2}\n";
+    // for、in の右辺、print(*x)、extend・+= の引数には、そのまま渡せる。
+    for ok in [
+        "for k in d.keys():\n    print(k)\n",
+        "for k, v in d.items():\n    print(k, v)\n",
+        "print(1 in d.keys(), 2 in d.values(), (1, 2) not in d.items())\n",
+        "print(*d.values())\n",
+        "a = [0]\na.extend(d.keys())\na += d.values()\nb = [[0]]\nb[0] += d.keys()\n",
+    ] {
+        assert_eq!(errs(&format!("{d}{ok}")), Vec::<String>::new(), "{ok}");
+    }
+    // 変数・引数・print の値・リストの要素・return の値には置けない。
+    one(
+        &format!("{d}print(d.keys())\n"),
+        "keys の値は、for や sum などにそのまま渡してください",
+    );
+    one(
+        &format!("{d}a = [d.values()]\n"),
+        "values の値は、for や sum などにそのまま渡してください",
+    );
+    one(
+        &format!("{d}def f(x):\n    return x\nfor k in f(d.keys()):\n    pass\n"),
+        "keys の値は、for や sum などにそのまま渡してください",
+    );
+    one(
+        &format!("{d}def f():\n    return d.items()\nfor p in f():\n    pass\n"),
+        "items の値は、for や sum などにそのまま渡してください",
+    );
+    // 代入した変数を for で回しても、置いた場所の誤り（1つだけ）。
+    one(
+        &format!("{d}x = d.keys()\nfor k in x:\n    print(k)\n"),
+        "keys の値は、for や sum などにそのまま渡してください",
+    );
+    // 関数の中でも同じ。
+    one(
+        "def f(d):\n    x = d.keys()\nf({})\n",
+        "keys の値は、for や sum などにそのまま渡してください",
+    );
+    // 値を使った演算がもう誤りを出していれば、重ねない（1つの誤りに診断は1つ）。
+    one(
+        &format!("{d}print(len(d.keys()))\n"),
+        "len は Iterator[int] に使えません",
+    );
+    one(
+        &format!("{d}x = d.keys()[0]\n"),
+        "[] は Iterator[int] に使えません",
+    );
+    one(
+        &format!("{d}print(*d.keys(), sep=d.values())\n"),
+        "型が合いません：str と Iterator[int]",
+    );
+    // 別の誤りの中になければ、それぞれに出す。
+    assert_eq!(
+        errs(&format!("{d}print(d.keys(), 1 + \"a\")\n")),
+        vec![
+            "keys の値は、for や sum などにそのまま渡してください",
+            "+ は int と str の組み合わせに使えません"
+        ]
+    );
+    let (_, _, _, ds) = run(&format!("{d}x = d.items()\n"));
+    assert_eq!(
+        ds[0].help.as_deref(),
+        Some("何度も使うなら list(...) で包んでください")
+    );
+}
+
+#[test]
+fn in_fixed_tuple() {
+    // R7：決まった長さのタプルの in。要素の型を左辺と単一化する。
+    assert_eq!(
+        types("c = input()\nb = c in (\"a\", \"b\")\nx = []\ny = 3 not in (x[0], 4)\n"),
+        "c: str\nb: bool\nx: list[int]\ny: bool"
+    );
+    assert_eq!(
+        op_of(
+            "c = \"a\"\nb = c in (\"a\", \"b\")\n",
+            "c in (\"a\", \"b\")"
+        ),
+        "Compare([In { negate: false }])"
+    );
+    assert_eq!(
+        errs("b = \"a\" in (1, 2)\n"),
+        vec!["in は str と tuple[int, int] の組み合わせに使えません"]
+    );
+    assert!(errs("b = 1 in ()\n").is_empty());
 }

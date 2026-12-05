@@ -81,8 +81,8 @@ impl Infer<'_> {
             ExprKind::Lambda { .. } => self.unsupported("無名関数", e.span),
             ExprKind::Slice { .. } => self.unsupported("スライス", e.span),
             ExprKind::List(xs) => self.list_literal(xs, e.span),
-            ExprKind::Set(_) => self.unsupported("集合", e.span),
-            ExprKind::Dict(_) => self.unsupported("辞書", e.span),
+            ExprKind::Set(xs) => self.set_literal(xs, e.span),
+            ExprKind::Dict(kvs) => self.dict_literal(kvs, e.span),
             ExprKind::ListComp { .. }
             | ExprKind::SetComp { .. }
             | ExprKind::DictComp { .. }
@@ -136,6 +136,10 @@ impl Infer<'_> {
         let mut prev = (self.expr(first), first.span);
         let mut stages = Vec::new();
         for (op, x) in rest {
+            if matches!(op, CmpOp::In | CmpOp::NotIn) {
+                // in の右辺には、繰り返しの値をそのまま置ける。
+                self.consume(x);
+            }
             let t = (self.expr(x), x.span);
             stages.push((*op, prev, t.clone()));
             prev = t;
@@ -308,6 +312,7 @@ impl Infer<'_> {
                     }
                 }
                 Arg::Star(x) => {
+                    self.consume(x);
                     let t = self.expr(x);
                     self.elem_of(&t, x.span);
                 }
@@ -383,6 +388,17 @@ impl Infer<'_> {
                 (BuiltinCall::Print, Type::None)
             }
             Builtin::Input => (BuiltinCall::Input, Type::Str),
+            // 引数のない set() と dict()。空のリテラルと同じく、要素の型は empty_elems に覚える。
+            Builtin::Set => {
+                let elem = self.empty_elem(e.span);
+                self.hashable(&elem, e.span);
+                (BuiltinCall::Set, Type::set(elem))
+            }
+            Builtin::Dict => {
+                let (k, v) = (self.empty_elem(e.span), self.empty_elem(e.span));
+                self.hashable(&k, e.span);
+                (BuiltinCall::Dict, Type::dict(k, v))
+            }
             Builtin::Str => (BuiltinCall::StrOf, Type::Str),
             Builtin::Bool => (BuiltinCall::BoolOf, Type::Bool),
             Builtin::Ord => {
@@ -482,15 +498,15 @@ impl Infer<'_> {
 
     // ---- 規則 ----
 
-    /// 規則を当てはめる。引数の型の先頭がまだ変数なら Wait（メソッドの呼び出しは、その規則が
-    /// 決める）。
+    /// 規則を当てはめる。引数の型の先頭がまだ変数なら Wait（`ready` の例外と、メソッドの呼び出しは、
+    /// その規則が決める）。
     pub(super) fn apply(&mut self, rule: &Rule, args: &[(Type, Span)], span: Span) -> Outcome {
         // 引数の型の先頭がまだ変数でも当てはめる（待つかはメソッドの規則が決める）。
         if let Rule::Method { name, kws } = rule {
             return self.method_rule(name, kws, args, span);
         }
         let heads: Vec<Type> = args.iter().map(|(t, _)| self.store.resolve(t)).collect();
-        if heads.iter().any(|t| matches!(t, Type::Var(_))) {
+        if !ready(rule, &heads) {
             return Outcome::Wait;
         }
         match rule {
@@ -512,6 +528,7 @@ impl Infer<'_> {
             Rule::Index(lit, access) => self.index_rule(*lit, *access, args, &heads, span),
             Rule::Call(b) => self.builtin_rule(*b, &heads, span),
             Rule::Sortable => self.sortable_rule(&heads[0], span),
+            Rule::Hashable => self.hashable_rule(&args[0].0, span),
             // 合わない型（要素数の違うタプルも）はそのまま返し、結果のタプルとの単一化で診断を出す。
             Rule::Unpack(n) => match &heads[0] {
                 Type::List(e) | Type::VarTuple(e) => {
@@ -528,6 +545,9 @@ impl Infer<'_> {
         if let Some(out) = self.list_binary(op, l, r, span) {
             return out;
         }
+        if let Some(out) = self.set_binary(op, l, r, span) {
+            return out;
+        }
         match binary_rule(op, l, r) {
             Some((t, o)) => Outcome::Done(t, Impl::Op(o)),
             None => self.fail_op(op.symbol(), l, Some(r), span),
@@ -540,18 +560,24 @@ impl Infer<'_> {
         Outcome::Fail(Diagnostic::error(msg::op_types(op, &l, r.as_deref()), span))
     }
 
-    /// 比較の1段。tuple・リスト・可変長タプル同士は要素の型を単一化する。
+    /// 比較の1段。tuple・リスト・可変長タプル・辞書・集合同士は要素の型を単一化する。`in` の左辺は
+    /// 右辺の要素の型（決まった長さのタプルなら、どの要素の型とも）と単一化する。
     fn stage_rule(&mut self, op: CmpOp, l: &Type, r: &Type, span: Span) -> Option<CmpImpl> {
         if matches!(op, CmpOp::In | CmpOp::NotIn) {
             let negate = op == CmpOp::NotIn;
-            return match r {
-                Type::Str => (*l == Type::Str).then_some(CmpImpl::StrIn { negate }),
-                Type::List(e) | Type::VarTuple(e) => {
-                    self.store.unify(l, e, span).ok()?;
-                    Some(CmpImpl::In { negate })
+            let elems: Vec<Type> = match r {
+                Type::Str => return (*l == Type::Str).then_some(CmpImpl::StrIn { negate }),
+                Type::List(e) | Type::VarTuple(e) | Type::Set(e) | Type::Iter(e) => {
+                    vec![(**e).clone()]
                 }
-                _ => None,
+                Type::Dict(k, _) => vec![(**k).clone()],
+                Type::Tuple(items) => items.clone(),
+                _ => return None,
             };
+            for e in &elems {
+                self.store.unify(l, e, span).ok()?;
+            }
+            return Some(CmpImpl::In { negate });
         }
         if let (Some(a), Some(b)) = (num(l), num(r)) {
             return Some(if a == Num::Float || b == Num::Float {
@@ -574,12 +600,16 @@ impl Infer<'_> {
                 self.store.unify(l, r, span).ok()?;
                 (eq || orderable(&self.store.zonk(l))).then_some(CmpImpl::Seq)
             }
+            (Type::Dict(..), Type::Dict(..)) | (Type::Set(_), Type::Set(_)) if eq => {
+                self.store.unify(l, r, span).ok()?;
+                Some(CmpImpl::Unordered)
+            }
             _ => None,
         }
     }
 
     /// 添字。代入の左辺（`Access::Store`）は str とタプルにできない。`del`（`Access::Del`）は
-    /// リストだけ。
+    /// リストと辞書だけ。辞書の添字はキーの型と単一化する（添字の型が決まっていなくてよい）。
     fn index_rule(
         &mut self,
         lit: IndexLit,
@@ -594,10 +624,14 @@ impl Infer<'_> {
             let d = Diagnostic::error(msg::immutable_item(&self.display(base)), span);
             return Outcome::Fail(d);
         }
-        if access == Access::Del && !matches!(base, Type::List(_)) {
+        if access == Access::Del && !matches!(base, Type::List(_) | Type::Dict(..)) {
             return Outcome::Fail(Diagnostic::error(msg::unsupported("この del"), span));
         }
         match base {
+            Type::Dict(k, v) => match self.store.unify(k, &args[1].0, args[1].1) {
+                Ok(()) => Outcome::Done((**v).clone(), Impl::Op(OpImpl::DictIndex)),
+                Err(_) => self.fail_op("[]", base, Some(index), span),
+            },
             Type::List(t) if int_like(index) => {
                 Outcome::Done((**t).clone(), Impl::Op(OpImpl::ListIndex))
             }
@@ -684,6 +718,29 @@ impl Infer<'_> {
             }
             _ => Outcome::Silent,
         }
+    }
+}
+
+/// 規則を当てはめられるか。ふつうは引数の型の先頭がすべて決まってから。辞書の添字は対象が、
+/// `in` は右辺のコンテナか繰り返しが決まれば当てはめる（添字と左辺は、キーと要素の型と単一化する
+/// ので、決まっていなくてよい。既定の型を入れるより先に決まる）。
+fn ready(rule: &Rule, heads: &[Type]) -> bool {
+    match rule {
+        Rule::Index(..) if matches!(heads[0], Type::Dict(..)) => true,
+        Rule::Stage(CmpOp::In | CmpOp::NotIn, _)
+            if matches!(
+                heads[1],
+                Type::List(_)
+                    | Type::VarTuple(_)
+                    | Type::Tuple(_)
+                    | Type::Dict(..)
+                    | Type::Set(_)
+                    | Type::Iter(_)
+            ) =>
+        {
+            true
+        }
+        _ => !heads.iter().any(|t| matches!(t, Type::Var(_))),
     }
 }
 

@@ -4,7 +4,9 @@
 
 use super::Gen;
 use super::names::{cpp_type, float_lit, func_name, int_lit, str_lit};
-use crate::sema::checked::{ArithOp, BitOp, BuiltinCall, CmpImpl, OpImpl};
+use crate::sema::checked::{
+    ArithOp, BitOp, BuiltinCall, CmpImpl, DictMethod, MethodCall, OpImpl, SetOp,
+};
 use crate::sema::resolve::Ref;
 use crate::sema::types::Type;
 use crate::syntax::ast::*;
@@ -124,7 +126,8 @@ impl<'a> Gen<'a> {
                 let code = format!("{}{{{}}}", cpp_type(self.ty(e)), codes.join(", "));
                 wrap(pre, code)
             }
-            ExprKind::List(xs) => self.list_literal(e, xs),
+            ExprKind::List(xs) | ExprKind::Set(xs) => self.literal(e, xs),
+            ExprKind::Dict(kvs) => self.dict_literal(e, kvs),
             _ => panic!("型検査を通らない式: {}", dump_expr(e)),
         }
     }
@@ -257,13 +260,17 @@ impl<'a> Gen<'a> {
         format!("({{ {} {t} = {x}; {}; }})", cpp_type(self.ty(a)), pick(&t))
     }
 
-    /// 比較。連鎖の中央の値は1回だけ評価し、前の段が偽なら残りを評価しない。
+    /// 比較。連鎖の中央の値は1回だけ評価し、前の段が偽なら残りを評価しない。`in` の右辺の
+    /// `d.keys()` は、`d` に置き換えて、辞書の `in` にする（評価するものは同じ `d`）。
     fn compare(&mut self, e: &Expr, first: &Expr, rest: &[(CmpOp, Expr)]) -> String {
         let OpImpl::Compare(impls) = self.op(e.id) else {
             panic!("比較の解決が合わない");
         };
         let mut items = vec![first];
-        items.extend(rest.iter().map(|(_, x)| x));
+        items.extend(rest.iter().map(|(op, x)| match op {
+            CmpOp::In | CmpOp::NotIn => self.keys_receiver(x).unwrap_or(x),
+            _ => x,
+        }));
         let ops: Vec<CmpOp> = rest.iter().map(|(op, _)| *op).collect();
         if ops.len() == 1 {
             let (pre, c) = self.seq(&[(first, Use::Once), (items[1], Use::Once)]);
@@ -334,15 +341,21 @@ impl<'a> Gen<'a> {
                 }
             },
             // 演算子が関数の呼び出しになる型は、同じ式どうしでも g++ が警告しない。
-            CmpImpl::Str | CmpImpl::Tuple | CmpImpl::None | CmpImpl::Seq => {
+            CmpImpl::Str | CmpImpl::Tuple | CmpImpl::None | CmpImpl::Seq | CmpImpl::Unordered => {
                 format!("({l} {} {r})", cmp_symbol(op))
             }
             CmpImpl::StrIn { negate } => {
                 let sym = if negate { "==" } else { "!=" };
                 format!("({r}.find({l}) {sym} pt::Str::npos)")
             }
-            CmpImpl::In { negate } => self.contains(l, r, negate),
+            CmpImpl::In { negate } => self.contains(l, r, re, negate),
         }
+    }
+
+    /// e が `d.keys()` の呼び出しなら、その受け手 d。
+    fn keys_receiver<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
+        let keys = OpImpl::Method(MethodCall::Dict(DictMethod::Keys));
+        (self.body.ops.get(&e.id) == Some(&keys)).then(|| method_receiver(e))
     }
 
     fn if_expr(&mut self, branches: &[(Expr, Expr)], orelse: &Expr) -> String {
@@ -370,7 +383,9 @@ impl<'a> Gen<'a> {
             }
             // 添字はリテラルなので、評価しなくてよい。
             OpImpl::TupleIndex(i) => format!("std::get<{i}>({})", self.expr(base)),
-            OpImpl::ListIndex | OpImpl::VarTupleIndex => self.get_item(base, index),
+            OpImpl::ListIndex | OpImpl::VarTupleIndex | OpImpl::DictIndex => {
+                self.get_item(e, base, index)
+            }
             op => panic!("添字の解決が合わない: {op:?}"),
         }
     }
@@ -382,7 +397,7 @@ impl<'a> Gen<'a> {
             return format!("({code}, pt::None{{}})");
         }
         match self.op(e.id) {
-            OpImpl::Builtin(b) => self.builtin(*b, args),
+            OpImpl::Builtin(b) => self.builtin(e, *b, args),
             OpImpl::Call { func } => self.user_call(*func, args),
             OpImpl::Method(m) => self.method_call(*m, method_receiver(e), args),
             op => panic!("呼び出しの解決が合わない: {op:?}"),
@@ -446,12 +461,15 @@ impl<'a> Gen<'a> {
         wrap(pre, format!("pt::print({sep}, {end}{values})"))
     }
 
-    fn builtin(&mut self, b: BuiltinCall, args: &[Arg]) -> String {
+    /// 組み込み関数の呼び出し e。
+    fn builtin(&mut self, e: &Expr, b: BuiltinCall, args: &[Arg]) -> String {
         use BuiltinCall as C;
         let xs: Vec<&Expr> = args.iter().map(arg_expr).collect();
         let once: Vec<(&Expr, Use)> = xs.iter().map(|x| (*x, Use::Once)).collect();
         match b {
             C::Input => "pt::input_line()".to_string(),
+            // 引数のない set() と dict()。
+            C::Set | C::Dict => format!("{}{{}}", cpp_type(self.ty(e))),
             C::IntFromStr => format!("pt::int_from_str({})", self.expr(xs[0])),
             C::IntFromStrBase => {
                 let (pre, c) = self.seq(&once);
@@ -659,6 +677,15 @@ pub(super) fn binary_code(imp: &OpImpl, ta: &Type, tb: &Type, x: String, y: Stri
         OpImpl::ListRepeat {
             list_on_left: false,
         } => format!("{y}.repeat({})", as_int(x, ta)),
+        OpImpl::SetOp(op) => {
+            let sym = match op {
+                SetOp::Or => "|",
+                SetOp::And => "&",
+                SetOp::Sub => "-",
+                SetOp::Xor => "^",
+            };
+            format!("({x} {sym} {y})")
+        }
         op => panic!("二項演算子の解決が合わない: {op:?}"),
     }
 }

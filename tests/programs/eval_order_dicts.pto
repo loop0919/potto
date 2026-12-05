@@ -1,0 +1,75 @@
+# expect: python
+# 辞書と集合の評価の順番
+d = {1: 10, 2: 20}
+# 読んだ値は、後の pop の前の値
+print(d[1] + d.pop(1, 0), d)
+d[1] = 5
+print(d.pop(1) + d.get(1, 100), d)
+
+
+def f():
+    global d
+    d[3] = 30
+    return 0
+
+
+# print(*d, ...) は d をその場で並べる
+print(*d, f())
+print(*d)
+s = {1}
+
+
+def g():
+    s.add(2)
+    return 9
+
+
+print(*s, g())
+print(len(s))
+e = {"a": 1}
+
+
+def h():
+    e["b"] = 2
+    return 0
+
+
+print(*e.keys(), h(), *e.values())
+
+# d[k] = v は v、d、k の順
+order = []
+
+
+def key():
+    order.append("key")
+    return 1
+
+
+def val():
+    order.append("val")
+    return 2
+
+
+m = {}
+m[key()] = val()
+print(m, order)
+
+# d[k] += v は d、k、読み出し、v、書き込みの順
+cnt = {1: 0}
+
+
+def bump():
+    cnt[1] = 100
+    return 1
+
+
+cnt[1] += bump()
+print(cnt)
+
+# setdefault の値のリストは辞書と共有する。受け手は引数より先に評価する
+lists = {}
+lists.setdefault("a", []).append(len(lists))
+print(lists)
+q = {1: [0]}
+q[1].append(q.pop(1)[0] + 1)
+print(q)

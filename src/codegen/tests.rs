@@ -129,3 +129,22 @@ fn one_cpp_function_per_used_def() {
     );
     assert_eq!(func_names(&cpp), ["f_ping_0", "f_pong_1"], "{cpp}");
 }
+
+#[test]
+fn dict_element_read_is_copied_before_dict_change() {
+    // d[1] を参照で持つと、pop が要素を消した後に読む（Python は d[1] を先に読む）。
+    let cpp = build("d = {1: 10}\nprint(d[1] + d.pop(1, 0))\n");
+    assert_eq!(element_copies(&cpp, "pt::i64"), 1, "{cpp}");
+    assert!(!cpp.contains("const pt::i64& t_"), "{cpp}");
+    // 受け手の要素も同じ。
+    let cpp = build("q = {1: [0]}\nq[1].append(q.pop(1)[0])\n");
+    assert_eq!(element_copies(&cpp, "pt::List<pt::i64>"), 1, "{cpp}");
+}
+
+#[test]
+fn key_in_keys_is_key_in_dict() {
+    // k in d.keys() は k in d と同じく、辞書の contains で探す（キーを先頭から回さない）。
+    let cpp = build("d = {1: 10}\nprint(1 in d.keys(), 2 not in d)\n");
+    assert!(cpp.contains("g_d.contains(INT64_C(1))"), "{cpp}");
+    assert!(cpp.contains("g_d.contains(INT64_C(2))"), "{cpp}");
+}

@@ -1,0 +1,27 @@
+# expect: python
+# 決まった長さのタプルの in
+c = "b"
+print(c in ("a", "b"), c not in ("a", "b"), "z" in ("a", "b"))
+n = 3
+print(n in (1, 2, 3), n + 1 in (1, 2, 3), (1, 2) in ((1, 2), (3, 4)))
+print(1 in (), [1] in ([1], [2]))
+log = []
+
+
+def item(x):
+    log.append(str(x))
+    return x
+
+
+def left():
+    log.append("left")
+    return 1
+
+
+# 左辺を先に1回だけ評価し、タプルの要素は、見つかった後のものも評価する
+print(left() in (item(1), item(2), item(3)), log)
+t = (5, 6)
+print(6 in t, 7 in t)
+for ch in "abc":
+    if ch in ("a", "c"):
+        print(ch)

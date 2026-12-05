@@ -18,6 +18,8 @@ pub enum Builtin {
     Chr,
     Exit,
     Range,
+    Set,
+    Dict,
 }
 
 impl Builtin {
@@ -39,6 +41,8 @@ impl Builtin {
             Builtin::Pow => (2, Some(3)),
             Builtin::Divmod => (2, Some(2)),
             Builtin::Range => (1, Some(3)),
+            // 繰り返しを受け取る set(x)・dict(x) は Task 8 で入れる。
+            Builtin::Set | Builtin::Dict => (0, Some(0)),
         }
     }
 
@@ -61,6 +65,8 @@ impl Builtin {
             Builtin::Chr => "chr",
             Builtin::Exit => "exit",
             Builtin::Range => "range",
+            Builtin::Set => "set",
+            Builtin::Dict => "dict",
         }
     }
 }
@@ -84,6 +90,8 @@ pub fn builtin_by_name(name: &str) -> Option<Builtin> {
         "chr" => Builtin::Chr,
         "exit" | "quit" => Builtin::Exit,
         "range" => Builtin::Range,
+        "set" => Builtin::Set,
+        "dict" => Builtin::Dict,
         _ => return None,
     })
 }
@@ -119,6 +127,8 @@ mod tests {
         assert_eq!(builtin_by_name("exit"), Some(Builtin::Exit));
         assert_eq!(builtin_by_name("quit"), Some(Builtin::Exit));
         assert_eq!(builtin_by_name("range"), Some(Builtin::Range));
+        assert_eq!(builtin_by_name("set"), Some(Builtin::Set));
+        assert_eq!(builtin_by_name("dict"), Some(Builtin::Dict));
         assert_eq!(builtin_by_name("sum"), None);
         assert_eq!(builtin_by_name("sys"), None);
     }

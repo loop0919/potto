@@ -12,10 +12,13 @@
 //! - メソッドの呼び出し `a.append(x)` は、受け手 `a` と引数の式に型が入る（関数の位置の
 //!   `a.append` には入らない）。`OpImpl::Method` は呼び出しの式の id に入る。引数は位置引数と、
 //!   `sort` の `reverse=` だけ。値を返さないメソッドの呼び出しの型は None。
+//! - `d.keys()`・`d.values()`・`d.items()` の型は `Iterator[...]`。型が Iterator の式は、`for` の
+//!   反復対象、`in` の右辺、`print(*x)` の x、`a.extend(x)` と `a += x` の x（a はリスト）にだけある
+//!   （型検査が確かめた）。`in` の右辺の `d.keys()` は、`d` の `in` と同じに生成してよい。
 //! - `Body::ops` の鍵は、単項・二項演算子、`and`・`or`、比較、呼び出し（メソッドの呼び出しを含む）、
 //!   添字の式の id。
-//!   代入の左辺と `del` の添字（`a[i] = v`、`a[i] += v`、`del a[i]`）も、その添字の式の id に
-//!   読み出しと同じ OpImpl を入れる。`x += v` は文の id（`Stmt::id`）を鍵にする。
+//!   代入の左辺と `del` の添字（`a[i] = v`、`a[i] += v`、`del a[i]`、`del d[k]`）も、その添字の式の
+//!   id に読み出しと同じ OpImpl を入れる。`x += v` と `s |= t` は文の id（`Stmt::id`）を鍵にする。
 //! - 代入の左辺の添字の式の型は、要素の型。分解の左辺（タプルの式）の型は、右辺の型（タプル・
 //!   リスト・可変長タプル）。
 //! - `print(*x)` の x の型は繰り返せる型（`elem_of` が要素の型を決めた）。
@@ -115,6 +118,8 @@ pub enum OpImpl {
     ListIndex,
     /// 可変長タプルの添字（読み出しだけ）。
     VarTupleIndex,
+    /// 辞書の添字（読み出し・代入・del）。添字の型はキーの型。
+    DictIndex,
     /// リスト同士の `+`。新しいリストを作る。
     ListConcat,
     /// リストと int の `*`。
@@ -125,6 +130,9 @@ pub enum OpImpl {
     ListExtend,
     /// `a *= n`（a はリスト）。その場で繰り返す。文の id に入れる。
     ListRepeatInPlace,
+    /// 集合同士の `|`・`&`・`-`・`^`。二項の式の id では新しい集合を作る。`s |= t` などの文の id
+    /// では、s をその場で変える。
+    SetOp(SetOp),
     Builtin(BuiltinCall),
     /// def した関数の呼び出し。`func` は `Checked::functions` の番号。
     Call {
@@ -134,6 +142,16 @@ pub enum OpImpl {
     SysExit,
     /// メソッドの呼び出し。呼び出しの式の id に入れる。
     Method(MethodCall),
+}
+
+/// 集合の演算。結果の順は判断6（`|` は左の順の後に右にだけある要素、`&` と `-` は左の順、`^` は
+/// 左にだけある要素の後に右にだけある要素）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetOp {
+    Or,
+    And,
+    Sub,
+    Xor,
 }
 
 /// 受け手の型ごとのメソッド。
@@ -161,13 +179,29 @@ pub enum ListMethod {
     Clear,
 }
 
-/// 辞書のメソッド（Task 7 で入れる）。
+/// 辞書のメソッド。`get` はいつも既定値つき（`get(k, d)`）。`pop(k)` と `pop(k, d)` は、引数の
+/// 数で見分ける。`setdefault` はいつも2引数。`keys`・`values`・`items` は Iterator を返す。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DictMethod {}
+pub enum DictMethod {
+    Get,
+    Keys,
+    Values,
+    Items,
+    Pop,
+    Setdefault,
+    Clear,
+    Copy,
+}
 
-/// 集合のメソッド（Task 7 で入れる）。
+/// 集合のメソッド。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SetMethod {}
+pub enum SetMethod {
+    Add,
+    Remove,
+    Discard,
+    Clear,
+    Copy,
+}
 
 /// 文字列のメソッド（Task 10 で入れる）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,7 +223,10 @@ pub enum CmpImpl {
     },
     /// リスト同士・可変長タプル同士（辞書順）。
     Seq,
-    /// 右辺のコンテナか繰り返しの中に左辺があるか。どう調べるかは右辺の型で決める。
+    /// 辞書同士・集合同士の `==`・`!=`（順によらない）。
+    Unordered,
+    /// 右辺のコンテナか繰り返しの中に左辺があるか。どう調べるかは右辺の型で決める（リスト・
+    /// 可変長タプル・決まった長さのタプル・辞書のキー・集合・Iterator）。左辺の型は右辺の要素の型。
     In {
         negate: bool,
     },
@@ -222,6 +259,10 @@ pub enum BuiltinCall {
     LenTuple,
     /// リスト・辞書・集合・可変長タプルの長さ。
     Len,
+    /// 引数のない `set()`。空の集合。
+    Set,
+    /// 引数のない `dict()`。空の辞書。
+    Dict,
     Ord,
     Chr,
     Exit,

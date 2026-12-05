@@ -23,6 +23,13 @@ impl Infer<'_> {
                 self.expr(e);
             }
             StmtKind::Assign { targets, value } => {
+                if targets
+                    .iter()
+                    .all(|t| matches!(t.kind, ExprKind::Tuple(_) | ExprKind::List(_)))
+                {
+                    // 分解の右辺には、繰り返しの値をそのまま置ける。
+                    self.consume(value);
+                }
                 let t = self.expr(value);
                 for target in targets {
                     self.assign(target, &t, Some(value), value.span);
@@ -205,6 +212,9 @@ impl Infer<'_> {
     /// 決め、結果を x の型と単一化する。OpImpl は文の id に書く。型が変わるときの診断は、
     /// 文全体に付ける（v の型ではないので）。
     fn aug_assign(&mut self, s: &Stmt, target: &Expr, op: BinOp, value: &Expr) {
+        // リストへの `+=` は繰り返しの値をそのまま受け取る。ほかの型の代入先なら、繰り返しの値は
+        // 演算の型の誤りになる。
+        self.consume(value);
         if let ExprKind::Subscript(base, index) = &target.kind {
             return self.aug_item(s, target, (base, index), op, value);
         }
@@ -252,8 +262,19 @@ impl Infer<'_> {
         }
     }
 
-    /// 型注釈。`int`・`float`・`bool`・`str`・`None`・`tuple[...]` だけ。
+    /// 型注釈。`int`・`float`・`bool`・`str`・`None`・`tuple[...]`・`list`・`dict`・`set`（要素の型は
+    /// 書いても書かなくてもよい）。辞書のキーと集合の要素の型は、ハッシュできるかをその場で確かめる
+    /// （`hashable_ann`）。
     pub(super) fn ann_type(&mut self, ann: &TypeExpr) -> Option<Type> {
+        let span = type_expr_span(ann);
+        Some(match self.ann_type_inner(ann)? {
+            Type::Dict(k, v) => Type::dict(self.hashable_ann(*k, span), *v),
+            Type::Set(k) => Type::set(self.hashable_ann(*k, span)),
+            t => t,
+        })
+    }
+
+    fn ann_type_inner(&mut self, ann: &TypeExpr) -> Option<Type> {
         match ann {
             TypeExpr::Name(n) => match n.name.as_str() {
                 "int" => Some(Type::Int),
@@ -342,6 +363,7 @@ impl Infer<'_> {
                 Type::Int
             }
             None => {
+                self.consume(iter);
                 let t = self.expr(iter);
                 self.elem_of(&t, iter.span)
             }

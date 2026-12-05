@@ -1,5 +1,6 @@
 //! 型推論。式は expr.rs、文は stmt.rs、関数（def ごとに1つの型）は func.rs、
-//! コンテナのリテラル・添字・代入の左辺は container.rs、メソッドは method.rs。
+//! コンテナのリテラル・添字・代入の左辺は container.rs、メソッドは method.rs、繰り返しの要素の型と
+//! 繰り返しの値の置き場所は iter.rs。
 //!
 //! モジュールを上から順にたどり、式ごとに型を決めて、今たどっているコードの `Body` に書く。
 //! 演算子や組み込み関数の引数の型がその時点でまだ変数なら、制約（`Deferred`）として保留し、
@@ -7,7 +8,7 @@
 //!
 //! 順番：def の引数と戻り値の型、使う関数 → モジュール直下（def の本体は def 文の位置で1回だけ
 //! 検査する）→ `solve`（既定の型を入れ、空のリテラルの要素を int にする。どちらも使う関数と
-//! モジュール直下のコードだけ）→ unresolved。
+//! モジュール直下のコードだけ）→ 繰り返しの値の置き場所（`check_iter_positions`）→ unresolved。
 //!
 //! 診断を出した式の型は「毒」の型変数にする。毒の型を使う演算は診断を重ねず、毒の型が
 //! 最後まで決まらなくても `unresolved` を出さない（1つの誤りに診断は1つ）。
@@ -15,6 +16,7 @@
 mod container;
 mod expr;
 mod func;
+mod iter;
 mod method;
 mod stmt;
 #[cfg(test)]
@@ -43,6 +45,7 @@ pub fn check(module: &Module, src: &SourceFile) -> (Option<Checked>, Vec<Diagnos
     inf.collect_defs(module);
     inf.stmts(&module.body);
     inf.solve(None);
+    inf.check_iter_positions();
     inf.report_unresolved();
     diags.append(&mut inf.diags);
     let mut checked = None;
@@ -123,6 +126,10 @@ pub(super) enum Rule {
     /// それ以外の型は結果のタプルと合わない。どれも決まっていないときに既定の型を入れるなら、
     /// 値を結果のタプルにする。ops には書かない。
     Unpack(usize),
+    /// 辞書のキーか集合の要素の型（引数1つ）が、int・str・bool と、それらのタプル・可変長タプルか。
+    /// 決まっていない部分があれば、決まるまで待つ（決まっている部分がもう使えなければ、すぐに
+    /// unhashable）。ops には書かない。
+    Hashable,
 }
 
 /// 添字をどう使うか。
@@ -200,6 +207,10 @@ pub(super) struct Infer<'a> {
     /// 最後まで到達できる、使う関数の戻り値の型と、本体の最後の文の位置と、本体のコードの slots の
     /// 番号。解き直しが進まなくなったら `fall_off_round` が確かめる。
     pub(super) fall_offs: Vec<(Type, Span, usize)>,
+    /// 繰り返しの値をそのまま受け取る場所に置いた式（iter.rs）。
+    consumed: HashSet<NodeId>,
+    /// 繰り返しの値を作る式（iter.rs）。
+    iter_values: Vec<iter::IterValue>,
 }
 
 impl<'a> Infer<'a> {
@@ -218,6 +229,8 @@ impl<'a> Infer<'a> {
             saw_return: false,
             empty_elems: Vec::new(),
             fall_offs: Vec::new(),
+            consumed: HashSet::new(),
+            iter_values: Vec::new(),
         }
     }
 
@@ -738,7 +751,9 @@ impl<'a> Infer<'a> {
 fn default_arg(rule: &Rule, k: usize, known: Option<&Type>) -> Option<Type> {
     Some(match rule {
         // 分解（`Rule::Unpack`）は `fill_defaults` が入れる。
-        Rule::AndOr | Rule::Method { .. } | Rule::Sortable | Rule::Unpack(_) => return None,
+        Rule::AndOr | Rule::Method { .. } | Rule::Sortable | Rule::Unpack(_) | Rule::Hashable => {
+            return None;
+        }
         // 代入と del の対象は、何にしても誤りになりうるので決めない（読み出しは str にする）。
         Rule::Index(_, Access::Store | Access::Del) if k == 0 => return None,
         Rule::Index(_, Access::Read) if k == 0 => Type::Str,

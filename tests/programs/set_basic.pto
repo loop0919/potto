@@ -1,0 +1,14 @@
+s = {3, 1}
+s.add(2)
+s.add(1)
+print(s, len(s), 2 in s)
+s.discard(3)
+s.remove(1)
+print(s)
+t = {5, 2, 7}
+print(s | t, t & {7, 5}, t - {2}, t ^ {7, 9})
+u = set()
+u |= {4}
+print(u, set() == set(), {1, 2} == {2, 1})
+for x in t:
+    print(x)
