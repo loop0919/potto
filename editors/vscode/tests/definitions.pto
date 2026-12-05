@@ -1,0 +1,31 @@
+# SYNTAX TEST "source.potto" "def, class, calls, decorators"
+def solve(n: int, k=3) -> tuple[int, str]:
+# <--- storage.type.function.potto
+#   ^^^^^ entity.name.function.potto
+#         ^ variable.parameter.function.potto
+#            ^^^ support.type.potto
+#                 ^ variable.parameter.function.potto
+#                   ^ constant.numeric.integer.potto
+#                      ^^ punctuation.separator.annotation.result.potto
+#                         ^^^^^ support.type.potto
+#                                    ^^^ support.type.potto
+@cache
+# <- entity.name.function.decorator.potto
+#^^^^^ entity.name.function.decorator.potto
+class UnionFind:
+# <----- storage.type.class.potto
+#     ^^^^^^^^^ entity.name.type.class.potto
+    self.parent = [-1] * n
+#   ^^^^ variable.language.self.potto
+ans = solve(3) + len(a) + a.count(x)
+#     ^^^^^ entity.name.function.call.potto
+#                ^^^ support.function.builtin.potto
+#                           ^^^^^ entity.name.function.call.potto
+print(max(a), min(b), abs(c))
+# <----- support.function.builtin.potto
+#     ^^^ support.function.builtin.potto
+#             ^^^ support.function.builtin.potto
+#                     ^^^ support.function.builtin.potto
+if x: print(1)
+# <-- keyword.control.flow.potto
+# <-- - entity.name.function.call.potto

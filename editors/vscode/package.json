@@ -1,0 +1,47 @@
+{
+  "name": "potto",
+  "displayName": "potto",
+  "description": "potto（.pto）の色付け",
+  "version": "0.1.0",
+  "publisher": "loop0919",
+  "license": "CC0-1.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/loop0919/potto"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "potto",
+        "aliases": [
+          "potto"
+        ],
+        "extensions": [
+          ".pto"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "potto",
+        "scopeName": "source.potto",
+        "path": "./syntaxes/potto.tmLanguage.json"
+      }
+    ]
+  },
+  "scripts": {
+    "test": "vscode-tmgrammar-test -g syntaxes/potto.tmLanguage.json \"tests/**/*.pto\"",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.0.0",
+    "vscode-tmgrammar-test": "^0.1.3"
+  }
+}

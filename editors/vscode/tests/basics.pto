@@ -1,0 +1,52 @@
+# SYNTAX TEST "source.potto" "keywords, constants, comments, operators"
+x = 1  # note
+#      ^ comment.line.number-sign.potto punctuation.definition.comment.potto
+#        ^^^^ comment.line.number-sign.potto
+# ^ keyword.operator.assignment.potto
+#   ^ constant.numeric.integer.potto
+y = if x > 0: True elif x == 0: None else: False
+#   ^^ keyword.control.flow.potto
+#                  ^^^^ keyword.control.flow.potto
+#                                    ^^^^ keyword.control.flow.potto
+#             ^^^^ constant.language.potto
+#                               ^^^^ constant.language.potto
+#                                          ^^^^^ constant.language.potto
+#                         ^^ keyword.operator.comparison.potto
+#        ^ keyword.operator.comparison.potto
+best = INF
+#      ^^^ constant.language.inf.potto
+while not done and k < n or k in s:
+# <----- keyword.control.flow.potto
+#     ^^^ keyword.operator.logical.potto
+#              ^^^ keyword.operator.logical.potto
+#                        ^^ keyword.operator.logical.potto
+#                             ^^ keyword.operator.logical.potto
+    break
+#   ^^^^^ keyword.control.flow.potto
+q, r = a // b, a % b ** 2
+#        ^^ keyword.operator.arithmetic.potto
+#                ^ keyword.operator.arithmetic.potto
+#                    ^^ keyword.operator.arithmetic.potto
+x += 1; x != y; x <<= 2
+# ^^ keyword.operator.assignment.potto
+#         ^^ keyword.operator.comparison.potto
+#                 ^^^ keyword.operator.assignment.potto
+from collections import deque
+# <---- keyword.control.import.potto
+#                ^^^^^^ keyword.control.import.potto
+#                       ^^^^^ support.type.potto
+global count
+# <------ storage.modifier.declaration.potto
+n = 0xff + 0b101 + 0o17 + 1_000
+#   ^^^^ constant.numeric.hex.potto
+#          ^^^^^ constant.numeric.bin.potto
+#                  ^^^^ constant.numeric.oct.potto
+#                         ^^^^^ constant.numeric.integer.potto
+f = 1.5e-3 + .5 + 2. + 1e9
+#   ^^^^^^ constant.numeric.float.potto
+#            ^^ constant.numeric.float.potto
+#                 ^^ constant.numeric.float.potto
+#                      ^^^ constant.numeric.float.potto
+ａｎｓ = 1
+#     ^ constant.numeric.integer.potto
+# <--- - constant.numeric.integer.potto

@@ -1,0 +1,27 @@
+# SYNTAX TEST "source.potto" "syntax only potto has"
+double = x => x * 2
+#          ^^ storage.type.function.arrow.potto
+#      ^ keyword.operator.assignment.potto
+key = (a, b) => a + b
+#            ^^ storage.type.function.arrow.potto
+for i in range(1, =n):
+# <--- keyword.control.flow.potto
+#        ^^^^^ support.function.builtin.potto
+#                 ^ keyword.control.inclusive.potto
+for i in range(=n, =1, -1):
+#              ^ keyword.control.inclusive.potto
+#                  ^ keyword.control.inclusive.potto
+print(a, sep="", end=x)
+#           ^ keyword.operator.assignment.potto
+#                   ^ keyword.operator.assignment.potto
+input:
+# <----- keyword.control.input.potto
+    n, m: int
+#         ^^^ support.type.potto
+    k: int1
+#      ^^^^ support.type.potto
+s = input()
+#   ^^^^^ support.function.builtin.potto
+#   ^^^^^ - keyword.control.input.potto
+lambda x: x
+# <------ storage.type.function.lambda.potto

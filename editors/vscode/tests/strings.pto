@@ -1,0 +1,28 @@
+# SYNTAX TEST "source.potto" "strings, escapes, f-strings"
+s = "a\nb" + 'c'
+#   ^ string.quoted.double.potto punctuation.definition.string.begin.potto
+#     ^^ string.quoted.double.potto constant.character.escape.potto
+#            ^^^ string.quoted.single.potto
+t = r"\n"
+#   ^ string.quoted.double.raw.potto storage.type.string.potto
+#     ^^ string.quoted.double.raw.potto - constant.character.escape.potto
+u = f"{x + 1:>5d} {{}} {y}"
+#   ^ storage.type.string.potto
+#     ^ meta.interpolation.potto punctuation.section.interpolation.begin.potto
+#      ^ meta.interpolation.potto
+#        ^ meta.interpolation.potto keyword.operator.arithmetic.potto
+#           ^^^^ meta.interpolation.potto constant.other.format-spec.potto
+#               ^ punctuation.section.interpolation.end.potto
+#                 ^^ constant.character.escape.potto
+#                   ^^ constant.character.escape.potto
+#                       ^ meta.interpolation.potto
+v = """line1
+#   ^^^ string.quoted.double.block.potto punctuation.definition.string.begin.potto
+#      ^^^^^ string.quoted.double.block.potto
+line2 # not a comment"""
+# <----- string.quoted.double.block.potto
+#     ^^^^^ string.quoted.double.block.potto - comment.line.number-sign.potto
+w = "open
+#    ^^^^ string.quoted.double.potto
+z = 1
+#   ^ constant.numeric.integer.potto - string.quoted.double.potto

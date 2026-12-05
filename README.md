@@ -51,6 +51,10 @@ sub:
 
 `sub` は WSL 用です。提出用のコードをクリップボードに送ります。
 
+## VSCode
+
+`editors/vscode` に、`.pto` に色を付ける拡張があります。入れ方は [editors/vscode/README.md](editors/vscode/README.md) にあります。
+
 ## まだできないこと
 
 以下は後の計画で対応します。

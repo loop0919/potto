@@ -1,0 +1,776 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "potto",
+  "scopeName": "source.potto",
+  "patterns": [
+    {
+      "include": "#input-block"
+    },
+    {
+      "include": "#decorator"
+    },
+    {
+      "include": "#expression"
+    }
+  ],
+  "repository": {
+    "expression": {
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#def"
+        },
+        {
+          "include": "#class"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#constants"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#arrows"
+        },
+        {
+          "include": "#inclusive"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#builtins"
+        },
+        {
+          "include": "#self"
+        },
+        {
+          "include": "#function-call"
+        },
+        {
+          "include": "#line-continuation"
+        }
+      ]
+    },
+    "comment": {
+      "name": "comment.line.number-sign.potto",
+      "match": "(#).*$",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.comment.potto"
+        }
+      }
+    },
+    "input-block": {
+      "match": "^\\s*(input)\\s*(:)",
+      "captures": {
+        "1": {
+          "name": "keyword.control.input.potto"
+        },
+        "2": {
+          "name": "punctuation.separator.colon.potto"
+        }
+      }
+    },
+    "decorator": {
+      "match": "^\\s*(@)([^\\W\\d]\\w*(?:\\.[^\\W\\d]\\w*)*)",
+      "captures": {
+        "1": {
+          "name": "entity.name.function.decorator.potto"
+        },
+        "2": {
+          "name": "entity.name.function.decorator.potto"
+        }
+      }
+    },
+    "def": {
+      "name": "meta.function.potto",
+      "begin": "\\b(def)\\s+([^\\W\\d]\\w*)\\s*(\\()",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.type.function.potto"
+        },
+        "2": {
+          "name": "entity.name.function.potto"
+        },
+        "3": {
+          "name": "punctuation.definition.parameters.begin.potto"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.parameters.end.potto"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#constants"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "match": "(\\*{1,2})?([^\\W\\d]\\w*)(?=\\s*[:=,)])",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.unpacking.potto"
+            },
+            "2": {
+              "name": "variable.parameter.function.potto"
+            }
+          }
+        },
+        {
+          "include": "#parens"
+        },
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "parens": {
+      "begin": "\\(",
+      "end": "\\)",
+      "patterns": [
+        {
+          "include": "#expression"
+        },
+        {
+          "include": "#parens"
+        }
+      ]
+    },
+    "class": {
+      "match": "\\b(class)\\s+([^\\W\\d]\\w*)",
+      "captures": {
+        "1": {
+          "name": "storage.type.class.potto"
+        },
+        "2": {
+          "name": "entity.name.type.class.potto"
+        }
+      }
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.block.raw.potto meta.fstring.potto",
+          "begin": "((?<!\\w)(?:[rR][fF]|[fF][rR]))(\\\"\\\"\\\")",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(\\\"\\\"\\\")",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            },
+            {
+              "include": "#fstring-braces"
+            },
+            {
+              "include": "#fstring-interpolation"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.block.raw.potto meta.fstring.potto",
+          "begin": "((?<!\\w)(?:[rR][fF]|[fF][rR]))(''')",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(''')",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            },
+            {
+              "include": "#fstring-braces"
+            },
+            {
+              "include": "#fstring-interpolation"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.raw.potto meta.fstring.potto",
+          "begin": "((?<!\\w)(?:[rR][fF]|[fF][rR]))(\\\")",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(\\\")|((?<!\\\\)\\n)",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            },
+            {
+              "include": "#fstring-braces"
+            },
+            {
+              "include": "#fstring-interpolation"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.raw.potto meta.fstring.potto",
+          "begin": "((?<!\\w)(?:[rR][fF]|[fF][rR]))(')",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(')|((?<!\\\\)\\n)",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            },
+            {
+              "include": "#fstring-braces"
+            },
+            {
+              "include": "#fstring-interpolation"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.block.potto meta.fstring.potto",
+          "begin": "((?<!\\w)[fF])(\\\"\\\"\\\")",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(\\\"\\\"\\\")",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escape"
+            },
+            {
+              "include": "#fstring-braces"
+            },
+            {
+              "include": "#fstring-interpolation"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.block.potto meta.fstring.potto",
+          "begin": "((?<!\\w)[fF])(''')",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(''')",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escape"
+            },
+            {
+              "include": "#fstring-braces"
+            },
+            {
+              "include": "#fstring-interpolation"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.potto meta.fstring.potto",
+          "begin": "((?<!\\w)[fF])(\\\")",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(\\\")|((?<!\\\\)\\n)",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escape"
+            },
+            {
+              "include": "#fstring-braces"
+            },
+            {
+              "include": "#fstring-interpolation"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.potto meta.fstring.potto",
+          "begin": "((?<!\\w)[fF])(')",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(')|((?<!\\\\)\\n)",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escape"
+            },
+            {
+              "include": "#fstring-braces"
+            },
+            {
+              "include": "#fstring-interpolation"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.block.raw.potto",
+          "begin": "((?<!\\w)(?:[rR][bB]?|[bB][rR]))(\\\"\\\"\\\")",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(\\\"\\\"\\\")",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.block.raw.potto",
+          "begin": "((?<!\\w)(?:[rR][bB]?|[bB][rR]))(''')",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(''')",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.raw.potto",
+          "begin": "((?<!\\w)(?:[rR][bB]?|[bB][rR]))(\\\")",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(\\\")|((?<!\\\\)\\n)",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.raw.potto",
+          "begin": "((?<!\\w)(?:[rR][bB]?|[bB][rR]))(')",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(')|((?<!\\\\)\\n)",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.block.potto",
+          "begin": "((?<!\\w)[uUbB])?(\\\"\\\"\\\")",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(\\\"\\\"\\\")",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escape"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.block.potto",
+          "begin": "((?<!\\w)[uUbB])?(''')",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(''')",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escape"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.potto",
+          "begin": "((?<!\\w)[uUbB])?(\\\")",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(\\\")|((?<!\\\\)\\n)",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escape"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.potto",
+          "begin": "((?<!\\w)[uUbB])?(')",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.potto"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.potto"
+            }
+          },
+          "end": "(')|((?<!\\\\)\\n)",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.potto"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escape"
+            }
+          ]
+        }
+      ]
+    },
+    "escape": {
+      "name": "constant.character.escape.potto",
+      "match": "\\\\(?:[\\\\'\\\"abfnrtv\\n]|[0-7]{1,3}|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|N\\{[^}]*\\})"
+    },
+    "fstring-braces": {
+      "name": "constant.character.escape.potto",
+      "match": "\\{\\{|\\}\\}"
+    },
+    "fstring-interpolation": {
+      "name": "meta.interpolation.potto meta.embedded.inline.potto",
+      "begin": "\\{",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.interpolation.begin.potto punctuation.definition.template-expression.begin.potto"
+        }
+      },
+      "end": "(\\})|(?=\\n)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.section.interpolation.end.potto punctuation.definition.template-expression.end.potto"
+        }
+      },
+      "patterns": [
+        {
+          "name": "storage.type.format.potto",
+          "match": "![rsa](?=[:}])"
+        },
+        {
+          "name": "constant.other.format-spec.potto constant.character.format.placeholder.other.potto",
+          "match": ":(?:[^{}]?[<>=^])?[+\\- ]?#?0?\\d*[,_]?(?:\\.\\d+)?[bcdeEfFgGnosxX%]?(?=\\})"
+        },
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.potto",
+          "match": "\\b0[xX](?:_?[0-9a-fA-F])+\\b"
+        },
+        {
+          "name": "constant.numeric.bin.potto",
+          "match": "\\b0[bB](?:_?[01])+\\b"
+        },
+        {
+          "name": "constant.numeric.oct.potto",
+          "match": "\\b0[oO](?:_?[0-7])+\\b"
+        },
+        {
+          "name": "constant.numeric.float.potto",
+          "match": "(?<![\\w.])(?:(?:\\d(?:_?\\d)*\\.(?:\\d(?:_?\\d)*)?|\\.\\d(?:_?\\d)*)(?:[eE][+-]?\\d(?:_?\\d)*)?|\\d(?:_?\\d)*[eE][+-]?\\d(?:_?\\d)*)(?![\\w.])"
+        },
+        {
+          "name": "constant.numeric.integer.potto",
+          "match": "(?<![\\w.])\\d(?:_?\\d)*(?![\\w.])"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.potto",
+          "match": "\\b(?:True|False|None)\\b"
+        },
+        {
+          "name": "constant.language.inf.potto",
+          "match": "\\bINF\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.flow.potto",
+          "match": "\\b(?:if|elif|else|for|while|break|continue|return|pass|try|except|finally|with|yield|raise|await|async|assert|del)\\b"
+        },
+        {
+          "name": "keyword.control.import.potto",
+          "match": "\\b(?:import|from|as)\\b"
+        },
+        {
+          "name": "keyword.operator.logical.potto",
+          "match": "\\b(?:and|or|not|in|is)\\b"
+        },
+        {
+          "name": "storage.modifier.declaration.potto",
+          "match": "\\b(?:global|nonlocal)\\b"
+        },
+        {
+          "name": "storage.type.function.lambda.potto",
+          "match": "\\blambda\\b"
+        },
+        {
+          "name": "storage.type.function.potto",
+          "match": "\\bdef\\b"
+        },
+        {
+          "name": "storage.type.class.potto",
+          "match": "\\bclass\\b"
+        }
+      ]
+    },
+    "arrows": {
+      "patterns": [
+        {
+          "name": "storage.type.function.arrow.potto",
+          "match": "=>"
+        },
+        {
+          "name": "punctuation.separator.annotation.result.potto",
+          "match": "->"
+        }
+      ]
+    },
+    "inclusive": {
+      "match": "([(,])\\s*(=)(?![=>])",
+      "captures": {
+        "2": {
+          "name": "keyword.control.inclusive.potto"
+        }
+      }
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.assignment.potto",
+          "match": "\\*\\*=|//=|<<=|>>=|[-+*/%&|^@]=|:="
+        },
+        {
+          "name": "keyword.operator.comparison.potto",
+          "match": "==|!=|<=|>="
+        },
+        {
+          "name": "keyword.operator.bitwise.potto",
+          "match": "<<|>>"
+        },
+        {
+          "name": "keyword.operator.assignment.potto",
+          "match": "="
+        },
+        {
+          "name": "keyword.operator.comparison.potto",
+          "match": "<|>"
+        },
+        {
+          "name": "keyword.operator.arithmetic.potto",
+          "match": "\\*\\*|//|[-+*/%@]"
+        },
+        {
+          "name": "keyword.operator.bitwise.potto",
+          "match": "[&|^~]"
+        }
+      ]
+    },
+    "types": {
+      "name": "support.type.potto",
+      "match": "\\b(?:int1|int|float|str|bool|list|tuple|dict|set|frozenset|deque|Heap|SortedSet|SortedMultiset|defaultdict|Counter|object)\\b"
+    },
+    "builtins": {
+      "name": "support.function.builtin.potto",
+      "match": "\\b(?:print|input|exit|len|range|abs|min|max|sum|pow|divmod|ord|chr|sorted|reversed|enumerate|zip|map|filter|any|all|round|isinstance|iter|next|hash|repr|hex|oct|bin|format)\\b(?=\\s*\\()"
+    },
+    "self": {
+      "name": "variable.language.self.potto",
+      "match": "\\bself\\b"
+    },
+    "function-call": {
+      "match": "\\b([^\\W\\d]\\w*)\\s*(?=\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.function.call.potto"
+        }
+      }
+    },
+    "line-continuation": {
+      "name": "punctuation.separator.continuation.line.potto",
+      "match": "\\\\$"
+    }
+  }
+}
