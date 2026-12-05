@@ -32,6 +32,12 @@ pub fn local_before_assign(name: &str, line: usize) -> String {
 pub fn local_before_assign_help(name: &str) -> String {
     format!("外の {name} を書き換えるなら、関数の先頭に global {name} と書いてください")
 }
+pub fn lambda_later(name: &str) -> String {
+    format!("無名関数の中では、後で代入する {name} は使えません")
+}
+pub fn lambda_later_help() -> String {
+    "再帰には def を使ってください".to_string()
+}
 pub fn type_mismatch(expected: &str, actual: &str) -> String {
     format!("型が合いません：{expected} と {actual}")
 }
@@ -447,6 +453,10 @@ mod tests {
             "ジェネレータ式の値は、for や sum などにそのまま渡してください"
         );
         assert_eq!(func_escape(), "関数の値をここには入れられません");
+        assert_eq!(
+            lambda_later("fib"),
+            "無名関数の中では、後で代入する fib は使えません"
+        );
         // what が ASCII の文字で終わるときだけ、あとに空白を入れる。
         assert_eq!(unsupported("リスト"), "リストにはまだ対応していません");
         assert_eq!(unsupported("f 文字列"), "f 文字列にはまだ対応していません");

@@ -62,6 +62,13 @@ pub struct Resolution {
 pub fn resolve(module: &Module, src: &SourceFile) -> (Resolution, Vec<Diagnostic>) {
     let mut r = Resolver::new(src);
     r.collect_defs(&module.body);
+    let mut assigned = Vec::new();
+    collect_assigned(&module.body, &mut assigned, &mut HashSet::new());
+    r.module_assigned = assigned
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| !r.def_names.contains_key(name))
+        .collect();
     r.stmts(&module.body);
     r.module_block = r.block_locals();
     r.module_top = std::mem::take(&mut r.cx.scopes[0].names);
@@ -129,6 +136,8 @@ struct Cx {
     locals: HashMap<String, Span>,
     /// def の本体で global と書いた名前。
     globals: HashSet<String>,
+    /// 無名関数の中で、後で代入する名前として診断を出した名前（名前ごとに1つ）。
+    lambda_later: HashSet<String>,
 }
 
 impl Cx {
@@ -140,6 +149,7 @@ impl Cx {
             poison: HashSet::new(),
             locals: HashMap::new(),
             globals: HashSet::new(),
+            lambda_later: HashSet::new(),
         }
     }
 }
@@ -179,6 +189,10 @@ struct Resolver<'a> {
     module_block: HashMap<String, (&'static str, Span)>,
     pending_defs: Vec<(NodeId, &'a FuncDef)>,
     module_globals: Vec<&'a Ident>,
+    /// モジュールのどこかで代入する名前（def の名前を除く）。
+    module_assigned: HashSet<String>,
+    /// たどっている無名関数の深さ。
+    lambda_depth: usize,
     cx: Cx,
 }
 
@@ -199,6 +213,8 @@ impl<'a> Resolver<'a> {
             module_block: HashMap::new(),
             pending_defs: Vec::new(),
             module_globals: Vec::new(),
+            module_assigned: HashSet::new(),
+            lambda_depth: 0,
             cx: Cx::new(Owner::Module),
         }
     }
@@ -378,6 +394,16 @@ impl<'a> Resolver<'a> {
             self.report_gone(name, g, span);
             return None;
         }
+        // 無名関数の中で、後で（またはこの文で）代入する名前。Python では呼んだときの値を読むが、
+        // 生成する C++ のラムダは、まだない変数を取り込めない。
+        if self.lambda_depth > 0 && self.assigned_here(name) && !self.cx.poison.contains(name) {
+            if self.cx.lambda_later.insert(name.to_string()) {
+                let d =
+                    Diagnostic::error(msg::lambda_later(name), span).help(msg::lambda_later_help());
+                self.diags.push(d);
+            }
+            return None;
+        }
         if let Some(&first) = self.cx.locals.get(name) {
             self.report_local(name, first, span);
             return None;
@@ -414,6 +440,14 @@ impl<'a> Resolver<'a> {
         }
         self.error(msg::undefined(name), span);
         None
+    }
+
+    /// name を今のコード（モジュール直下か def の本体）のどこかで代入するか。
+    fn assigned_here(&self, name: &str) -> bool {
+        match self.cx.owner {
+            Owner::Module => self.module_assigned.contains(name),
+            Owner::Def(_) => self.cx.locals.contains_key(name),
+        }
     }
 
     fn report_gone(&mut self, name: &str, g: Gone, span: Span) {
@@ -783,7 +817,9 @@ impl<'a> Resolver<'a> {
             ExprKind::Lambda { params, body } => {
                 self.push(ScopeKind::Expr);
                 self.params(params.iter());
+                self.lambda_depth += 1;
                 self.expr(body);
+                self.lambda_depth -= 1;
                 self.pop();
             }
             ExprKind::Call { func, args } => {
@@ -1567,6 +1603,51 @@ mod tests {
                 "def f():\n  for i in range(2):\n    pass\n  return n\nn = 1\nfor q in range(2):\n  pass\n"
             ),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn lambda_reads_name_assigned_later() {
+        // 無名関数の中で、後で（またはこの文で）代入する名前を読む。名前ごとに診断は1つ。
+        let fact = |name: &str| {
+            vec![format!(
+                "無名関数の中では、後で代入する {name} は使えません"
+            )]
+        };
+        assert_eq!(
+            errs("fact = n => if n == 0: 1 else: n * fact(n - 1)\nprint(fact(5))\n"),
+            fact("fact")
+        );
+        assert_eq!(
+            errs(
+                "def h():\n    fib = n => if n < 2: n else: fib(n - 1) + fib(n - 2)\n    return fib(10)\nprint(h())\n"
+            ),
+            fact("fib")
+        );
+        assert_eq!(errs("g = x => x + k\nk = 3\nprint(g(1))\n"), fact("k"));
+        assert_eq!(
+            errs("def h():\n    g = x => x + k\n    k = 3\n    return g(1)\nprint(h())\n"),
+            fact("k")
+        );
+        assert_eq!(
+            errs("for i in range(2):\n    g = x => x + k\n    k = i\n    print(g(1))\n"),
+            fact("k")
+        );
+        // 前に代入した名前と、def の中から読むモジュールの変数（後で代入してよい）は読める。
+        assert_eq!(
+            errs("k = 1\ng = x => x + k\nk = 2\nprint(g(1))\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errs("def h():\n    return (x => x + k)(1)\nk = 3\nprint(h())\n"),
+            Vec::<String>::new()
+        );
+        // 無名関数の外と、どこでも代入しない名前は、これまでどおり。
+        assert_eq!(errs("print(k)\nk = 3\n"), vec!["k は定義されていません"]);
+        assert_eq!(errs("g = x => x + z\n"), vec!["z は定義されていません"]);
+        assert_eq!(
+            errs("def h():\n    print(n)\n    n = 5\nh()\n"),
+            vec!["n はこの関数の変数です（3行目で代入しています）"]
         );
     }
 
