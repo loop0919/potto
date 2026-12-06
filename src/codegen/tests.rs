@@ -294,19 +294,40 @@ fn print_copies_args_only_when_user_str_runs() {
 }
 
 #[test]
-fn print_star_collects_only_when_user_code_runs() {
+fn print_star_collects_lazy_iterators() {
     let f = "def f(x):\n  print(x)\n  return x\n";
-    // 回すと def した関数が動く * は、表示の前にリストに集める。
+    // range 以外の繰り返しの値の * は、表示の前にリストに集める。
     let cpp = build(&format!("{f}a = [1]\nprint(*map(f, a))\n"));
     assert!(
         cpp.contains("({ pt::List<pt::i64> t_2{}; { auto t_3 = pt::map_iter(")
             && cpp.contains("while (t_3.next(t_4)) { t_2.append(t_4); } } bool t_5 = true;"),
         "{cpp}"
     );
-    // 本体で print を呼ぶ無名関数も同じ。
     let cpp = build("a = [1]\nprint(*map(x => print(x), a))\n");
     assert!(cpp.contains("({ pt::List<pt::None> t_1{};"), "{cpp}");
-    // ジェネレータ式は、いつも pt::to_list で集める。
+    // 利用者のコードを呼ばない map・zip・enumerate・reversed・keys も集める。
+    for (src, want) in [
+        ("print(*map(str, a))", "({ pt::List<pt::Str> t_2{};"),
+        ("print(*map(x => x + 1, a))", "({ pt::List<pt::i64> t_1{};"),
+        ("print(*map(int, [\"1\"]))", "({ pt::List<pt::i64> t_"),
+        (
+            "print(*zip(a, a))",
+            "({ pt::List<std::tuple<pt::i64, pt::i64>> t_1{};",
+        ),
+        (
+            "print(*enumerate(a))",
+            "({ pt::List<std::tuple<pt::i64, pt::i64>> t_1{};",
+        ),
+        ("print(*reversed(a))", "({ pt::List<pt::i64> t_1{};"),
+        ("print(*{1: 2}.keys())", "({ pt::List<pt::i64> t_"),
+    ] {
+        let cpp = build(&format!("a = [1]\n{src}\n"));
+        assert!(
+            cpp.contains(want) && cpp.contains(".append("),
+            "{src}: {cpp}"
+        );
+    }
+    // ジェネレータ式は pt::to_list で集める。
     let cpp = build("a = [1]\nprint(*(x + 1 for x in a))\n");
     assert!(
         cpp.contains(
@@ -314,15 +335,16 @@ fn print_star_collects_only_when_user_code_runs() {
         ) && cpp.contains("bool t_6 = true; { auto t_7 = pt::iter(t_5);"),
         "{cpp}"
     );
-    // 組み込み関数と、利用者のコードを呼ばない無名関数を渡す map は、今までどおり表示しながら回す。
+    // リストと range の * は、今までどおり表示しながら回す。
     for src in [
-        "a = [1]\nprint(*map(str, a))\n",
-        "a = [1]\nprint(*map(x => x + 1, a))\n",
-        "a = [1]\nprint(*zip(a, a))\nprint(*enumerate(a))\nprint(*range(3))\nprint(*a)\n",
+        "print(*a)",
+        "print(*range(3))",
+        "print(*reversed(range(3)))",
     ] {
-        let cpp = build(src);
+        let cpp = build(&format!("a = [1]\n{src}\n"));
         assert!(!cpp.contains(".append("), "{src}: {cpp}");
         assert!(!cpp.contains("pt::to_list("), "{src}: {cpp}");
+        assert!(!cpp.contains(".copy()"), "{src}: {cpp}");
     }
 }
 

@@ -27,7 +27,7 @@ use super::names::{UNUSED, cpp_type, int_lit, str_lit};
 use super::stmt::RangeBounds;
 use super::value::one_arg;
 use super::{Gen, Mode};
-use crate::sema::checked::BuiltinCall;
+use crate::sema::checked::{BuiltinCall, OpImpl};
 use crate::sema::types::Type;
 use crate::syntax::ast::*;
 
@@ -402,10 +402,11 @@ impl<'a> Gen<'a> {
     /// 1つずつ sep をはさんで出す。値を返さない C++ の式を返す。`runs_user` は、表示の途中で利用者の
     /// コード（`__str__`・`__repr__`）が動きうるか（expr.rs の `print`）。動くなら、Python と同じく表示の前に
     /// `*x` をすべて並べ（リスト・辞書・集合はコピーする）、ほかの引数も一時変数に持つ。
-    /// 作って回すと利用者のコードか print が動く繰り返しの値（`*map(f, a)`。`iter_runs_user`）も、Python と同じく
-    /// 表示を始める前にその位置ですべて並べる（f の表示が先にすべて出る）。ジェネレータ式は受け取る関数にしか
-    /// 回せないので、いつも `pt::to_list` でリストに集める。ほかの `*x`（リスト・range・`map(int, a)` など）は、
-    /// 後の引数が変えうるときだけ並べ、そうでなければ表示しながら回す。
+    /// range 以外の繰り返しの値の `*x`（`map`・`filter`・`zip`・`enumerate`・`reversed`・`d.keys()`・
+    /// ジェネレータ式）は、Python と同じく、いつも表示を始める前にその位置でリストに集める（回す途中の
+    /// 表示・実行時エラー・終了が、表示より先に起きる）。ジェネレータ式は受け取る関数にしか回せないので
+    /// `pt::to_list` で集める。ほかの `*x`（リスト・タプル・文字列・辞書・集合・range）は、後の引数が
+    /// 変えうるときだけ並べ、そうでなければ表示しながら回す。
     pub(super) fn print_star(&mut self, args: &[Arg], runs_user: bool) -> String {
         let has_call = runs_user || args.iter().any(|a| self.calls_user(arg_expr(a)));
         let effect: Vec<bool> = args
@@ -426,10 +427,16 @@ impl<'a> Gen<'a> {
                     continue;
                 }
                 let star = matches!(a, Arg::Star(_));
-                // 後の引数の評価か表示が x を変えうるか、x を回すと利用者のコードが動くなら、その場で並べた値
+                // 後の引数の評価か表示が x を変えうるか、x が range 以外の繰り返しの値なら、その場で並べた値
                 // （複製）を持つ。
-                let runs = star && matches!(ty, Type::Iter(_)) && g.iter_runs_user(x);
-                let later = runs_user || runs || effect[i + 1..].iter().any(|&e| e);
+                let range = matches!(
+                    g.body.ops.get(&x.id),
+                    Some(OpImpl::Builtin(
+                        BuiltinCall::Range | BuiltinCall::ReversedRange
+                    ))
+                );
+                let lazy = star && matches!(ty, Type::Iter(_)) && !range;
+                let later = runs_user || lazy || effect[i + 1..].iter().any(|&e| e);
                 let (value, ty) = match ty {
                     Type::Iter(elem) if star && matches!(x.kind, ExprKind::GenExp { .. }) => {
                         let (t, list) = (g.temp(), Type::list((**elem).clone()));

@@ -52,5 +52,5 @@ ps = [P(1), P(2)]
 print(*map(str, ps))
 print(*(str(p) for p in ps), sep="/")
 
-# 利用者のコードが動かない * は、そのまま回す。
+# 利用者のコードが動かない *（map・zip は集めてから、range とリストは表示しながら回す）。
 print(*map(int, ["4", "5"]), *range(2), *zip(a, "ab"), *a)

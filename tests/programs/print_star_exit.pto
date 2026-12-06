@@ -1,0 +1,7 @@
+# print(*x) の x を回す途中で終了したら、Python と同じく、その print は何も表示しない。無名関数は potto の
+# 書き方（x => e）なので、期待する出力は .out に書く（Python の lambda に置き換えて作った）。
+import sys
+
+a = [1, 2]
+print("before")
+print("a", *map(x => sys.exit(0), a))
