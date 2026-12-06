@@ -67,12 +67,8 @@ impl<'a> Gen<'a> {
                 continue;
             }
             let h = self.handle(i);
-            let wrote = |name: &str| {
-                self.checked.res.classes[i]
-                    .methods
-                    .iter()
-                    .any(|(n, _)| n == name)
-            };
+            let res = &self.checked.res.classes[i];
+            let wrote = |name: &str| res.wrote(name);
             let call = |name: &str| {
                 c.specials
                     .iter()
@@ -85,7 +81,8 @@ impl<'a> Gen<'a> {
                 None => "return a.same(b);".to_string(),
             };
             out.push((format!("bool pt_eq(const {h}& a, const {h}& b)"), eq));
-            if wrote("__hash__") || !wrote("__eq__") {
+            // 型検査と同じ決まり（`ClassRes::hashable`）。
+            if res.hashable() {
                 let hash = match call("__hash__") {
                     Some(f) => format!("return pt::hash(pt::i64{{{f}(x)}});"),
                     None if wrote("__hash__") => unset("(void)x; "),

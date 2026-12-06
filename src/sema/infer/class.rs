@@ -235,17 +235,15 @@ impl<'a> Infer<'a> {
     }
 
     /// クラス c に特殊メソッド name を書いたか。名前解決が断ったもの（書けないデコレータなど）も、診断を
-    /// 重ねないように、書いたとする。
+    /// 重ねないように、書いたとする。型注釈はクラスの表を作る途中でも読むので、表を作る順によらない
+    /// 名前解決の表を見る。
     pub(super) fn has_special(&self, c: usize, name: &str) -> bool {
-        self.classes[c]
-            .as_ref()
-            .is_some_and(|k| k.method(name).is_some() || k.bad_methods.contains(name))
+        self.res.classes[c].wrote(name)
     }
 
-    /// クラス c のオブジェクトを辞書のキーや集合の要素にできるか：`__hash__` を書いたか、`__eq__` を書いて
-    /// いない（同じオブジェクトかどうかで引く）か。
+    /// クラス c のオブジェクトを辞書のキーや集合の要素にできるか（`ClassRes::hashable`。生成も同じ決まりを読む）。
     pub(super) fn class_hashable(&self, c: usize) -> bool {
-        self.has_special(c, "__hash__") || !self.has_special(c, "__eq__")
+        self.res.classes[c].hashable()
     }
 
     /// 使う def・入れ子の def・メソッド（判断8）。使うクラスを `used_classes` に入れる。
@@ -1310,6 +1308,42 @@ mod tests {
                 "class V:\n  def __init__(self, x):\n    self.x = x\n  def __mul__(self, k):\n    return V(self.x * k)\nprint((V(2) * 3).x)\nprint((3 * V(2)).x)\n"
             ),
             vec!["* は int と V の組み合わせに使えません"]
+        );
+    }
+
+    /// 辞書のキーや集合の要素にできるかは、クラスの表を作る順によらない（型注釈は表を作る途中でも読む）。
+    #[test]
+    fn hashability_ignores_class_order() {
+        let e = "class E:\n  def __init__(self):\n    self.v = 0\n  def __eq__(self, o):\n    return True\n";
+        let bad = vec!["E は辞書のキーや集合の要素にできません"];
+        // 自分のメソッドの型注釈（集合を作らないので、型注釈のほかに断る所がない）。
+        assert_eq!(
+            errs(&format!(
+                "{e}  def make(self) -> set[E]:\n    while True:\n      pass\nprint(E() in E().make())\n"
+            )),
+            bad
+        );
+        // クラスより前の def と、前のクラスのメソッドの型注釈（使わない def とメソッドの型注釈も確かめる）。
+        assert_eq!(
+            errs(&format!(
+                "def f(s: set[E]) -> int:\n  return len(s)\n{e}print(E().v)\n"
+            )),
+            bad
+        );
+        assert_eq!(
+            errs(&format!(
+                "class A:\n  def __init__(self):\n    self.n = 0\n  def g(self, d: dict[E, int]) -> int:\n    return len(d)\n{e}print(A().n, E().v)\n"
+            )),
+            bad
+        );
+        // __hash__ を書いたクラスと、__eq__ を書いていないクラスは、後ろにあってもキーにできる。
+        let h = "class H:\n  def __init__(self):\n    self.v = 0\n  def __eq__(self, o):\n    return True\n  def __hash__(self):\n    return 0\n";
+        let q = "class Q:\n  def __init__(self):\n    self.v = 0\n";
+        assert_eq!(
+            errs(&format!(
+                "def f(s: set[H], t: set[Q]) -> int:\n  return len(s) + len(t)\n{h}{q}print(f(set(), set()))\n"
+            )),
+            Vec::<String>::new()
         );
     }
 

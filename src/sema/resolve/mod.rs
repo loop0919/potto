@@ -94,6 +94,20 @@ pub struct ClassRes {
     pub methods: Vec<(String, NodeId)>,
 }
 
+impl ClassRes {
+    /// メソッド name を書いたか。名前解決が断ったもの（書けないデコレータなど）も含む。
+    pub fn wrote(&self, name: &str) -> bool {
+        self.methods.iter().any(|(n, _)| n == name)
+    }
+
+    /// オブジェクトを辞書のキーや集合の要素にできるか：`__hash__` を書いたか、`__eq__` を書いていない
+    /// （同じオブジェクトかどうかで引く）か。型検査と生成の両方がこれを読む。型検査はクラスの表を作る
+    /// 途中でも型注釈を読むので、表ではなくこちらを見る。
+    pub fn hashable(&self) -> bool {
+        self.wrote("__hash__") || !self.wrote("__eq__")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldRes {
     pub name: String,
