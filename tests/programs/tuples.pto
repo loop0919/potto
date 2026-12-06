@@ -4,7 +4,7 @@ a, b = b, a
 print(a, b)
 q, r = divmod(17, 5)
 print(q, r, divmod(-17, 5), divmod(17, -5), divmod(7.5, 2), divmod(-7.5, 2), divmod(7, 2.0))
-t = (1, "a", 2.5, True, None)
+t = (1, "a", 2.5, True)
 print(t)
 print((1,), (), ((1, 2), "x"), ("it's", 'a"b', "c\n"))
 print((1, 2) + (3,), (1, 2) == (1, 2), (1, 2) != (2, 1), () + ())

@@ -89,8 +89,7 @@ print(a)
 
 # 値を返さないメソッドの値は None
 print(a.append(1))
-x = a.sort()
-print(x, a)
+print(a.sort(), a)
 print(*[])
 print(*[], sep=",")
 e = []

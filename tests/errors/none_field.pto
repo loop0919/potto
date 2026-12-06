@@ -1,0 +1,7 @@
+class T:
+    def __init__(self):
+        self.left = None
+
+
+t = T()
+t.left = T()

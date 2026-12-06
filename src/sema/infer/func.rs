@@ -958,11 +958,12 @@ mod tests {
             funcs("def f(x):\n    if x > 0:\n        return\n    print(x)\nf(1)\n"),
             "f(int) -> None"
         );
+        // 要素の型も None になるので、引数と変数に入れられない。
         assert_eq!(
-            types(
+            errs(
                 "def first(a):\n    if len(a) > 0:\n        return a[0]\nx = []\nprint(first(x))\n"
             ),
-            "x: list[None]"
+            vec![crate::msg::none_value(); 2]
         );
     }
 
@@ -1019,8 +1020,13 @@ mod tests {
             "t(tuple[int, str]) -> str"
         );
         assert_eq!(
-            funcs("def n(x=-1, y=-2.5, z=None, b=True):\n  return x * y\nprint(n())\n"),
-            "n(int, float, None, bool) -> float"
+            funcs("def n(x=-1, y=-2.5, b=True):\n  return x * y\nprint(n())\n"),
+            "n(int, float, bool) -> float"
+        );
+        // 既定値の None は、引数に None を入れることになるので使えない（none.rs）。
+        assert_eq!(
+            errs("def n(z=None):\n  return 1\nprint(n())\n"),
+            vec![crate::msg::none_value()]
         );
         assert_eq!(
             funcs("def t(p=((1, -2), \"a\")):\n  return p[0][1]\nprint(t())\n"),
@@ -1311,7 +1317,11 @@ mod tests {
             ),
             "main() -> None"
         );
-        assert_eq!(types("def no():\n  exit()\nx = no()\n"), "x: None");
+        assert_eq!(
+            errs("def no():\n  exit()\nx = no()\n"),
+            vec![crate::msg::none_value()]
+        );
+        assert_eq!(types("def no():\n  exit()\nprint(no())\n"), "");
         // 再帰（相互再帰）で呼んでも決まる。
         assert_eq!(
             funcs("def no(n):\n  if n > 0:\n    no(n - 1)\n  exit()\nno(3)\n"),

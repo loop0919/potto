@@ -302,6 +302,14 @@ pub fn class_lt_help() -> String {
 pub fn is_help() -> String {
     "is は同じクラスのオブジェクトどうしにだけ使えます".to_string()
 }
+/// None を変数・引数・フィールドに入れた。
+pub fn none_value() -> String {
+    "None は変数やフィールドに入れられません".to_string()
+}
+/// `none_value` と `is None` のヒント。
+pub fn none_value_help() -> String {
+    "第1段階の potto では、None は値を返さない関数の戻り値としてだけ使えます".to_string()
+}
 /// potto がパニックした（potto の不具合）。2行目に、パニックの文言と起きた場所。
 pub fn internal_panic(message: &str, location: Option<&str>) -> String {
     match location {

@@ -111,7 +111,7 @@ def flip(p):
     return p[1], p[0]
 
 
-print(swap((1, 2)), swap(swap((3, 4))), flip((2.5, None)))
+print(swap((1, 2)), swap(swap((3, 4))), flip((2.5, "n")))
 
 
 def area(w: int, h: int = 3) -> int:
@@ -121,7 +121,7 @@ def area(w: int, h: int = 3) -> int:
 print(area(2), area(2, 5), area(h=4, w=1))
 
 
-def defaults(a=-1, b=-2.5, c=(1, "t"), d=None, e=True):
+def defaults(a=-1, b=-2.5, c=(1, "t"), d="n", e=True):
     return a, b, c, d, e
 
 
@@ -143,8 +143,7 @@ def shout():
 
 
 shout()
-x = shout()
-print(x)
+print(shout())
 
 total = 0
 

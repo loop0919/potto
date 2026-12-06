@@ -2,6 +2,7 @@
 
 use super::expr::{Allow, CallArgs};
 use super::iter::{GenPlace, unpacked_elems};
+use super::none::NoneTaint;
 use super::{Infer, Rule};
 use crate::diag::Diagnostic;
 use crate::msg;
@@ -129,7 +130,8 @@ impl Infer<'_> {
         // 両側の決まっていない部分（無名関数の引数など）に、unresolved を重ねない。
         self.mark_poison(vt);
         self.mark_poison(t);
-        if quiet {
+        // None が関わる誤りは、type_change でなく none_value だけを出す（none.rs）。
+        if quiet || self.note_none_clash(&err, NoneTaint::Var(v, at)) {
             return;
         }
         let info = &self.res.vars[v.0 as usize];

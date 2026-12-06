@@ -39,6 +39,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use super::expr::{Allow, CallArgs};
 use super::func::{Callee, DefInfo, DefaultValue, keyword_span};
 use super::method::MethodArgs;
+use super::none::NoneTaint;
 use super::{Impl, Infer, Outcome, Rule, has_var};
 use crate::diag::Diagnostic;
 use crate::msg;
@@ -628,6 +629,9 @@ impl<'a> Infer<'a> {
                     match self.store.unify(&t, v, *at) {
                         Ok(()) => Outcome::Done(t, Impl::None),
                         Err(err) => {
+                            if self.note_none_clash(&err, NoneTaint::Field(c, name.to_string())) {
+                                return Outcome::Silent;
+                            }
                             let origin = self.store.origin(&t);
                             let d = self.mismatch_diag(&err.left, &err.right, *at, origin);
                             Outcome::Fail(d)

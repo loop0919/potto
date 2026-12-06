@@ -439,8 +439,8 @@ fn list_errors() {
         vec!["[] は list[int] と str の組み合わせに使えません"]
     );
     assert_eq!(
-        errs("a = [None]\nb = a < a\n"),
-        vec!["< は list[None] と list[None] の組み合わせに使えません"]
+        errs("a = [{1}]\nb = a < a\n"),
+        vec!["< は list[set[int]] と list[set[int]] の組み合わせに使えません"]
     );
     assert_eq!(
         errs("a = [1]\nb = \"x\" in a\n"),
@@ -692,10 +692,10 @@ fn tuple_and_str_compare() {
         errs("b = 1 in \"abc\"\n"),
         vec!["in は int と str の組み合わせに使えません"]
     );
-    // is は同じクラスのオブジェクトどうしだけ（計画3の判断7。None は計画3の Task 7）。
+    // is は同じクラスのオブジェクトどうしだけ（計画3の判断7。None は none_is_not_stored）。
     assert_eq!(
-        errs("x = 1\nb = x is None\n"),
-        vec![msg::op_types("is", "int", Some("None"))]
+        errs("x = 1\nb = x is 2\n"),
+        vec![msg::op_types("is", "int", Some("int"))]
     );
     assert_eq!(
         op_of("b = None == None\n", "None == None"),
@@ -1199,8 +1199,43 @@ fn nested_destructuring_and_annotated_tuple() {
         "t: tuple[int, tuple[float, str]]\na: int\nb: float\nc: str"
     );
     assert_eq!(
-        types("x: tuple[int, str] = (1, \"a\")\ny: None = None\n"),
-        "x: tuple[int, str]\ny: None"
+        types("x: tuple[int, str] = (1, \"a\")\ny: int = 2\n"),
+        "x: tuple[int, str]\ny: int"
+    );
+}
+
+#[test]
+fn none_is_not_stored() {
+    let none = || vec![msg::none_value()];
+    assert_eq!(errs("x = None\n"), none());
+    assert_eq!(errs("y: None = None\n"), none());
+    assert_eq!(errs("x = None\nx = 1\n"), none());
+    assert_eq!(errs("x = 1\nx = None\n"), none());
+    assert_eq!(errs("def f(a=None):\n  return 1\nf()\n"), none());
+    assert_eq!(errs("def g():\n  pass\nt = (1, g())\n"), none());
+    assert_eq!(errs("a = [None] * 3\n"), none());
+    assert_eq!(
+        errs("def g():\n  pass\nprint(g())\ng()\n"),
+        Vec::<String>::new()
+    );
+    // 値を返さない関数の戻り値は、関数の値の型の戻り値の位置に置ける。
+    assert_eq!(errs("f = x => print(x)\nf(1)\n"), Vec::<String>::new());
+    assert_eq!(
+        errs("x = 1\nprint(x is None)\n"),
+        vec![msg::unsupported("is None")]
+    );
+    assert_eq!(
+        errs("x = 1\nprint(None is not x)\n"),
+        vec![msg::unsupported("is None")]
+    );
+    let t = "class T:\n  def __init__(self):\n    self.left = None\n";
+    assert_eq!(errs(&format!("{t}t = T()\n")), none());
+    assert_eq!(errs(&format!("{t}t = T()\nt.left = T()\n")), none());
+    let u = "class U:\n  def __init__(self):\n    self.left = 1\nu = U()\nu.left = None\n";
+    assert_eq!(errs(u), none());
+    assert_eq!(
+        errs("from dataclasses import dataclass\n@dataclass\nclass D:\n  x: None = None\n"),
+        none()
     );
 }
 
@@ -1404,11 +1439,14 @@ fn list_method_errors() {
         "a = [1]\na.sort(reverse=\"x\")\n",
         "型が合いません：bool と str",
     );
-    one("a = [None]\na.sort()\n", "sort は list[None] に使えません");
+    one(
+        "a = [{1}]\na.sort()\n",
+        "sort は list[set[int]] に使えません",
+    );
     // 要素の型が後で決まっても、並べられるかを確かめる（決まるまで待つ）。
     one(
-        "a = []\na.sort()\na.append(None)\n",
-        "sort は list[None] に使えません",
+        "a = []\na.sort()\na.append({1})\n",
+        "sort は list[set[int]] に使えません",
     );
     // 要素の型が最後まで決まらなくても、sort の値（None）は決まっている（診断は要素の1つだけ）。
     one(
@@ -1416,7 +1454,7 @@ fn list_method_errors() {
         "型が決まりません",
     );
     one(
-        "a = [None]\na.sort(1)\n",
+        "a = [{1}]\na.sort(1)\n",
         "sort の引数の数が合いません（0 個のところに 1 個）",
     );
     one("s = \"ab\"\ns.sort()\n", "str の sort は使えません");
@@ -1502,10 +1540,11 @@ fn list_arguments_and_fall_off_end() {
         ds[0].primary_span().start as usize,
         src.find("if len").unwrap()
     );
-    // 要素の型が決まらない空のリストなら、戻り値は None に、要素の型も None になる。
+    // 要素の型が決まらない空のリストなら、戻り値は None に、要素の型も None になる（引数と変数に
+    // 入れられないので、none_value が2つ）。
     assert_eq!(
-        types("def first(a):\n    if len(a) > 0:\n        return a[0]\nx = []\nprint(first(x))\n"),
-        "x: list[None]"
+        errs("def first(a):\n    if len(a) > 0:\n        return a[0]\nx = []\nprint(first(x))\n"),
+        vec![msg::none_value(); 2]
     );
     // 本体で要素の型を決めない関数も通る。
     for src in [
@@ -1829,7 +1868,7 @@ fn dict_and_set_errors() {
         "tuple[int, list[int]] は辞書のキーや集合の要素にできません",
     );
     one(
-        "d = {None: 1}\n",
+        "print({None: 1})\n",
         "None は辞書のキーや集合の要素にできません",
     );
     one(
@@ -2536,8 +2575,8 @@ fn key_arguments() {
     );
     // key があれば、要素は並べられなくてよい（並べるのは key の値）。
     has_types(
-        "a = [None]\na.sort(key=x => 0, reverse=True)\nb = sorted(a, key=x => 0)\nc = max(a, key=x => 0)\n",
-        &["a: list[None]", "b: list[None]", "c: None"],
+        "a = [{1}]\na.sort(key=x => 0, reverse=True)\nb = sorted(a, key=x => 0)\nc = max(a, key=x => 0)\n",
+        &["a: list[set[int]]", "b: list[set[int]]", "c: set[int]"],
     );
     // 要素の型が後で決まっても、key の引数の型と合わせる。
     has_types(

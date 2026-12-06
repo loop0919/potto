@@ -719,6 +719,10 @@ impl Infer<'_> {
 
     /// 比較の1段に使えない型。クラスに関わる誤りにはヒントを付ける（class.rs の `cmp_help`）。
     fn fail_cmp(&self, op: CmpOp, l: &Type, r: &Type, span: Span) -> Outcome {
+        if matches!(op, CmpOp::Is | CmpOp::IsNot) && (*l == Type::None || *r == Type::None) {
+            let d = Diagnostic::error(msg::unsupported("is None"), span);
+            return Outcome::Fail(d.help(msg::none_value_help()));
+        }
         let (x, y) = (self.display(l), self.display(r));
         let mut d = Diagnostic::error(msg::op_types(cmp_symbol(op), &x, Some(&y)), span);
         if let Some(h) = self.cmp_help(op, l, r) {

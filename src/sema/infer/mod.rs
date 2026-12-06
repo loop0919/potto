@@ -22,6 +22,7 @@ mod func;
 mod iter;
 mod method;
 mod nested;
+mod none;
 mod stmt;
 #[cfg(test)]
 mod tests;
@@ -50,6 +51,7 @@ pub fn check(module: &Module, src: &SourceFile) -> (Option<Checked>, Vec<Diagnos
     inf.collect_defs(module);
     inf.stmts(&module.body);
     inf.solve(None);
+    inf.check_none();
     inf.check_iter_positions();
     inf.check_func_values();
     inf.check_print_places();
@@ -285,6 +287,8 @@ pub(super) struct Infer<'a> {
     used_classes: HashSet<usize>,
     /// 表示する値の型と位置（class.rs の `check_print_places`）。
     print_places: Vec<(Type, Span)>,
+    /// None と別の型を入れた変数とフィールド（none.rs）。
+    none_taints: Vec<none::NoneTaint>,
 }
 
 impl<'a> Infer<'a> {
@@ -322,6 +326,7 @@ impl<'a> Infer<'a> {
             class_by_name: HashMap::new(),
             used_classes: HashSet::new(),
             print_places: Vec::new(),
+            none_taints: Vec::new(),
         }
     }
 
