@@ -69,6 +69,7 @@ pub enum StmtKind {
     Del(Vec<Expr>),
     Return(Option<Expr>),
     Def(FuncDef),
+    Class(ClassDef),
     Global(Vec<Ident>),
     Nonlocal(Vec<Ident>),
     /// `import a.b` と `from a.b import c` は "a.b"。
@@ -90,6 +91,15 @@ pub struct FuncDef {
     pub ret: Option<TypeExpr>,
     pub body: Block,
     pub decorators: Vec<Expr>,
+}
+
+/// `class A(B, C):`。`bases` は `( )` を書かなければ None、`class A():` なら空。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassDef {
+    pub name: Ident,
+    pub bases: Option<Vec<Expr>>,
+    pub decorators: Vec<Expr>,
+    pub body: Block,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -466,6 +476,7 @@ pub fn each_stmt_expr_in(ss: &[Stmt], f: &mut dyn FnMut(&Expr)) {
             StmtKind::Input(decls) => decls.iter().for_each(|d| input_lens(&d.ty, f)),
             StmtKind::Return(None)
             | StmtKind::Def(_)
+            | StmtKind::Class(_)
             | StmtKind::Break
             | StmtKind::Continue
             | StmtKind::Pass
@@ -486,6 +497,7 @@ pub fn each_def_in<'a>(ss: &'a [Stmt], f: &mut dyn FnMut(&'a Stmt, &'a FuncDef))
                 f(s, d);
                 each_def_in(&d.body.stmts, f);
             }
+            StmtKind::Class(c) => each_def_in(&c.body.stmts, f),
             StmtKind::If { branches, orelse } => {
                 for (_, b) in branches {
                     each_def_in(&b.stmts, f);
@@ -641,6 +653,19 @@ fn dump_stmt(s: &Stmt) -> String {
             }
             items.push(dump_block(&f.body));
             dump_list("def", &items)
+        }
+        StmtKind::Class(c) => {
+            let mut items: Vec<String> = c
+                .decorators
+                .iter()
+                .map(|d| format!("@{}", dump_expr(d)))
+                .collect();
+            items.push(c.name.name.clone());
+            if let Some(bases) = &c.bases {
+                items.push(format!("({})", dump_exprs(bases).join(" ")));
+            }
+            items.push(dump_block(&c.body));
+            dump_list("class", &items)
         }
         StmtKind::Global(names) => dump_list("global", &dump_names(names)),
         StmtKind::Nonlocal(names) => dump_list("nonlocal", &dump_names(names)),

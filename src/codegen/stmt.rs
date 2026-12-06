@@ -63,6 +63,7 @@ impl<'a> Gen<'a> {
         let runs = !matches!(
             s.kind,
             StmtKind::Def(_)
+                | StmtKind::Class(_)
                 | StmtKind::Global(_)
                 | StmtKind::Nonlocal(_)
                 | StmtKind::Import { .. }
@@ -173,7 +174,9 @@ impl<'a> Gen<'a> {
                 }
             }
             StmtKind::Def(f) => self.nested_def(s.id, f),
-            StmtKind::Global(_)
+            // class 文は名前解決が断るので、生成には届かない。
+            StmtKind::Class(_)
+            | StmtKind::Global(_)
             | StmtKind::Nonlocal(_)
             | StmtKind::Import { .. }
             | StmtKind::Pass

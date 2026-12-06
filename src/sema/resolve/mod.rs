@@ -750,6 +750,15 @@ impl<'a> Resolver<'a> {
                 }
             }
             StmtKind::Def(f) => self.def_stmt(s.id, f),
+            StmtKind::Class(c) => {
+                // 位置は `class` の語。デコレータがあるときは、その後ろの名前の位置で代える。
+                let span = if c.decorators.is_empty() {
+                    Span::new(s.span.start as usize, s.span.start as usize + "class".len())
+                } else {
+                    c.name.span
+                };
+                self.error(msg::unsupported("class"), span);
+            }
             StmtKind::Global(names) => {
                 if self.cx.owner == Owner::Module {
                     self.module_globals.extend(names);
@@ -1306,6 +1315,12 @@ mod tests {
                     p.default.iter().for_each(|d| occ_expr(d, out));
                 }
                 occ_stmts(&f.body.stmts, out);
+            }
+            StmtKind::Class(c) => {
+                c.decorators.iter().for_each(|d| occ_expr(d, out));
+                occ_ident(&c.name, out);
+                c.bases.iter().flatten().for_each(|b| occ_expr(b, out));
+                occ_stmts(&c.body.stmts, out);
             }
             StmtKind::Global(ns) | StmtKind::Nonlocal(ns) => {
                 ns.iter().for_each(|n| occ_ident(n, out))

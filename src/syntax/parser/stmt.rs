@@ -44,7 +44,7 @@ impl Parser {
             TokenKind::Kw(Keyword::For) => out.push(self.parse_for()),
             TokenKind::Kw(Keyword::Def) => out.push(self.parse_def(start, Vec::new())),
             TokenKind::Op(Op::At) => out.push(self.parse_decorated()),
-            TokenKind::Kw(Keyword::Class) => out.push(self.skip_stmt(msg::unsupported("class"))),
+            TokenKind::Kw(Keyword::Class) => out.push(self.parse_class(start, Vec::new())),
             TokenKind::Kw(Keyword::Try) => {
                 let s = self.skip_stmt(msg::not_allowed("try"));
                 // try の後ろの except・else・finally もまとめて読み飛ばす。
@@ -298,11 +298,55 @@ impl Parser {
                 self.bump();
             }
         }
+        if self.at_kw(Keyword::Class) {
+            return self.parse_class(start, decorators);
+        }
         if !self.at_kw(Keyword::Def) {
             self.error_here(&msg::detail_no_decorated_def());
             return self.error_stmt(start);
         }
         self.parse_def(start, decorators)
+    }
+
+    fn parse_class(&mut self, start: Span, decorators: Vec<Expr>) -> Stmt {
+        let kw = self.bump().span; // class
+        let n = self.syntax_errors;
+        let Some(name) = self.take_name() else {
+            return self.recover_compound(start);
+        };
+        if self.at_op(Op::LBracket) {
+            self.diag_at(msg::unsupported("型引数のある class"), kw);
+            return self.recover_compound(start);
+        }
+        let mut bases = None;
+        if self.eat_op(Op::LParen) {
+            let args = self.parse_args();
+            self.expect_op(Op::RParen);
+            let mut exprs = Vec::new();
+            let mut unsupported = false;
+            for a in args {
+                match a {
+                    Arg::Positional(e) => exprs.push(e),
+                    _ => unsupported = true,
+                }
+            }
+            if unsupported {
+                self.diag_at(msg::unsupported("継承"), kw);
+            }
+            bases = Some(exprs);
+        }
+        self.expect_op(Op::Colon);
+        if self.syntax_errors > n {
+            return self.recover_compound(start);
+        }
+        let body = self.parse_suite();
+        let class = ClassDef {
+            name,
+            bases,
+            decorators,
+            body,
+        };
+        self.mk_stmt(start, StmtKind::Class(class))
     }
 
     fn parse_def(&mut self, start: Span, decorators: Vec<Expr>) -> Stmt {
@@ -1066,12 +1110,33 @@ mod tests {
     #[test]
     fn skipped_statements() {
         assert_eq!(
-            md("class A:\n  pass\nx = 1\n"),
-            (
-                "<error>\n(assign x 1)".into(),
-                vec!["class にはまだ対応していません".into()]
-            )
+            md("class A:\n  pass\nx = 1\n").0,
+            "(class A [(pass)])\n(assign x 1)"
         );
+        assert_eq!(
+            md("@dataclass\nclass S:\n  a: int\n  b: int = 0\n").0,
+            "(class @dataclass S [(annassign a int) (annassign b int 0)])"
+        );
+        assert_eq!(
+            md("class A():\n  def f(self):\n    return 1\n").0,
+            "(class A () [(def f (self) [(return 1)])])"
+        );
+        assert_eq!(md("class A(B, C): pass").0, "(class A (B C) [(pass)])");
+        assert_eq!(
+            md("class A(metaclass=M): pass").1,
+            vec![msg::unsupported("継承")]
+        );
+        assert_eq!(
+            md("class A[T]: pass").1,
+            vec![msg::unsupported("型引数のある class")]
+        );
+        assert_eq!(
+            md("@dataclass\nx = 1\n").1,
+            vec![syntax_msg(&msg::detail_no_decorated_def())]
+        );
+        let (d, errs) = md("class A:\nx = 1\n");
+        assert_eq!(errs.len(), 1, "{errs:?}"); // ブロックがない（def と同じ診断）
+        assert!(d.ends_with("(assign x 1)"), "{d}");
         assert_eq!(
             md("try:\n  x = 1\nexcept E:\n  y = 2\nfinally:\n  z = 3\nw = 4\n"),
             (

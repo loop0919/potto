@@ -78,7 +78,9 @@ impl Infer<'_> {
             StmtKind::Input(decls) => self.input(decls),
             // 既定値の型を記録し、本体を1回だけ検査する（func.rs）。
             StmtKind::Def(f) => self.def_stmt(s.id, f),
-            StmtKind::Break
+            // class 文は名前解決が断る。型推論には届かない。
+            StmtKind::Class(_)
+            | StmtKind::Break
             | StmtKind::Continue
             | StmtKind::Pass
             | StmtKind::Global(_)

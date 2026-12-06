@@ -448,7 +448,7 @@ pub fn detail_bad_param() -> String {
     "引数の書き方が正しくありません".to_string()
 }
 pub fn detail_no_decorated_def() -> String {
-    "デコレータのあとに def がありません".to_string()
+    "デコレータのあとに def か class がありません".to_string()
 }
 pub fn detail_bad_input_line() -> String {
     "input: の各行は 名前, 名前: 型 の形で書きます".to_string()

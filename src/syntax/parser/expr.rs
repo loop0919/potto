@@ -353,7 +353,7 @@ impl Parser {
     /// 名前つき引数の後の位置引数は、1つの呼び出しで最初の1つだけを誤りにする（Python と同じく
     /// 1つの誤り）。その引数が括弧のないジェネレータ式なら、ジェネレータ式の誤りだけを出す（Python と
     /// 同じ）。
-    fn parse_args(&mut self) -> Vec<Arg> {
+    pub(super) fn parse_args(&mut self) -> Vec<Arg> {
         let mut args = Vec::new();
         let mut seen_keyword = false;
         let mut order_reported = false;
