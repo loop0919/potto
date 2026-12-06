@@ -179,12 +179,17 @@ pub fn unhashable(ty: &str) -> String {
 pub fn bad_format_spec(spec: &str, ty: &str) -> String {
     format!("書式 \"{spec}\" は {ty} に使えません")
 }
-/// what は繰り返しの値を作った関数の名前（`keys` など）か `ジェネレータ式`。
+/// what は繰り返しの値を作った関数の名前（`keys` など）。ジェネレータ式は `genexp_value`。
 pub fn iter_value(what: &str) -> String {
     format!(
         "{}の値は、for や sum などにそのまま渡してください",
         word(what)
     )
+}
+/// 変数に入れたジェネレータ式。ほかの繰り返しの値と違い、for などには置けない（引数だけ）。ヒントは
+/// `iter_value_help`。
+pub fn genexp_value() -> String {
+    "ジェネレータ式は list や sum などの関数の引数にそのまま書いてください".to_string()
 }
 pub fn iter_value_help() -> String {
     "何度も使うなら list(...) で包んでください".to_string()
@@ -506,8 +511,8 @@ mod tests {
             "keys の値は、for や sum などにそのまま渡してください"
         );
         assert_eq!(
-            iter_value("ジェネレータ式"),
-            "ジェネレータ式の値は、for や sum などにそのまま渡してください"
+            genexp_value(),
+            "ジェネレータ式は list や sum などの関数の引数にそのまま書いてください"
         );
         assert_eq!(
             syntax(&detail_fstring_lone_close()),

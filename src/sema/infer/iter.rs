@@ -23,8 +23,8 @@
 //!   `set`・`dict`・`sorted`・`sum`・`any`・`all`、繰り返し1つの `min`・`max`）と `join`・`extend` の
 //!   引数だけ（`GenPlace::Argument`）。生成する C++ は、要素を押す関数（runtime/iter.hpp の `pt::gen`）で、
 //!   それを受け取る関数だけが回せる。名前だけを左辺にした代入の右辺（`GenPlace::Variable`）は、ほかの
-//!   繰り返しの値と同じく `iter_value` にする。ほかの場所は `unsupported("ここでのジェネレータ式")` にし、
-//!   中はたどらない（1つの誤りに診断は1つ）。
+//!   繰り返しの値と同じく誤りにする（文言は、置ける場所を引数とだけ言う `genexp_value`）。ほかの場所は
+//!   `unsupported("ここでのジェネレータ式")` にし、中はたどらない（1つの誤りに診断は1つ）。
 
 use super::expr::orderable;
 use super::{Impl, Infer, Outcome, Rule, has_var};
@@ -71,8 +71,8 @@ pub(super) enum GenPlace {
 /// 繰り返しの値を作るかもしれない式。
 pub(super) struct IterValue {
     id: NodeId,
-    /// 値を作る関数の名前（診断に使う）。
-    what: &'static str,
+    /// 値を作る関数の名前（診断に使う）。ジェネレータ式は None（`genexp_value` で診断する）。
+    what: Option<&'static str>,
     span: Span,
     /// 式を書いたコードの slots の番号。
     body: usize,
@@ -86,6 +86,15 @@ impl Infer<'_> {
 
     /// e は、型が Iterator に決まれば繰り返しの値を作る式（what はその関数の名前）。
     pub(super) fn note_iter_value(&mut self, e: &Expr, what: &'static str) {
+        self.note_value(e, Some(what));
+    }
+
+    /// e は、名前だけを左辺にした代入の右辺のジェネレータ式。
+    fn note_genexp_value(&mut self, e: &Expr) {
+        self.note_value(e, None);
+    }
+
+    fn note_value(&mut self, e: &Expr, what: Option<&'static str>) {
         self.iter_values.push(IterValue {
             id: e.id,
             what,
@@ -95,9 +104,9 @@ impl Infer<'_> {
     }
 
     /// 型が Iterator に決まった、繰り返しの値を作る式のうち、そのまま受け取る場所にないものに
-    /// iter_value を出す。型がすべて決まった後、unresolved の前に呼ぶ。その式を含む位置にもう
-    /// 誤りがあれば（式を使った演算の誤り）、出さない。どちらでも、式の型の決まっていない部分は毒に
-    /// する（1つの誤りに診断は1つ）。
+    /// iter_value（ジェネレータ式は genexp_value）を出す。型がすべて決まった後、unresolved の前に
+    /// 呼ぶ。その式を含む位置にもう誤りがあれば（式を使った演算の誤り）、出さない。どちらでも、式の
+    /// 型の決まっていない部分は毒にする（1つの誤りに診断は1つ）。
     pub(super) fn check_iter_positions(&mut self) {
         for v in std::mem::take(&mut self.iter_values) {
             if self.consumed.contains(&v.id) {
@@ -115,8 +124,8 @@ impl Infer<'_> {
                 d.severity == Severity::Error && at.start <= v.span.start && v.span.end <= at.end
             });
             if !reported {
-                let d =
-                    Diagnostic::error(msg::iter_value(v.what), v.span).help(msg::iter_value_help());
+                let message = v.what.map_or_else(msg::genexp_value, msg::iter_value);
+                let d = Diagnostic::error(message, v.span).help(msg::iter_value_help());
                 self.diags.push(d);
             }
         }
@@ -228,7 +237,7 @@ impl Infer<'_> {
         self.comp_clauses(gens);
         let t = self.expr(elt);
         if place == GenPlace::Variable {
-            self.note_iter_value(e, "ジェネレータ式");
+            self.note_genexp_value(e);
         }
         Type::iter(t)
     }

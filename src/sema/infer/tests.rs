@@ -2832,7 +2832,8 @@ fn comprehension_errors() {
         one(&format!("{a}{bad}"), here);
     }
     // 変数に入れると、繰り返しの値の誤り（使う側には重ねない）。
-    let stored = "ジェネレータ式の値は、for や sum などにそのまま渡してください";
+    // for には置けないので、置ける場所は関数の引数とだけ言う。
+    let stored = "ジェネレータ式は list や sum などの関数の引数にそのまま書いてください";
     one(&format!("{a}g = (v for v in a)\n"), stored);
     one(&format!("{a}g = (v for v in a)\nprint(sum(g))\n"), stored);
     one(

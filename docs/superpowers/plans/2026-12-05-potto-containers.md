@@ -86,6 +86,7 @@
 | `detail_positional_after_keyword()` | `名前つき引数の後に、位置で渡す引数があります`（`syntax(detail)` に入れる） |
 | `detail_fstring_brace()` | `f 文字列の { が閉じていません`（`syntax(detail)` に入れる） |
 | `genexp_needs_parens()`（実行中に追加） | `ジェネレータ式をほかの引数と並べるときは ( ) で囲んでください` |
+| `genexp_value()`（実行中に追加） | `ジェネレータ式は list や sum などの関数の引数にそのまま書いてください`（変数に入れたジェネレータ式に、`iter_value` の代わりに出す。ジェネレータ式は for などに置けないため）。ヒントは `iter_value_help()` |
 | `comp_target_before(name)`（実行中に追加） | `{name} は内包表記の for で値が入る前に使えません` |
 | `lambda_later(name)`（実行中に追加） | `無名関数の中では、後で代入する {name} は使えません`。ヒント（`lambda_later_help()`）`再帰には def を使ってください` |
 | `default_func_value_help()`（実行中に追加） | `既定値のある引数も、関数の値として使うときは省けません`（既定値のある def を関数の値として使い、引数の数が合わないときの `type_mismatch` のヒント） |
@@ -99,7 +100,7 @@
 | `detail_fstring_empty()`（実行中に追加） | `f 文字列の { } の中に式がありません`（`{}`・`{:>3}`・`{!r}` のように、`:`・`!`・`}` より前に式がない。`syntax(detail)` に入れる） |
 | `arg_count(func, expected, actual)`・`unknown_kw(func, kw)`（実行中に変更） | 計画1の文言のまま、func の後の空白を `word` で付ける（func が ASCII で終わらなければ空白なし）。名前でない関数の値を呼んだときの func は `無名関数` か `関数` |
 
-`iter_value` の `what` は、作った関数の名前（`range`、`enumerate`、`zip`、`reversed`、`map`、`filter`、`keys`、`values`、`items`）か `ジェネレータ式`。
+`iter_value` の `what` は、作った関数の名前（`range`、`enumerate`、`zip`、`reversed`、`map`、`filter`、`keys`、`values`、`items`）。（実行中に変更）ジェネレータ式は `iter_value` ではなく `genexp_value` にした。
 `sum` などを使えない型に使ったときは、計画1の `op_types` の単項の形（`sum は list[str] に使えません`）を使う。
 
 実行時（ランタイム。`{file}:{line}: 実行時エラー: {message}` の形は計画1のまま）。
