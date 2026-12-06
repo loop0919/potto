@@ -140,9 +140,9 @@ fn code_part(line: &str) -> &str {
                 );
                 quote = Some(c);
             }
-            None if line[i..].starts_with("//") => return &line[..i],
+            None if b[i..].starts_with(b"//") => return &line[..i],
             None => assert!(
-                !line[i..].starts_with("/*"),
+                !b[i..].starts_with(b"/*"),
                 "ランタイムに /* */ のコメントがあります: {line}"
             ),
         }
@@ -416,6 +416,7 @@ int a = 1;  // 行末のコメント
 const char* u = \"https://x // y\";
 char q = '\"'; char e = '\\''; char s = '/';
 f(\"a\\\"// b\", '/') + 3; // \"閉じない
+int あ = 1; // 名前に ASCII 以外の文字
 ";
         let expected = "\
 #pragma GCC optimize(\"fp-contract=off\")
@@ -424,6 +425,7 @@ int a = 1;
 const char* u = \"https://x // y\";
 char q = '\"'; char e = '\\''; char s = '/';
 f(\"a\\\"// b\", '/') + 3;
+int あ = 1;
 ";
         assert_eq!(strip_comments(src), expected);
     }
