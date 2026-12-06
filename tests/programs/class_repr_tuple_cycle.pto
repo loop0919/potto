@@ -1,0 +1,75 @@
+# expect: python
+# 利用者の __repr__ が、自分を入れた長さの決まったタプルを repr する。Python と同じく、repr の途中の同じタプルは
+# (...) になる。
+from dataclasses import dataclass
+
+
+class R:
+    def __init__(self, v):
+        self.v = v
+
+    def __repr__(self):
+        return "R" + str(t)
+
+
+r = R(1)
+t = (r, 1)
+print(t)
+print(r)
+print(str(t), [t], (t, t), f"{t}")
+
+
+# フィールドのリストの中のタプル。
+class S:
+    def __init__(self):
+        self.ts = []
+
+    def __repr__(self):
+        return f"S{self.ts[0]}"
+
+
+s = S()
+s.ts.append((s, 2))
+print(s.ts[0])
+print(s.ts)
+print(s)
+
+
+# 入れ子のタプル：内側のタプルから外側に戻ったら、外側が (...) になる。
+class N:
+    def __repr__(self):
+        return "N" + str(u)
+
+
+n = N()
+u = ((n, 1), 2)
+print(u)
+print(u[0])
+print(n)
+
+
+# float の NaN を含むタプルも止まる（float はビット列で比べる）。
+class Q:
+    def __repr__(self):
+        return "Q" + str(w)
+
+
+w = (Q(), float("nan"), -0.0, "a")
+print(w)
+
+
+# 値の構造体を要素に持つタプル。
+@dataclass
+class P:
+    x: int
+    y: float
+
+
+class M:
+    def __repr__(self):
+        return "M" + str(mt)
+
+
+mt = (M(), P(1, 2.5))
+print(mt)
+print([mt, mt])

@@ -91,6 +91,28 @@ inline pt::Str pt_str(const pt::Obj<Back>& b) { return pt_repr(b); }
 inline bool pt_eq(const pt::Obj<Back>& a, const pt::Obj<Back>& b) { return a.same(b); }
 inline pt::u64 pt_hash(const pt::Obj<Back>& b) { return pt::hash(static_cast<i64>(b.id() >> 4)); }
 
+// 利用者の __repr__ が、自分を入れた長さの決まったタプル（std::tuple）を repr する。kind で、どのタプルかを選ぶ。
+struct Fixed {
+  i64 kind;
+};
+static std::tuple<pt::Obj<Fixed>, pt::f64, Str> fixed_tuple;
+static std::tuple<std::tuple<pt::Obj<Fixed>, i64>, i64> fixed_nested;
+inline pt::Str pt_repr(const pt::Obj<Fixed>& f) {
+  return f->kind == 0 ? "F" + pt::repr(fixed_tuple) : "G" + pt::repr(fixed_nested);
+}
+inline pt::Str pt_str(const pt::Obj<Fixed>& f) { return pt_repr(f); }
+
+// 値の構造体（生成したコードが書く pt_same と同じ形）。
+struct W : pt::ValueObj {
+  i64 x;
+  pt::f64 y;
+};
+inline pt::Str pt_repr(const W& w) { return "W(" + pt::repr(w.x) + ")"; }
+inline pt::Str pt_str(const W& w) { return pt_repr(w); }
+inline bool pt_same(const W& a, const W& b) {
+  return pt::detail::same_item(a.x, b.x) && pt::detail::same_item(a.y, b.y);
+}
+
 // 壊されたときに数える。
 static int destroyed = 0;
 struct Tracker {
@@ -220,6 +242,43 @@ static void recursive_containers() {
   CHECK(pt::to_str(back_dict) == "{}" && pt::to_str(back_set) == "set()");
 }
 
+// 長さの決まったタプル（std::tuple）は値で番号がないので、repr の途中のタプルを中身で見分ける。ハンドルは同じものを
+// 指すか、float はビット列（NaN も止まる）、値の構造体は pt_same。外側と内側のタプルは型ごとに数える。
+static void recursive_fixed_tuples() {
+  using Outer = std::tuple<std::tuple<pt::Obj<Fixed>, i64>, i64>;
+  static_assert(!pt::detail::ReachesUser<std::tuple<i64, Str, pt::f64, std::tuple<bool>>>::value);
+  static_assert(pt::detail::ReachesUser<std::tuple<i64, std::tuple<pt::List<pt::Obj<P>>>>>::value);
+  const pt::f64 nan = std::numeric_limits<pt::f64>::quiet_NaN();
+  CHECK(pt::detail::same_item(nan, nan) && !pt::detail::same_item(0.0, -0.0));
+  CHECK(pt::detail::same_item(std::tuple{i64{1}, Str("a")}, std::tuple{i64{1}, Str("a")}));
+  CHECK(!pt::detail::same_item(std::tuple{i64{1}, Str("a")}, std::tuple{i64{1}, Str("b")}));
+  auto p = pt::Obj<P>::make(1);
+  auto q = pt::Obj<P>::make(1);
+  CHECK(pt::detail::same_item(p, p) && !pt::detail::same_item(p, q));
+  CHECK(!pt::detail::same_item(pt::List<i64>{1}, pt::List<i64>{1}));
+  W w1;
+  w1.x = 1;
+  w1.y = nan;
+  W w2 = w1;
+  CHECK(pt::detail::same_item(std::tuple{p, w1}, std::tuple{p, w2}));
+  w2.x = 2;
+  CHECK(!pt::detail::same_item(std::tuple{p, w1}, std::tuple{p, w2}));
+  auto f = pt::Obj<Fixed>::make(i64{0});
+  fixed_tuple = std::tuple{f, nan, Str("a")};
+  CHECK(pt::to_str(fixed_tuple) == "(F(...), nan, 'a')");
+  CHECK(pt::repr(f) == "F(F(...), nan, 'a')");
+  CHECK(pt::to_str(std::tuple{f, w1}) == "(F(F(...), nan, 'a'), W(1))");
+  auto g = pt::Obj<Fixed>::make(i64{1});
+  fixed_nested = Outer{std::tuple{g, i64{1}}, i64{2}};
+  CHECK(pt::to_str(fixed_nested) == "((G(...), 1), 2)");
+  CHECK(pt::to_str(std::get<0>(fixed_nested)) == "(G((...), 2), 1)");
+  CHECK((pt::detail::tuple_repr_busy<std::tuple<pt::Obj<Fixed>, pt::f64, Str>>.empty()));
+  CHECK(pt::detail::tuple_repr_busy<Outer>.empty());
+  // 循環を切る。
+  fixed_tuple = {};
+  fixed_nested = {};
+}
+
 static void keys_and_search() {
   auto a = pt::Obj<P>::make(1);
   pt::Dict<pt::Obj<P>, i64> d;
@@ -257,6 +316,7 @@ int main() {
   lifetime();
   printing();
   recursive_containers();
+  recursive_fixed_tuples();
   keys_and_search();
   ordering();
   if (failures != 0) {

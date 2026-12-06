@@ -29,6 +29,9 @@
 //!   呼ばないので、repr の途中に戻らない。sema/value_class.rs）。`__eq__` のない、dataclass でないクラスの
 //!   `pt_eq` と、`__hash__` のないクラスの `pt_hash` は書かない（値の構造体は、同じオブジェクトかどうかの比べと
 //!   ハッシュに使わないので、呼ばれない）。
+//! - 値の構造体だけに `pt_same` を書く。フィールドを順に `pt::detail::same_item` で比べる（利用者のコードは
+//!   呼ばない）。長さの決まったタプルの repr が、repr の途中のタプルを中身で見分けるのに使う（runtime/print.hpp の
+//!   `TupleReprGuard`。値の構造体を要素に持つタプルの repr でだけ呼ばれる）。
 
 use super::Gen;
 use super::expr::{ParamSlot, Use, param_slots};
@@ -129,6 +132,7 @@ impl<'a> Gen<'a> {
     /// - `pt_repr`：`__repr__` を呼ぶ。なければ dataclass の `P(x=…)`、ほかは Python の object.__repr__ と同じ形
     ///   （`repr_hook`）。表示できないクラスの repr は、実行時エラーの文言（`a.index(x)`・`a.remove(x)` の x）に
     ///   だけ出る。
+    /// - `pt_same`：値の構造体だけ。フィールドの中身が同一か（`value_same`。モジュールの説明）。
     ///
     /// 書いた特殊メソッドを生成しないのは、使うコードから届かず、生成するコードの型にだけ出てくるクラスである
     /// （そのオブジェクトは作られず、何も指さないハンドルだけが届く）。そのつなぎは、何も指さないハンドルを
@@ -196,6 +200,12 @@ impl<'a> Gen<'a> {
                 }
             };
             out.push((format!("pt::Str pt_repr(const {h}& x)"), repr));
+            if c.value {
+                out.push((
+                    format!("bool pt_same(const {h}& a, const {h}& b)"),
+                    value_same(c),
+                ));
+            }
         }
         out
     }
@@ -503,6 +513,23 @@ fn dataclass_eq(c: &ClassInfo) -> String {
     } else {
         format!("return a.same(b) || ({});", terms.join(" && "))
     }
+}
+
+/// 値の構造体の `pt_same` の本体（引数は a と b）。フィールドを順に、中身が同一か（`pt::detail::same_item`）で
+/// 比べる。フィールドがなければ同一。
+fn value_same(c: &ClassInfo) -> String {
+    if c.fields.is_empty() {
+        return "(void)a; (void)b; return true;".to_string();
+    }
+    let terms: Vec<String> = c
+        .fields
+        .iter()
+        .map(|(name, _)| {
+            let f = field_name(name);
+            format!("pt::detail::same_item(a.{f}, b.{f})")
+        })
+        .collect();
+    format!("return {};", terms.join(" && "))
 }
 
 /// `__repr__` のないクラスの `pt_repr` の本体（引数は x）。dataclass は Python と同じく

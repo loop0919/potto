@@ -59,6 +59,72 @@ struct ReachesUser<Dict<K, V>> : std::bool_constant<ReachesUser<K>::value || Rea
 template <class... T>
 struct ReachesUser<std::tuple<T...>> : std::bool_constant<(ReachesUser<T>::value || ...)> {};
 
+// 長さの決まったタプル（std::tuple）の中身が同一か。値でコピーするタプルには番号がないので、repr の途中のタプル
+// （TupleReprGuard）を中身で見分ける：ハンドル（オブジェクト・リスト・辞書・集合・tuple[T, ...]）は同じものを
+// 指すか、int・bool・str は値が同じか、float はビット列が同じか（NaN も自分と同一になる）。入れ子のタプルと値の
+// 構造体（生成したコードの pt_same）は、要素とフィールドを同じ決まりで比べる。利用者のコードは呼ばない。
+inline bool same_item(i64 a, i64 b) { return a == b; }
+inline bool same_item(bool a, bool b) { return a == b; }
+inline bool same_item(f64 a, f64 b) { return std::bit_cast<u64>(a) == std::bit_cast<u64>(b); }
+inline bool same_item(const Str& a, const Str& b) { return a == b; }
+inline bool same_item(None, None) { return true; }
+template <class T>
+bool same_item(const Obj<T>& a, const Obj<T>& b) {
+  return a.same(b);
+}
+template <class T>
+bool same_item(const List<T>& a, const List<T>& b) {
+  return a.id() == b.id();
+}
+template <class T>
+bool same_item(const VTuple<T>& a, const VTuple<T>& b) {
+  return a.id() == b.id();
+}
+template <class K, class V>
+bool same_item(const Dict<K, V>& a, const Dict<K, V>& b) {
+  return a.id() == b.id();
+}
+template <class T>
+bool same_item(const Set<T>& a, const Set<T>& b) {
+  return a.table().id() == b.table().id();
+}
+template <class T>
+  requires std::is_base_of_v<ValueObj, T>
+bool same_item(const T& a, const T& b) {
+  return pt_same(a, b);
+}
+template <class... T>
+bool same_item(const std::tuple<T...>& a, const std::tuple<T...>& b) {
+  return [&]<std::size_t... I>(std::index_sequence<I...>) {
+    return (same_item(std::get<I>(a), std::get<I>(b)) && ...);
+  }(std::index_sequence_for<T...>{});
+}
+
+// 型 Tup の、repr の途中のタプル（その repr が持つコピー）。
+template <class Tup>
+inline std::vector<const Tup*> tuple_repr_busy;
+
+// 長さの決まったタプルの repr の間、そのタプルを repr の途中として覚える（ReprGuard のタプル版）。同じ型で中身が
+// 同一（same_item）のタプルが repr の途中なら busy。型ごとに覚えるので、外側と内側のタプルは別に数える。
+template <class Tup>
+class TupleReprGuard {
+ public:
+  explicit TupleReprGuard(const Tup& t)
+      : busy_(std::ranges::any_of(tuple_repr_busy<Tup>, [&t](const Tup* p) { return same_item(*p, t); })) {
+    if (!busy_) tuple_repr_busy<Tup>.push_back(&t);
+  }
+  ~TupleReprGuard() {
+    if (!busy_) tuple_repr_busy<Tup>.pop_back();
+  }
+  TupleReprGuard(const TupleReprGuard&) = delete;
+  TupleReprGuard& operator=(const TupleReprGuard&) = delete;
+  // 同じタプルの repr の途中か。
+  bool busy() const noexcept { return busy_; }
+
+ private:
+  bool busy_;
+};
+
 template <class... T>
 Str tuple_repr(const std::tuple<T...>& t) {
   Str s = "(";
@@ -76,11 +142,14 @@ Str tuple_repr(const std::tuple<T...>& t) {
 
 // タプルの要素は repr で表示する。(1, 'a', 2.0)、要素が1つなら (1,)、空なら ()。要素の repr が利用者のクラスの
 // repr を呼びうるタプルは、利用者のコードが動く前にコピーして持つ（参照のままだと、利用者のコードがリストの要素や
-// フィールドのタプルを消しうる）。
+// フィールドのタプルを消しうる）。Python の Py_ReprEnter と同じく、repr の途中のタプル（中身が同一のもの）に
+// 戻ったら (...) にする。空のタプルは、Python と同じく見ない（ReachesUser が false）。
 template <class... T>
 Str to_str(const std::tuple<T...>& t) {
   if constexpr (detail::ReachesUser<std::tuple<T...>>::value) {
     const std::tuple<T...> keep = t;
+    detail::TupleReprGuard<std::tuple<T...>> guard(keep);
+    if (guard.busy()) return "(...)";
     return detail::tuple_repr(keep);
   } else {
     return detail::tuple_repr(t);
@@ -185,7 +254,7 @@ Str set_repr(const Set<T>& st) {
 // 後に見る。repr の間は、入れ物のハンドルのコピーを持つ（利用者のコードが変数に別の入れ物を入れても消えない）。
 // 要素も、利用者のコードが動く前にコピーを持つ（リストは list_repr、辞書と集合は取り出した値。利用者のコードが
 // 入れ物を変えても、repr している要素は消えない）。
-// 長さの決まったタプル（std::tuple）は値で、同じタプルかどうかがわからないので、覚えない。
+// 長さの決まったタプル（std::tuple）は値で番号がないので、中身で見分ける（上の to_str と TupleReprGuard）。
 
 // [1, 'a']。要素は repr で表示する。
 template <class T>

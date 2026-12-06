@@ -249,6 +249,21 @@ fn fstring_parts_in_order() {
 }
 
 #[test]
+fn plain_tuple_repr_is_unchanged() {
+    // 利用者のクラスに届かないタプルの str・f 文字列・print は、計画3の前と同じ C++ のまま（コピーするか、repr の
+    // 途中のタプルを覚えるかは、ランタイムの to_str が型で決める。runtime/print.hpp の ReachesUser）。
+    let cpp = build("t = (1, \"a\", 2.5)\nu = [(t, 1)]\nprint(t, str(t), f\"{t}!\", u)\n");
+    assert!(
+        cpp.contains(
+            "({ pt::Str t_1 = pt::to_str(g_t); pt::print(pt::Str(\" \", 1), pt::Str(\"\\012\", 1), g_t, t_1, ({ pt::Str t_2; t_2 += pt::to_str(g_t); t_2 += pt::Str(\"!\", 1); std::move(t_2); }), g_u); });"
+        ),
+        "{cpp}"
+    );
+    // 値の構造体のないプログラムには、pt_same を書かない。
+    assert!(!cpp.contains("pt_same"), "{cpp}");
+}
+
+#[test]
 fn print_copies_args_only_when_user_str_runs() {
     // 表示の途中で利用者のコードが動かなければ、引数は参照のまま渡す（コピーしない）。
     let cpp = build("a = [\"x\"]\ns = \"y\"\nprint(a, a[0], s)\n");
@@ -409,10 +424,13 @@ fn value_classes() {
         "bool pt_eq(const c_S& a, const c_S& b) { return (a->a_total == b->a_total && a->a_size == b->a_size); }",
         // 自分を含められないので、repr の途中かどうかを覚えない。
         "pt::Str pt_repr(const c_S& x) { pt::Str s = ",
+        // 中身が同一か（長さの決まったタプルの repr が、repr の途中のタプルを見分けるのに使う）。
+        "bool pt_same(const c_S& a, const c_S& b) { return pt::detail::same_item(a.a_total, b.a_total) && pt::detail::same_item(a.a_size, b.a_size); }",
     ] {
         assert!(cpp.contains(want), "{want} がない：\n{cpp}");
     }
-    assert!(!cpp.contains("same("), "{cpp}");
+    // 同じオブジェクトかどうか（`same`・`id`）は使わない。
+    assert!(!cpp.contains(".same("), "{cpp}");
     assert!(!cpp.contains(".id()"), "{cpp}");
 
     // __init__ の self は参照で受け取り、ほかのメソッドは値で受け取る。
