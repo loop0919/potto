@@ -1,0 +1,49 @@
+# expect: python
+# __init__ の内包表記とジェネレータ式で、値を入れたフィールドを読む（Python 3.12 からの内包表記と同じく、その場で読む）。
+
+
+class SegTree:
+    def __init__(self, n, e):
+        self.n = n
+        self.e = e
+        self.size = 1
+        while self.size < n:
+            self.size *= 2
+        self.d = [self.e for _ in range(2 * self.size)]
+
+
+st = SegTree(5, 0)
+print(len(st.d), st.size, st.d[:3])
+
+
+class Stats:
+    def __init__(self, a):
+        self.a = a
+        self.total = sum(self.a[i] for i in range(len(a)))
+        self.big = [x for x in self.a if x * 2 > self.total]
+        self.pos = {x: i for i, x in enumerate(self.a) if x != self.total}
+        self.seen = {x % 3 for x in self.a}
+        self.grid = [[self.total + i + j for j in range(i)] for i in range(len(self.a))]
+        self.top = max(self.a[i] for i in range(len(self.a)) if self.a[i] < self.total)
+
+
+s = Stats([1, 5, 2])
+print(s.total, s.big, s.pos, s.seen, s.grid, s.top)
+
+
+# 書き換えるクラス（ハンドル）でも同じ。
+class Grid:
+    def __init__(self, h, w):
+        self.h = h
+        self.w = w
+        self.cells = [["." for _ in range(self.w)] for _ in range(self.h)]
+        self.count = sum(len(row) for row in self.cells)
+
+    def put(self, i, j):
+        self.cells[i][j] = "#"
+        self.count -= 1
+
+
+g = Grid(2, 3)
+g.put(1, 2)
+print(g.count, ["".join(r) for r in g.cells])

@@ -542,8 +542,8 @@ fn check_class(res: &Resolution, p: &PendingClass) -> Vec<Diagnostic> {
 /// - 値の入っていない `self.x` を読めば field_before_set（フィールドごとに1つ）。
 /// - return と本体の終わりで、値の入っていないフィールドがあれば field_unset（フィールドごとに1つ）。
 /// - すべてのフィールドに値が入る前に、self を `self.x` の読み書き以外で使えば self_before_fields（最初の
-///   1つ）。メソッドの呼び出し（`self.f`）、self そのもの、入れ子の def・無名関数・内包表記の中の self。
-///   内包表記の最初の in の式は、Python と同じく内包表記の外で読む。
+///   1つ）。メソッドの呼び出し（`self.f`）、self そのもの、入れ子の def・無名関数の中の self。
+///   内包表記とジェネレータ式は、その場で読むとみなし、外と同じに確かめる（`comp`）。
 struct InitFlow<'r> {
     res: &'r Resolution,
     /// self の変数。
@@ -729,26 +729,20 @@ impl InitFlow<'_> {
         }
     }
 
-    /// 内包表記。最初の in の式は外で読み、ほかの部分で self を使えば、self を使ったことにする。
+    /// 内包表記とジェネレータ式。Python 3.12 からの内包表記と同じく、その場で読むとみなす（`[self.e for _ in a]`、
+    /// `sum(self.a[i] for i in r)`）。`self.x` はほかの読み出しと同じく値の入ったフィールドかを確かめ、`self`
+    /// そのものとメソッドだけを self を使ったことにする（value_class.rs の決まりと同じ）。後で回すジェネレータ式
+    /// が、作った後に値を入れるフィールドを読むと誤りになるが、Python より狭いだけである。for の代入先は名前
+    /// だけで（ほかは型推論が誤りにする）、読まない。
     fn comp(&mut self, gens: &[Comprehension], elts: &[&Expr], set: &[bool]) {
-        let Some((first, rest)) = gens.split_first() else {
-            return;
-        };
-        self.expr(&first.iter, set);
-        let mut inner: Vec<&Expr> = elts.to_vec();
-        inner.push(&first.target);
-        inner.extend(&first.ifs);
-        for g in rest {
-            inner.push(&g.target);
-            inner.push(&g.iter);
-            inner.extend(&g.ifs);
+        for g in gens {
+            self.expr(&g.iter, set);
+            for c in &g.ifs {
+                self.expr(c, set);
+            }
         }
-        let at = inner
-            .into_iter()
-            .filter_map(|x| self.first_self(x))
-            .min_by_key(|s| s.start);
-        if let Some(at) = at {
-            self.self_use(at, set);
+        for e in elts {
+            self.expr(e, set);
         }
     }
 
@@ -1254,13 +1248,40 @@ mod tests {
         ok(
             "class A:\n  def __init__(self):\n    self.x = 1\n    def g():\n      return self.x\n    f = y => g() + self.x + y\n    print(f(1))\n",
         );
-        // 内包表記の最初の in の式は外で読む。ほかの部分の self は、self を使ったことにする。
+        // 内包表記とジェネレータ式は、その場で読む（Python 3.12 からの内包表記と同じ）。値の入ったフィールドの
+        // self.x は、どの部分でも読める。
         ok(
             "class A:\n  def __init__(self, n):\n    self.n = n\n    self.g = [[] for _ in range(self.n)]\n    self.k = 0\n",
         );
+        ok(
+            "class A:\n  def __init__(self, n, e):\n    self.n = n\n    self.e = e\n    self.d = [self.e for _ in range(2 * self.n)]\n    self.k = {i: [self.n] for i in range(self.n) for j in range(self.n) if i < self.n}\n",
+        );
+        ok(
+            "class A:\n  def __init__(self, a):\n    self.a = a\n    self.t = sum(self.a[i] for i in range(len(a)))\n",
+        );
+        // 値の入っていないフィールドを読めば、ほかの読み出しと同じく field_before_set（self を使ったことにはしない）。
         assert_eq!(
             errs_at(
-                "class A:\n  def __init__(self, n):\n    self.n = n\n    self.g = [self.n for _ in range(3)]\n    self.k = 0\n"
+                "class A:\n  def __init__(self, n):\n    self.g = [self.k for _ in range(n)]\n    self.k = 0\n"
+            ),
+            vec![format!("{}@3:15", msg::field_before_set("k"))]
+        );
+        assert_eq!(
+            errs_at(
+                "class A:\n  def __init__(self, n):\n    self.n = n\n    self.g = [i for i in range(n) if i < self.k]\n    self.k = 0\n"
+            ),
+            vec![format!("{}@4:42", msg::field_before_set("k"))]
+        );
+        // self そのものとメソッドは、self を使ったことにする。
+        assert_eq!(
+            errs_at(
+                "class A:\n  def __init__(self, n):\n    self.n = n\n    self.g = [self for _ in range(3)]\n    self.k = 0\n"
+            ),
+            before("4:15")
+        );
+        assert_eq!(
+            errs_at(
+                "class A:\n  def __init__(self, n):\n    self.n = n\n    self.g = [self.f() for _ in range(3)]\n    self.k = 0\n  def f(self):\n    return 1\n"
             ),
             before("4:15")
         );
