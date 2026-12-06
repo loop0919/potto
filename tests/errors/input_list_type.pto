@@ -1,0 +1,4 @@
+input:
+    n: int
+    a: list[int]
+print(n, a)

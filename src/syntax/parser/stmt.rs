@@ -757,6 +757,42 @@ impl Parser {
         Some(InputDecl { names, ty, span })
     }
 
+    /// `list[int]` の `[...]` を、行の終わりを越えずに読み飛ばす。中が input: で使える
+    /// 型の名前1つだけなら、その名前を返す（ヒントの例に使う）。
+    fn skip_type_args(&mut self) -> Option<&'static str> {
+        if !self.at_op(Op::LBracket) {
+            return None;
+        }
+        let mut depth = 0;
+        let mut names = Vec::new();
+        loop {
+            match self.peek().clone() {
+                TokenKind::Op(Op::LBracket) => depth += 1,
+                TokenKind::Op(Op::RBracket) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        self.bump();
+                        break;
+                    }
+                }
+                TokenKind::Name(n) => names.push(n),
+                TokenKind::Newline | TokenKind::Eof => break,
+                _ => {}
+            }
+            self.bump();
+        }
+        match names.as_slice() {
+            [n] => match n.as_str() {
+                "int" => Some("int"),
+                "int1" => Some("int1"),
+                "float" => Some("float"),
+                "str" => Some("str"),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn parse_input_type(&mut self) -> InputType {
         let span = self.span();
         match self.peek().clone() {
@@ -768,7 +804,20 @@ impl Parser {
                     "float" => InputType::Float,
                     "str" => InputType::Str,
                     _ => {
-                        self.diag_at(msg::bad_input_type(&n), span);
+                        // Python の型注釈の書き方（`list[int]`）なら `[...]` まで読み、
+                        // エラーを1つにして、input: の書き方をヒントで案内する。
+                        let elem = self.skip_type_args();
+                        let whole = span.to(self.prev_span());
+                        let mut d = Diagnostic::error(msg::bad_input_type(&n), whole);
+                        match n.as_str() {
+                            "list" | "List" => {
+                                d = d.help(msg::input_list_help(elem.unwrap_or("int")));
+                            }
+                            "tuple" | "Tuple" => d = d.help(msg::input_tuple_help()),
+                            _ => {}
+                        }
+                        self.syntax_errors += 1;
+                        self.diags.push(d);
                         InputType::Error
                     }
                 }
@@ -950,6 +999,51 @@ mod tests {
         );
         assert_eq!(md("input: int = 3").0, "(annassign input int 3)");
         assert_eq!(md("input()").0, "(call input)");
+    }
+
+    /// Python の型注釈の書き方（`list[int]`）で書いたときは、エラーを1つだけ出して、
+    /// input: の書き方をヒントで案内する。
+    #[test]
+    fn input_python_style_types() {
+        let hints = |src: &str| {
+            let file = SourceFile::new("t.pto", src);
+            let (_, ds) = parse(&file);
+            ds.into_iter()
+                .map(|d| (d.message, d.help))
+                .collect::<Vec<_>>()
+        };
+        let bad = |name: &str| msg::bad_input_type(name);
+        let list_help = |elem: &str| {
+            Some(format!(
+                "配列は [{elem}; N] のように、要素の型と個数を書きます"
+            ))
+        };
+        assert_eq!(
+            hints("input:\n  n: int\n  a: list[int]\n"),
+            vec![(bad("list"), list_help("int"))]
+        );
+        assert_eq!(
+            hints("input:\n  s: list[str]\n"),
+            vec![(bad("list"), list_help("str"))]
+        );
+        assert_eq!(
+            hints("input:\n  g: list[list[int]]\n  a: list\n"),
+            vec![
+                (bad("list"), list_help("int")),
+                (bad("list"), list_help("int"))
+            ]
+        );
+        assert_eq!(
+            hints("input: p: tuple[int, str]\n"),
+            vec![(
+                bad("tuple"),
+                Some("タプルは (int, str) のように書きます".to_string())
+            )]
+        );
+        assert_eq!(
+            hints("input:\n  x: dict[int, int]\n"),
+            vec![(bad("dict"), None)]
+        );
     }
 
     #[test]

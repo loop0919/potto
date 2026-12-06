@@ -212,6 +212,14 @@ pub fn tuple_index(i: i64, n: usize) -> String {
 pub fn bad_input_type(name: &str) -> String {
     format!("input: に書ける型ではありません：{name}")
 }
+/// input: に `list[int]` と書いたときのヒント。
+pub fn input_list_help(elem: &str) -> String {
+    format!("配列は [{elem}; N] のように、要素の型と個数を書きます")
+}
+/// input: に `tuple[int, str]` と書いたときのヒント。
+pub fn input_tuple_help() -> String {
+    "タプルは (int, str) のように書きます".to_string()
+}
 /// ループの中の、値のない型注釈（毎回のくり返しで値が消えるので、書けなくしている）。
 pub fn bare_ann_in_loop() -> String {
     "ループの中では、値のない型注釈は書けません".to_string()
@@ -560,6 +568,11 @@ mod tests {
             "potto の内部エラーです。\n  式の型がない（src/codegen/mod.rs:1:2）"
         );
         assert_eq!(bad_char('$'), "使えない文字です：$");
+        assert_eq!(
+            input_list_help("int"),
+            "配列は [int; N] のように、要素の型と個数を書きます"
+        );
+        assert_eq!(input_tuple_help(), "タプルは (int, str) のように書きます");
         assert_eq!(
             bare_ann_in_loop_help("x", "int"),
             "`x: int = …` のように値を書くか、ループの前に書いてください"
