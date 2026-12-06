@@ -19,6 +19,14 @@
 //!   `__eq__` を書いたクラスがない。Python の dataclass の `==` は同じオブジェクトなら等しいとし、値の構造体は
 //!   フィールドを比べるので、その `__eq__` が同じオブジェクトに False を返すと結果が変わる。float のフィールドの
 //!   NaN でも同じことが起きるが、これは値の構造体にしたまま、README の「出力が違うもの」に書く。
+//! - `__repr__` を書いていない dataclass は、フィールドの型（コンテナの中と、`__repr__` のない dataclass の
+//!   フィールドも）に `__repr__` を書いたクラスがない。Python の dataclass の repr は、repr の途中の同じオブジェクトを
+//!   `...` にする（reprlib.recursive_repr）。値の構造体には同じオブジェクトがないので、利用者の `__repr__` から
+//!   （モジュールの変数などを通って）同じオブジェクトの repr に戻ると止まらない。利用者の `__repr__` を呼ばなければ、
+//!   生成する repr は利用者のコードを呼ばないので、戻ることはない。生成する `pt_eq` と `pt_hash` は、上の決まりで、
+//!   同じオブジェクトのコピーどうしの比べに利用者のコードを呼ばず（クラスのフィールドとコンテナの要素は、ハンドルの
+//!   `same` か、同じ決まりを満たす値の構造体）、ハッシュは利用者の `__hash__` だけ（Python も同じオブジェクトを
+//!   覚えない）なので、戻っても結果は変わらない。
 //! - フィールドの型に、そのクラス自身が（ほかのクラスのフィールドを通しても）出てこない。
 //!
 //! コンテナの中の比べ：`in`、リストの `count`・`index`・`remove`、タプル・リスト・辞書・集合どうしの比べ
@@ -76,6 +84,7 @@ pub fn value_classes(checked: &Checked, module: &Module) -> Vec<bool> {
                     EqKind::User => !s.in_container[c],
                     EqKind::Fields => !s.user_eq_field(c, &mut vec![false; s.kind.len()]),
                 }
+                && !repr_calls_user(checked, c)
                 && !contains_self(checked, c)
         })
         .collect()
@@ -477,6 +486,37 @@ fn contains_self(checked: &Checked, c: usize) -> bool {
                     return true;
                 }
                 if !seen[x] {
+                    seen[x] = true;
+                    stack.push(x);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// クラス c が、生成する repr（`__repr__` を書いていない dataclass。Python では reprlib.recursive_repr で同じ
+/// オブジェクトに戻るのを止める）から、利用者の `__repr__` を呼びうるか。フィールドの型に出てくるクラスのうち、
+/// `__repr__` を書いたものがあるか（`__repr__` のない dataclass は、そのフィールドもたどる。ほかのクラスの repr は
+/// Python の object.__repr__ と同じ形で、利用者のコードを呼ばない）。
+fn repr_calls_user(checked: &Checked, c: usize) -> bool {
+    let res = &checked.res.classes;
+    let generated = |d: usize| res[d].dataclass && !res[d].wrote("__repr__");
+    if !generated(c) {
+        return false;
+    }
+    let mut seen = vec![false; checked.classes.len()];
+    seen[c] = true;
+    let mut stack = vec![c];
+    while let Some(d) = stack.pop() {
+        for (_, t) in &checked.classes[d].fields {
+            let mut found = Vec::new();
+            classes_in(t, &mut found);
+            for x in found {
+                if res[x].wrote("__repr__") {
+                    return true;
+                }
+                if generated(x) && !seen[x] {
                     seen[x] = true;
                     stack.push(x);
                 }

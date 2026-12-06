@@ -25,9 +25,10 @@
 //! - 作る関数は `c_P self{};` に値を入れて返す。`__init__` の self は参照 `c_P&` で受け取り、ほかのメソッドは
 //!   値で受け取る。
 //! - つなぎは同じ名前で、同じオブジェクトかどうか（`same`・`id`）を使わない。dataclass の `pt_eq` はフィールドの
-//!   比べだけで、`pt_repr` は repr の途中のオブジェクトを覚えない（自分を含められない）。`__eq__` のない、
-//!   dataclass でないクラスの `pt_eq` と、`__hash__` のないクラスの `pt_hash` は書かない（値の構造体は、
-//!   同じオブジェクトかどうかの比べとハッシュに使わないので、呼ばれない）。
+//!   比べだけで、`pt_repr` は repr の途中のオブジェクトを覚えない（値の構造体の生成する repr は利用者のコードを
+//!   呼ばないので、repr の途中に戻らない。sema/value_class.rs）。`__eq__` のない、dataclass でないクラスの
+//!   `pt_eq` と、`__hash__` のないクラスの `pt_hash` は書かない（値の構造体は、同じオブジェクトかどうかの比べと
+//!   ハッシュに使わないので、呼ばれない）。
 
 use super::Gen;
 use super::expr::{ParamSlot, Use, param_slots};
@@ -504,8 +505,9 @@ fn dataclass_eq(c: &ClassInfo) -> String {
 /// `__repr__` のないクラスの `pt_repr` の本体（引数は x）。dataclass は Python と同じく
 /// `P(x=1, y='a')`（フィールドの値は repr）。自分を含む dataclass の repr の途中の同じオブジェクトは、Python の
 /// reprlib.recursive_repr と同じく `...` にする（`pt::ReprGuard`）。ほかのクラスは Python の object.__repr__ と
-/// 同じ形。値の構造体は自分を含められないので、repr の途中かどうかを覚えない。値の構造体には id がないので、
-/// object.__repr__ の形からアドレスを除く（`<__main__.P object>`。実行時エラーの文言にだけ出る）。
+/// 同じ形。値の構造体の生成する repr は、利用者の `__repr__` を呼ばず（sema/value_class.rs）、repr の途中に戻らない
+/// ので、repr の途中かどうかを覚えない。値の構造体には id がないので、object.__repr__ の形からアドレスを除く
+/// （`<__main__.P object>`。実行時エラーの文言にだけ出る）。
 fn repr_hook(c: &ClassInfo) -> String {
     if !c.dataclass && c.value {
         let text = format!("<__main__.{} object>", c.name);

@@ -406,6 +406,8 @@ fn value_classes() {
     let e = "class E:\n  def __init__(self, x):\n    self.x = x\n  def __eq__(self, o):\n    return self.x == o.x\n";
     let eh = "class H:\n  def __init__(self, x):\n    self.x = x\n  def __eq__(self, o):\n    return self.x == o.x\n  def __hash__(self):\n    return self.x\n";
     let k = "@dataclass\nclass K:\n  a: int\n  def __hash__(self):\n    return self.a\n";
+    let hr = "class H:\n  def __repr__(self):\n    return \"H\" + str(gs)\n";
+    let gs = "gs: list[V] = []\n";
     let l = "class L:\n  def __init__(self, v):\n    self.v = v\n  def __lt__(self, o):\n    return self.v < o.v\n";
     let handles = [
         // __init__ の外でフィールドに代入する。
@@ -439,6 +441,11 @@ fn value_classes() {
         // タプルの並べ替えと min（最初に == でない要素を探す）。key の値も同じ。
         ("L", format!("{l}ts = [(L(2), 1), (L(1), 2)]\nts.sort()\nprint(ts[0][1], min(ts)[1])\n")),
         ("L", format!("{l}def key(x):\n  return (x, 0)\nprint(sorted([L(2), L(1)], key=key)[0].v)\n")),
+        // __repr__ のない dataclass のフィールドの型に、__repr__ を書いたクラスがある（コンテナの中も、dataclass の
+        // フィールドを通しても）。利用者の __repr__ から同じオブジェクトの repr に戻ると、Python は ... にする。
+        ("V", format!("{hr}@dataclass\nclass V:\n  tag: int\n  h: H\n{gs}v = V(1, H())\ngs.append(v)\nprint(v)\n")),
+        ("V", format!("{hr}@dataclass\nclass V:\n  tag: int\n  hs: list[H]\n{gs}v = V(1, [H()])\ngs.append(v)\nprint(v)\n")),
+        ("V", format!("{hr}@dataclass\nclass W:\n  h: H\n@dataclass\nclass V:\n  tag: int\n  w: W\n{gs}v = V(1, W(H()))\ngs.append(v)\nprint(v)\n")),
         // dataclass のフィールドのクラスが __eq__ を書いている（dataclass の == は、同じオブジェクトなら等しい）。
         ("D", format!("{e}@dataclass\nclass D:\n  e: E\nd = D(E(1))\nprint(d == d)\n")),
     ];
@@ -454,6 +461,17 @@ fn value_classes() {
         "{l}xs = sorted([L(2), L(1)])\nprint(xs[0].v, max(L(1), L(3)).v, min(xs).v, L(1) < L(2))\n"
     ));
     assert!(is_value(&cpp, "L"), "{cpp}");
+    // repr が利用者の __repr__ を呼ばない dataclass（フィールドのクラスは __str__ だけ）と、__repr__ を書いた
+    // dataclass（Python も repr の途中のオブジェクトを覚えない）は、値の構造体でよい。
+    let n = "class N:\n  def __str__(self):\n    return \"n\"\n";
+    let cpp = build(&format!(
+        "{n}@dataclass\nclass V:\n  tag: int\n  n: N\nprint(V(1, N()).tag, V(2, N()).n)\n"
+    ));
+    assert!(is_value(&cpp, "V"), "{cpp}");
+    let cpp = build(&format!(
+        "{hr}@dataclass\nclass V:\n  h: H\n  def __repr__(self):\n    return \"V\"\n{gs}gs.append(V(H()))\nprint(gs, gs[0].h)\n"
+    ));
+    assert!(is_value(&cpp, "V"), "{cpp}");
     // __eq__ を書いたクラスの、利用者のコードの == は、値の構造体でもよい。
     let cpp = build(&format!("{e}print(E(1) == E(1), E(1) != E(2))\n"));
     assert!(is_value(&cpp, "E"), "{cpp}");

@@ -182,3 +182,22 @@ h2 = h
 h2.c.n += 1
 h.c.n += 10
 print(h.tag, h.c.n, h2.c.n, cnt.n)
+
+
+# 利用者の __repr__ から、表示している途中の dataclass の repr に戻る。Python は同じオブジェクトを ... にする
+# （値の構造体にしない。判断13）。
+class Show:
+    def __repr__(self):
+        return "Show" + str(shown)
+
+
+@dataclass
+class Tagged:
+    tag: int
+    s: Show
+
+
+shown: list[Tagged] = []
+tg = Tagged(1, Show())
+shown.append(tg)
+print(tg, len(shown))
