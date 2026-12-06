@@ -140,7 +140,8 @@ impl<'a> Infer<'a> {
             let mut default = None;
             if f.ann.is_some() {
                 // クラスの直下の型注釈（同じ名前を何度書いてもよい）と、最後に書いた値（Python と同じく、それが
-                // 既定値になる）。
+                // 既定値になる）。既定値は def の既定値と同じく、型注釈と同じ型の定数だけ。最後でない値も確かめる
+                // （Python はクラスを作るときにすべての値を評価する。定数なら評価しなくても同じ）。
                 let mut last = None;
                 for b in &c.body.stmts {
                     let StmtKind::AnnAssign { target, ann, value } = &b.kind else {
@@ -160,15 +161,14 @@ impl<'a> Infer<'a> {
                         }
                         None => self.mark_poison(&t),
                     }
-                    if let Some(v) = value {
-                        last = Some((v, a.map(|a| (a, at))));
+                    if let (true, Some(v)) = (dataclass, value) {
+                        last = Some(self.default_value(v, a.map(|a| (a, at)).as_ref()));
                     }
                 }
                 if dataclass {
                     match last {
-                        // 既定値は def の既定値と同じく、型注釈と同じ型の定数だけ（型は型注釈で決まっている）。
-                        Some((v, a)) => {
-                            default = Some(self.default_value(v, a.as_ref()));
+                        Some(d) => {
+                            default = Some(d);
                             after_default = true;
                         }
                         None if after_default => {
@@ -1708,7 +1708,20 @@ mod tests {
         );
         assert_eq!(
             errs("@dataclass\nclass T:\n  a: list[int] = []\n  a: list[int] = []\n  b: int = 0\n"),
+            vec![msg::default_not_const(), msg::default_not_const()]
+        );
+        // 最後でない値も定数だけ（Python はクラスを作るときに評価するので、止まったり入力を読んだりしうる）。
+        assert_eq!(
+            errs("@dataclass\nclass T:\n  a: int = 1 // 0\n  a: int = 3\nprint(T())\n"),
             vec![msg::default_not_const()]
+        );
+        assert_eq!(
+            errs("class T:\n  a: int = int(input())\n  a: int = 3\nprint(T())\n"),
+            vec![msg::default_not_const()]
+        );
+        assert_eq!(
+            errs("@dataclass\nclass T:\n  a: int = \"x\"\n  a: int = 3\n"),
+            vec!["型が合いません：int と str"]
         );
     }
 
