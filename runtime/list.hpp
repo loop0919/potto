@@ -179,9 +179,10 @@ class List {
     for (i64 k = 0; k < n; ++k) r.v().insert(r.v().end(), v().begin(), v().end());
     return r;
   }
-  // a *= n。
+  // a *= n。空のリストは n が大きくてもすぐに返す（外の繰り返しを n - 1 回回さない）。
   void repeat_in_place(i64 n) const {
     if (n <= 0) return clear();
+    if (v().empty()) return;
     const std::size_t m = v().size();
     std::size_t total;
     if (__builtin_mul_overflow(m, static_cast<u64>(n), &total)) throw std::length_error("List::repeat_in_place");

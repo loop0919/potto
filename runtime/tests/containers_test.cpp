@@ -47,19 +47,38 @@ static void list_basic() {
   CHECK(pt::to_str(d) == "[0, 9, 1, 0, 9, 1]");
   d.repeat_in_place(0);
   CHECK(d.len() == 0 && pt::List<i64>{1}.repeat(-1).len() == 0);
+  // 空のリストの *= は、n が大きくてもすぐに終わる（Python の `a = []; a *= 10**18` と同じ）。
+  d.repeat_in_place(i64{1} << 62);
+  CHECK(d.len() == 0 && pt::List<i64>{}.repeat(i64{1} << 62).len() == 0);
   c.clear();
   CHECK(c.len() == 0 && !pt::truthy(c));
 }
 
-// 1要素の extend を繰り返しても、append と同じ程度の時間で終わる（容量を倍々に増やす）。
+// コピーとムーブで作られた回数を数える要素。
+struct Counted {
+  static inline i64 made = 0;
+  Counted() = default;
+  Counted(const Counted&) { ++made; }
+  Counted(Counted&&) noexcept { ++made; }
+  Counted& operator=(const Counted&) = default;
+  Counted& operator=(Counted&&) noexcept = default;
+};
+
+// 1要素の extend を繰り返しても、append と同じく容量を倍々に増やす。要素をコピーとムーブで作る回数は、
+// 足す n 回と、容量を増やすときに移す 2n 回ほどまでで、4n 回より少ない。大きさをちょうどに reserve
+// すると、毎回すべてを移すので n^2/2 回ほどになる。時間では測らない（ほかのテストと並べると揺れる）。
 static void extend_loop() {
-  pt::List<i64> a;
-  const pt::List<i64> one{7};
-  const auto t0 = std::chrono::steady_clock::now();
-  for (i64 i = 0; i < 200000; ++i) a.extend(one);
-  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-  CHECK(a.len() == 200000 && a.get(-1) == 7);
-  CHECK(ms < 1000);
+  constexpr i64 n = 10000;
+  pt::List<Counted> a;
+  const pt::List<Counted> one{Counted{}};
+  Counted::made = 0;
+  for (i64 i = 0; i < n; ++i) a.extend(one);
+  CHECK(a.len() == n);
+  CHECK(Counted::made < 4 * n);
+  pt::List<i64> b;
+  const pt::List<i64> seven{7};
+  for (i64 i = 0; i < n; ++i) b.extend(seven);
+  CHECK(b.len() == n && b.get(-1) == 7);
 }
 
 // sort は安定で、reverse=True は比較を逆にする（等しい要素は元の順のまま。並べてから逆にしない）。

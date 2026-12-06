@@ -50,6 +50,10 @@ a = [1, 2]
 a *= 2
 a = a * 2
 print(a)
+e = []
+e *= 10**18
+e = e * 10**18
+print(e, len(e))
 t = (a, 1)
 a[0] = 100
 print(t)
