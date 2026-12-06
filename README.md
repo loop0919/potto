@@ -64,9 +64,10 @@ cargo install --path .
 
 ### 値の使い方
 
-- `map`・`filter`・`zip`・`enumerate`・`reversed`・`range`・`d.keys()`・`d.values()`・`d.items()`・ジェネレータ式は、`for`、`list(...)` や `sum(...)` などの引数、`print(*...)`、`in`、分解（`n, m = map(int, input().split())`）にそのまま使います。
-- これらを変数に入れるとエラーです。何度も使うなら `list(...)` で包みます。
-- `sum(x for x in a, 0)` のように、ジェネレータ式をほかの引数と並べるときは `( )` で囲みます（Python と同じ）。
+- `map`・`filter`・`zip`・`enumerate`・`reversed`・`range`・`d.keys()`・`d.values()`・`d.items()` は、`for`、`list(...)` や `sum(...)` などの引数、`print(*...)`、`in`、分解（`n, m = map(int, input().split())`）にそのまま使います。
+- ジェネレータ式は、`list`・`tuple`・`set`・`dict`・`sorted`・`sum`・`min`・`max`・`any`・`all`・`str.join`・`list.extend` の引数にだけ書けます。
+- どちらも、変数に入れるとエラーです。何度も使うなら `list(...)` で包みます。
+- `sorted(x for x in a, reverse=True)` のように、ジェネレータ式をほかの引数と並べるときは `( )` で囲みます（Python と同じ）。
 - 関数の値（無名関数、`def` の名前、`int` などの組み込み関数の名前）は、引数に渡すか、一度だけ代入する変数に入れて使います。
 - 関数の値は、リストに入れること、`return` で返すこと、`def` の中から `global`・`nonlocal` の変数に入れることはできません。
 
@@ -78,6 +79,9 @@ cargo install --path .
 - 集合は、入れた順に回り、その順で表示します。
 - `a | b` は a の順の後に b にだけある要素、`a & b` と `a - b` は a の順、`a ^ b` は a にだけある要素の後に b にだけある要素です。
 - 空の float のリストの `sum` は `0.0` です（Python は `0`）。
+- NaN（`float("nan")`）を入れたリスト・タプル・辞書は、値だけで比べます。
+  - `x = float("nan")`、`a = [x]` のとき、`a == a` と `x in a` は False、`a.count(x)` は 0 です。`a.index(x)` は止まります。
+  - Python は先に同じものかを見るので、True、True、1、0 です。
 
 ### エラーになるもの
 
@@ -125,6 +129,7 @@ sub:
 - `zip(*a)` などの `*` による展開（`print(*a)` は使えます）
 - スライスへの代入（`a[l:r] = b`）、タプルのスライス、`is`
 - `map(str.lower, a)` のように、メソッドを値として使うこと
+- `for` などでのジェネレータ式
 - 入れ子の `def` から、後で定義する入れ子の `def` を使うこと
 
 ## ライセンス

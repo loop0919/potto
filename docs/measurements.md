@@ -44,10 +44,11 @@
 計画2（コンテナ）を終えた時点で、同じ測り方で測り直した。
 
 - 日付：2026-12-06
-- コード：feat/containers の cbeb576（Task 15 まで）
+- コード：feat/containers の cbeb576（Task 15 まで）。Task 16 はコンパイラの動きを変えていない。
 - マシン：WSL2、`nproc` = 24（Intel Core i7-14650HX）
 - g++：g++ (Debian 15.2.0-14) 15.2.0
-- 測り方：`scripts/measure-run.sh` の `programs` を `tests/programs/hello.pto tests/programs/comprehensions.pto` に替えて、3回動かした。ほかは計画1と同じ（一時的なキャッシュ、`POTTO_NO_BIN_CACHE=1`、段ごとに1回ならしてから5回の中央値）。
+- 測り方：`scripts/measure-run.sh` を一時的に複製し、`programs` を `tests/programs/hello.pto tests/programs/comprehensions.pto` に替えて、3回動かした。ほかは計画1と同じ（一時的なキャッシュ、`POTTO_NO_BIN_CACHE=1`、段ごとに1回ならしてから5回の中央値）。
+- リポジトリの `scripts/measure-run.sh` は、hello.pto と functions.pto を測るままである。
 - 測っている間、ほかのコンパイルは動いていなかった（load average は 1 前後）。
 - 単位：秒
 
@@ -79,7 +80,7 @@
 
 ### 事前コンパイルのやり直し
 
-- 空のキャッシュで、既定の段（-O0）の `potto run tests/programs/hello.pto` を1回測った（ヘッダーの事前コンパイル、hello.pto のコンパイル、実行を合わせた時間）。
+- 新しく作った空の `POTTO_CACHE_DIR` で、既定の段（-O0）の `potto run tests/programs/hello.pto` を1回測った（ヘッダーの事前コンパイル、hello.pto のコンパイル、実行を合わせた時間）。
 - 5.142 秒だった。
 - キャッシュの大きさは 160 MB（`potto.hpp.gch` が 159 MB）。
 
@@ -100,3 +101,10 @@ functions.pto は計画2の Task 6B で関数が増えたので、2つの functi
 - hello.pto の -O0 は 0.770〜0.941 秒で、回ごとの差が大きい。上の「計画1の potto との比べ」では、計画1の potto と同じくらいだった。
 - 計画1の規則では、どの段も満たさないので -O0 になる。既定の段は -O0 のまま変えない。
 - 縮めるのは計画6で行う。
+
+### いくつもの機能を使うプログラム
+
+- 計画2の最終レビューでは、ふつうのプログラムも -O0 で 1.3〜1.6 秒かかった（load average は 0.5）。
+- 測ったのは、入力の配列を使うグラフの DFS と、f 文字列を使う無名関数のプログラムである。
+- 計画6でコンパイル時間を縮めるのは、comprehensions.pto だけでなく、ふつうのプログラムのためにも要る。
+- f 文字列の書式つきの部分ごとに作る `pt::Spec{}` は、-O2 で1つ約 5 ms かかる（Task 13 の測定）。これも同じ項目で扱う。
