@@ -71,6 +71,11 @@ class D:
         table[self.k + 100] = 0
         return "D" + str(self.k)
 
+    # __hash__ がないと、Python の集合の順はオブジェクトの番地で決まり、比べる出力が実行ごとに変わる。小さい int の
+    # ハッシュなら、Python の {D(5), D(6)} も入れた順（potto の順）に回る。
+    def __hash__(self):
+        return self.k
+
 
 table = {1: 0, 2: 0}
 ds = [D(1), D(2)]
