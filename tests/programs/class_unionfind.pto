@@ -1,0 +1,47 @@
+# expect: python
+# 配列で親と大きさを持つ UnionFind。find は再帰で経路を縮め、union は大きさで繋ぐ。
+import sys
+
+sys.setrecursionlimit(10**6)
+
+
+class UnionFind:
+    def __init__(self, n):
+        self.parent = list(range(n))
+        self.sz = [1] * n
+
+    def find(self, x):
+        if self.parent[x] == x:
+            return x
+        self.parent[x] = self.find(self.parent[x])
+        return self.parent[x]
+
+    def union(self, a, b):
+        a = self.find(a)
+        b = self.find(b)
+        if a == b:
+            return False
+        if self.sz[a] < self.sz[b]:
+            a, b = b, a
+        self.parent[b] = a
+        self.sz[a] += self.sz[b]
+        return True
+
+    def same(self, a, b):
+        return self.find(a) == self.find(b)
+
+    def size(self, x):
+        return self.sz[self.find(x)]
+
+
+n, q = map(int, input().split())
+uf = UnionFind(n)
+for _ in range(q):
+    t, u, v = map(int, input().split())
+    if t == 0:
+        uf.union(u, v)
+    elif uf.same(u, v):
+        print(1)
+    else:
+        print(0)
+print(*[uf.size(i) for i in range(n)])

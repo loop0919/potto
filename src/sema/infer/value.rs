@@ -145,6 +145,10 @@ impl Infer<'_> {
         }
         self.note_func_expr(e);
         let p = self.store.fresh();
+        if b == Builtin::Str {
+            // `map(str, ps)` は要素を表示する。
+            self.note_print(&p, e.span);
+        }
         let r = self.rule(e.id, e.span, Rule::BuiltinRef(b), vec![(p.clone(), e.span)]);
         Type::Func(vec![p], Box::new(r))
     }
@@ -427,6 +431,12 @@ fn nested_func(t: &Type, top: bool) -> bool {
         Type::Tuple(items) => items.iter().any(|i| nested_func(i, true)),
         Type::List(t) | Type::Set(t) | Type::VarTuple(t) | Type::Iter(t) => nested_func(t, true),
         Type::Dict(k, v) => nested_func(k, true) || nested_func(v, true),
-        Type::Var(_) | Type::Int | Type::Float | Type::Bool | Type::Str | Type::None => false,
+        Type::Var(_)
+        | Type::Int
+        | Type::Float
+        | Type::Bool
+        | Type::Str
+        | Type::None
+        | Type::Class(_) => false,
     }
 }

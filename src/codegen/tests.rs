@@ -247,3 +247,20 @@ fn fstring_parts_in_order() {
     assert!(!cpp.contains("({ pt::Str t_"), "{cpp}");
     assert!(cpp.contains("pt::to_str(g_x)"), "{cpp}");
 }
+
+#[test]
+fn classes_become_structs_and_handles() {
+    let p = "class P:\n  def __init__(self, x):\n    self.x = x\n    self.ys = []\n  def add(self, y):\n    self.ys.append(y)\n    return len(self.ys)\n";
+    let q = "class Q:\n  def __init__(self):\n    self.v = 0\n";
+    let cpp = build(&format!("{p}{q}p = P(1)\nprint(p.add(2.5))\n"));
+    for want in ["struct c_P", "pt::Obj<c_P>", "k_P(", "->a_ys"] {
+        assert!(cpp.contains(want), "{want} がない：\n{cpp}");
+    }
+    // 使わないクラスは書かない。
+    assert!(!cpp.contains("c_Q"), "{cpp}");
+    // self.a[i] の要素は、オブジェクトの中のリストを参照で持つ（コピーしない）。
+    let cpp = build(
+        "class S:\n  def __init__(self):\n    self.a = [\"ab\"]\n  def at(self, i):\n    return self.a[i][i + 1]\nprint(S().at(0))\n",
+    );
+    assert_eq!(element_copies(&cpp, "pt::Str"), 0, "{cpp}");
+}

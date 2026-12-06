@@ -1,0 +1,98 @@
+# expect: python
+# フィールドの読み書きと、メソッドの呼び出しの評価の順番。
+
+
+class UF:
+    def __init__(self, n):
+        self.parent = [i for i in range(n)]
+
+    # 右辺の self.find(...) を先に評価してから、self.parent[x] に入れる
+    def find(self, x):
+        if self.parent[x] == x:
+            return x
+        self.parent[x] = self.find(self.parent[x])
+        return self.parent[x]
+
+
+uf = UF(6)
+for i in range(5):
+    uf.parent[i + 1] = i
+print(uf.find(5), uf.parent)
+
+
+class P:
+    def __init__(self, v):
+        self.v = v
+        self.ys = [9, 9, 9, 9]
+        self.calls = 0
+
+    # 呼ぶたびに数を増やす
+    def k(self):
+        self.calls += 1
+        return self.calls - 1
+
+
+def bump(p):
+    p.v += 10
+    return 0
+
+
+# 左の p.v は bump の前の値
+p = P(1)
+print(p.v + bump(p), p.v)
+print(bump(p) + p.v, p.v)
+
+# a[i].v += f() は、a[i].v を f の前に読む
+a = [P(1), P(2)]
+
+
+def f():
+    a[0].v = 100
+    return 5
+
+
+a[0].v += f()
+print(a[0].v)
+
+# 値の p.k() が先（0）、添字の p.k() が後（1）
+q = P(0)
+q.ys[q.k()] = q.k()
+print(q.ys, q.calls)
+q.ys[q.k()] += q.k() + 7
+print(q.ys, q.calls)
+
+
+# 受け手を先に、引数を後に評価する
+class C:
+    def __init__(self, name):
+        self.name = name
+        self.log = []
+
+    def take(self, x, y):
+        self.log.append(x + y)
+        return self
+
+
+def pick(cs, i):
+    cs.append(C("new"))
+    return cs[i]
+
+
+cs = [C("a")]
+pick(cs, 0).take(len(cs), len(cs))
+print(len(cs), cs[0].log)
+
+
+# 値、受け手の順に評価する
+def which(cs, i):
+    print("target", i)
+    return cs[i]
+
+
+def value(v):
+    print("value", v)
+    return v
+
+
+which(cs, 1).name = value("z")
+print(cs[1].name)

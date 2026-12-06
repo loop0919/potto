@@ -67,7 +67,9 @@ impl Infer<'_> {
             StmtKind::Assert { test, msg } => {
                 self.expr(test);
                 if let Some(m) = msg {
-                    self.expr(m);
+                    // 失敗すれば、文言を表示する。
+                    let t = self.expr(m);
+                    self.note_print(&t, m.span);
                 }
             }
             StmtKind::Del(targets) => {
@@ -78,18 +80,8 @@ impl Infer<'_> {
             StmtKind::Input(decls) => self.input(decls),
             // 既定値の型を記録し、本体を1回だけ検査する（func.rs）。
             StmtKind::Def(f) => self.def_stmt(s.id, f),
-            // クラスの型はまだない。名前解決が受け付けたクラスに、まだ対応していないと出す（位置は
-            // `class` の語。デコレータがあるときは名前）。名前解決が断った class 文には重ねない。
-            StmtKind::Class(c) => {
-                if self.res.classes.iter().any(|k| k.stmt == s.id) {
-                    let span = if c.decorators.is_empty() {
-                        Span::new(s.span.start as usize, s.span.start as usize + "class".len())
-                    } else {
-                        c.name.span
-                    };
-                    self.error(msg::unsupported("class"), span);
-                }
-            }
+            // メソッドの本体を1回だけ検査する（class.rs）。
+            StmtKind::Class(c) => self.class_stmt(s, c),
             StmtKind::Break
             | StmtKind::Continue
             | StmtKind::Pass
@@ -120,11 +112,7 @@ impl Infer<'_> {
             }
             ExprKind::Tuple(xs) | ExprKind::List(xs) => self.unpack(target, xs, t, value, at),
             ExprKind::Subscript(base, index) => self.store_item(target, base, index, t, at),
-            ExprKind::Attribute(..) => {
-                if !self.root_unresolved(target) {
-                    self.unsupported("このメソッド", target.span);
-                }
-            }
+            ExprKind::Attribute(base, attr) => self.set_field(target, base, attr, t, at),
             // `*a` とほかの代入できない式は、構文解析が診断を出した。
             _ => self.poison_target(target),
         }
@@ -245,8 +233,11 @@ impl Infer<'_> {
         if let ExprKind::Subscript(base, index) = &target.kind {
             return self.aug_item(s, target, (base, index), op, value);
         }
+        if let ExprKind::Attribute(..) = &target.kind {
+            return self.aug_field(s, target, op, value);
+        }
         let Some(Ref::Var(v)) = self.res.refs.get(&target.id).copied() else {
-            // 属性への代入（assign が診断を出す）か、名前解決がエラーを出した名前。
+            // 名前解決がエラーを出した名前。
             let p = self.poison();
             return self.assign(target, &p, None, value.span);
         };
@@ -267,6 +258,27 @@ impl Infer<'_> {
                 // 型注釈を付けた添字への代入（`a[i]: int = v`）。
                 self.unsupported("この添字", target.span);
                 return;
+            }
+            if let ExprKind::Attribute(base, attr) = &target.kind {
+                // `self.x: T = v`。フィールドの型を注釈の型にし、値はその型と合うこと。
+                let ann_span = type_expr_span(ann);
+                let t = match (&ann_ty, &value) {
+                    (Some(a), Some((t, span))) => {
+                        if !self.is_poisoned(t)
+                            && let Err(err) = self.store.unify(a, t, *span)
+                        {
+                            self.mismatch(&err.left, &err.right, *span, Some(ann_span));
+                        }
+                        a.clone()
+                    }
+                    (Some(a), None) => a.clone(),
+                    (None, Some((t, _))) => {
+                        self.mark_poison(t);
+                        self.poison()
+                    }
+                    (None, None) => self.poison(),
+                };
+                return self.set_field(target, base, attr, &t, ann_span);
             }
             let p = self.poison();
             return self.assign(target, &p, None, target.span);
@@ -312,9 +324,12 @@ impl Infer<'_> {
                 "list" => Some(Type::list(self.store.fresh())),
                 "dict" => Some(Type::dict(self.store.fresh(), self.store.fresh())),
                 "set" => Some(Type::set(self.store.fresh())),
-                _ => {
-                    self.unsupported("この型注釈", n.span);
-                    None
+                name => {
+                    let t = self.class_ann(name);
+                    if t.is_none() {
+                        self.unsupported("この型注釈", n.span);
+                    }
+                    t
                 }
             },
             TypeExpr::Generic(n, args) if n.name == "tuple" => {

@@ -14,7 +14,6 @@
 use super::Gen;
 use super::expr::{Use, arg_expr, as_int, range_args, wrap};
 use super::iter::source;
-use super::names::cpp_type;
 use crate::sema::checked::{
     DictMethod, ListMethod, MethodCall, OpImpl, SetMethod, SetOp, StrMethod,
 };
@@ -28,7 +27,7 @@ impl<'a> Gen<'a> {
         let (pre, codes) = self.seq(&items);
         wrap(
             pre,
-            format!("{}{{{}}}", cpp_type(self.ty(e)), codes.join(", ")),
+            format!("{}{{{}}}", self.cpp(self.ty(e)), codes.join(", ")),
         )
     }
 
@@ -46,7 +45,7 @@ impl<'a> Gen<'a> {
             .collect();
         wrap(
             pre,
-            format!("{}{{{}}}", cpp_type(self.ty(e)), pairs.join(", ")),
+            format!("{}{{{}}}", self.cpp(self.ty(e)), pairs.join(", ")),
         )
     }
 
@@ -146,7 +145,7 @@ impl<'a> Gen<'a> {
         if is_in_place(imp) {
             // 要素のリスト・集合のハンドルを読み、その場で変えてから書き戻す（Python と同じく書き戻す）。
             let cur = self.temp();
-            self.line(&format!("{} {cur} = {read};", cpp_type(elem)));
+            self.line(&format!("{} {cur} = {read};", self.cpp(elem)));
             self.in_place(imp, &cur, value);
             self.line(&format!("{obj}.set({idx}, {cur});"));
             return;
@@ -157,7 +156,7 @@ impl<'a> Gen<'a> {
             read
         } else {
             let t = self.temp();
-            self.line(&format!("{} {t} = {read};", cpp_type(elem)));
+            self.line(&format!("{} {t} = {read};", self.cpp(elem)));
             t
         };
         let v = self.expr(value);
@@ -173,7 +172,7 @@ impl<'a> Gen<'a> {
         // 足すときは、先に元のコンテナを読む（Python は元のコンテナを変えてから、それを変数に入れ直す）。
         if self.shared(v) && self.calls_user(value) {
             let t = self.temp();
-            self.line(&format!("{} {t} = {name};", cpp_type(self.var_type(v))));
+            self.line(&format!("{} {t} = {name};", self.cpp(self.var_type(v))));
             self.in_place(imp, &t, value);
             self.line(&format!("{name} = {t};"));
         } else {
@@ -182,7 +181,7 @@ impl<'a> Gen<'a> {
     }
 
     /// リストか集合 `list`（何度も読める式）を value でその場で変える。value はここで評価する。
-    fn in_place(&mut self, imp: &OpImpl, list: &str, value: &Expr) {
+    pub(super) fn in_place(&mut self, imp: &OpImpl, list: &str, value: &Expr) {
         match imp {
             OpImpl::SetOp(op) => {
                 let v = self.expr(value);
@@ -334,7 +333,7 @@ impl<'a> Gen<'a> {
             let slot = slot.expect("型検査が引数の名前を確かめた");
             let x = xs[i];
             slots[slot] = Some(match m {
-                S::Join => source(&c[i + 1], self.ty(x), &Type::Str),
+                S::Join => source(&c[i + 1], self.ty(x), &Type::Str, &self.classes),
                 _ if m.int_params().contains(&params[slot]) => as_int(c[i + 1].clone(), self.ty(x)),
                 _ => c[i + 1].clone(),
             });
@@ -392,13 +391,13 @@ impl<'a> Gen<'a> {
     }
 
     /// e を評価し、何度も読める式にする（単純でなければ一時変数に入れる）。
-    fn reusable(&mut self, e: &Expr, has_call: bool) -> String {
+    pub(super) fn reusable(&mut self, e: &Expr, has_call: bool) -> String {
         let code = self.expr(e);
         if self.is_simple(e, !has_call) {
             return code;
         }
         let t = self.temp();
-        self.line(&format!("{} {t} = {code};", cpp_type(self.ty(e))));
+        self.line(&format!("{} {t} = {code};", self.cpp(self.ty(e))));
         t
     }
 
@@ -438,10 +437,12 @@ impl<'a> Gen<'a> {
             && !later.iter().any(|x| self.calls_user(x))
     }
 
-    /// e が変数か、変数に行き着く添字の読み出し（`a`、`a[i]`、`t[0][i]`）か。
+    /// e が変数か、変数に行き着く添字とフィールドの読み出し（`a`、`a[i]`、`t[0][i]`、`self.a[i]`）か。
+    /// フィールドの読み出しは、オブジェクトの中のハンドルを指す左辺値で、オブジェクトは変数が持つ。
     fn rooted_at_var(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Name(_) => true,
+            ExprKind::Attribute(base, _) => self.rooted_at_var(base),
             ExprKind::Subscript(base, _) => {
                 matches!(
                     self.op(e.id),

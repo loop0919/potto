@@ -44,7 +44,9 @@ pub(super) fn nested_name(name: &str, id: NodeId) -> String {
     format!("n_{}_{}", mangle(name), id.0)
 }
 
-pub(super) fn cpp_type(t: &Type) -> String {
+/// C++ の型。`classes` は、クラスの番号ごとの C++ の型の綴り（`pt::Obj<c_P>`）。
+pub(super) fn cpp_type(t: &Type, classes: &[String]) -> String {
+    let cpp = |t: &Type| cpp_type(t, classes);
     match t {
         Type::Int => "pt::i64".to_string(),
         Type::Float => "double".to_string(),
@@ -52,17 +54,18 @@ pub(super) fn cpp_type(t: &Type) -> String {
         Type::Str => "pt::Str".to_string(),
         Type::None => "pt::None".to_string(),
         Type::Tuple(items) => {
-            let items: Vec<String> = items.iter().map(cpp_type).collect();
+            let items: Vec<String> = items.iter().map(cpp).collect();
             format!("std::tuple<{}>", items.join(", "))
         }
-        Type::List(t) => format!("pt::List<{}>", cpp_type(t)),
-        Type::Dict(k, v) => format!("pt::Dict<{}, {}>", cpp_type(k), cpp_type(v)),
-        Type::Set(t) => format!("pt::Set<{}>", cpp_type(t)),
-        Type::VarTuple(t) => format!("pt::VTuple<{}>", cpp_type(t)),
+        Type::List(t) => format!("pt::List<{}>", cpp(t)),
+        Type::Dict(k, v) => format!("pt::Dict<{}, {}>", cpp(k), cpp(v)),
+        Type::Set(t) => format!("pt::Set<{}>", cpp(t)),
+        Type::VarTuple(t) => format!("pt::VTuple<{}>", cpp(t)),
         Type::Func(ps, r) => {
-            let ps: Vec<String> = ps.iter().map(cpp_type).collect();
-            format!("std::function<{}({})>", cpp_type(r), ps.join(", "))
+            let ps: Vec<String> = ps.iter().map(cpp).collect();
+            format!("std::function<{}({})>", cpp(r), ps.join(", "))
         }
+        Type::Class(c) => classes[*c].clone(),
         // 一時変数にだけ使う。
         Type::Iter(_) => "auto".to_string(),
         // Checked の型に型変数は残らない。
@@ -70,13 +73,35 @@ pub(super) fn cpp_type(t: &Type) -> String {
     }
 }
 
-/// 引数（def・無名関数・def を包むラムダ）の C++ の型。関数の値（`std::function`）は、呼ぶたびに取り込んだ
-/// ものをコピーしないように const 参照で受け取る（引数には代入しない。型検査が確かめた）。
-pub(super) fn param_type(t: &Type) -> String {
+/// 引数（def・メソッド・無名関数・def を包むラムダ）の C++ の型。関数の値（`std::function`）は、呼ぶたびに
+/// 取り込んだものをコピーしないように const 参照で受け取る（引数には代入しない。型検査が確かめた）。
+/// クラスのオブジェクトは値で受け取る（`pt::Obj` のコピー。呼び出しの途中で、変数やリストから外れても
+/// 受け手と引数のオブジェクトを消さないため）。
+pub(super) fn param_type(t: &Type, classes: &[String]) -> String {
     match t {
-        Type::Func(..) => format!("const {}&", cpp_type(t)),
-        _ => cpp_type(t),
+        Type::Func(..) => format!("const {}&", cpp_type(t, classes)),
+        _ => cpp_type(t, classes),
     }
+}
+
+/// クラスの構造体の名前。
+pub(super) fn class_struct(name: &str) -> String {
+    format!("c_{}", mangle(name))
+}
+
+/// フィールドの名前。
+pub(super) fn field_name(name: &str) -> String {
+    format!("a_{}", mangle(name))
+}
+
+/// クラスを作る関数の名前。
+pub(super) fn ctor_name(name: &str) -> String {
+    format!("k_{}", mangle(name))
+}
+
+/// メソッドの関数名。番号は `Checked::functions` の番号。
+pub(super) fn method_name(class: &str, method: &str, index: usize) -> String {
+    func_name(&format!("{class}_{method}"), index)
 }
 
 pub(super) fn int_lit(v: i64) -> String {
@@ -138,34 +163,40 @@ mod tests {
         assert_eq!(func_name("fib", 3), "f_fib_3");
         assert_eq!(func_name("あ", 0), "f__u3042__0");
         assert_eq!(nested_name("dfs", NodeId(12)), "n_dfs_12");
+        assert_eq!(class_struct("UnionFind"), "c_UnionFind");
+        assert_eq!(field_name("parent"), "a_parent");
+        assert_eq!(ctor_name("P"), "k_P");
+        assert_eq!(method_name("P", "__init__", 1), "f_P___init___1");
+        assert_eq!(method_name("木", "find", 2), "f__u6728__find_2");
     }
 
     #[test]
     fn types() {
+        let classes = ["pt::Obj<c_P>".to_string()];
+        let cpp = |t: &Type| cpp_type(t, &classes);
         let t = Type::Tuple(vec![Type::Int, Type::Tuple(vec![Type::Str, Type::None])]);
         assert_eq!(
-            cpp_type(&t),
+            cpp(&t),
             "std::tuple<pt::i64, std::tuple<pt::Str, pt::None>>"
         );
-        assert_eq!(cpp_type(&Type::Tuple(vec![])), "std::tuple<>");
+        assert_eq!(cpp(&Type::Tuple(vec![])), "std::tuple<>");
         assert_eq!(
-            cpp_type(&Type::list(Type::list(Type::Int))),
+            cpp(&Type::list(Type::list(Type::Int))),
             "pt::List<pt::List<pt::i64>>"
         );
         assert_eq!(
-            cpp_type(&Type::dict(Type::Str, Type::Int)),
+            cpp(&Type::dict(Type::Str, Type::Int)),
             "pt::Dict<pt::Str, pt::i64>"
         );
-        assert_eq!(cpp_type(&Type::set(Type::Bool)), "pt::Set<bool>");
+        assert_eq!(cpp(&Type::set(Type::Bool)), "pt::Set<bool>");
+        assert_eq!(cpp(&Type::var_tuple(Type::Float)), "pt::VTuple<double>");
         assert_eq!(
-            cpp_type(&Type::var_tuple(Type::Float)),
-            "pt::VTuple<double>"
-        );
-        assert_eq!(
-            cpp_type(&Type::func(vec![Type::Int, Type::Str], Type::Bool)),
+            cpp(&Type::func(vec![Type::Int, Type::Str], Type::Bool)),
             "std::function<bool(pt::i64, pt::Str)>"
         );
-        assert_eq!(cpp_type(&Type::Float), "double");
+        assert_eq!(cpp(&Type::Float), "double");
+        assert_eq!(cpp(&Type::list(Type::Class(0))), "pt::List<pt::Obj<c_P>>");
+        assert_eq!(param_type(&Type::Class(0), &classes), "pt::Obj<c_P>");
     }
 
     #[test]

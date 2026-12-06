@@ -1,0 +1,27 @@
+# self を使う無名関数と、オブジェクトを並べ替える key の無名関数。
+# 無名関数は potto の書き方（x => e）なので、期待する出力は .out に書く。
+
+
+class P:
+    def __init__(self, x):
+        self.x = x
+
+    def apply(self, f):
+        return f(self.x)
+
+    def times(self, vs):
+        return list(map(v => v * self.x, vs))
+
+    def adder(self, ps):
+        return [self.apply(v => v + p.x) for p in ps]
+
+
+ps = [P(3), P(1), P(2)]
+print([p.x for p in sorted(ps, key=p => p.x)])
+print([p.x for p in sorted(ps, key=p => -p.x)])
+print(ps[0].apply(v => v * 10))
+print(ps[1].adder(ps))
+print(ps[2].times([1, 2, 3]))
+m = min(ps, key=p => p.x)
+m.x = 50
+print([p.x for p in ps])

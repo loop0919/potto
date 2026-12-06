@@ -1,7 +1,7 @@
 //! 型推論。式は expr.rs、文は stmt.rs、関数（def ごとに1つの型）は func.rs、入れ子の def は nested.rs、
 //! コンテナのリテラル・添字・代入の左辺は container.rs、メソッドは method.rs、繰り返しの要素の型、
 //! 繰り返しを作る・受け取る組み込み関数、内包表記とジェネレータ式と、繰り返しの値の置き場所は iter.rs、
-//! 無名関数と関数の値と、その置き場所は value.rs。
+//! 無名関数と関数の値と、その置き場所は value.rs。クラスの型とフィールドとメソッドは class.rs。
 //!
 //! モジュールを上から順にたどり、式ごとに型を決めて、今たどっているコードの `Body` に書く。
 //! 演算子や組み込み関数の引数の型がその時点でまだ変数なら、制約（`Deferred`）として保留し、
@@ -10,11 +10,12 @@
 //! 順番：def の引数と戻り値の型、使う関数 → モジュール直下（def の本体は def 文の位置で1回だけ
 //! 検査する）→ `solve`（既定の型を入れ、空のリテラルの要素を int にする。どちらも使う関数と
 //! モジュール直下のコードだけ）→ 繰り返しの値の置き場所（`check_iter_positions`）→ 関数の値の
-//! 置き場所（`check_func_values`）→ unresolved。
+//! 置き場所（`check_func_values`）→ 表示する値（`check_print_places`）→ unresolved。
 //!
 //! 診断を出した式の型は「毒」の型変数にする。毒の型を使う演算は診断を重ねず、毒の型が
 //! 最後まで決まらなくても `unresolved` を出さない（1つの誤りに診断は1つ）。
 
+mod class;
 mod container;
 mod expr;
 mod func;
@@ -51,6 +52,7 @@ pub fn check(module: &Module, src: &SourceFile) -> (Option<Checked>, Vec<Diagnos
     inf.solve(None);
     inf.check_iter_positions();
     inf.check_func_values();
+    inf.check_print_places();
     inf.report_unresolved();
     diags.append(&mut inf.diags);
     let mut checked = None;
@@ -134,10 +136,18 @@ pub(super) enum Rule {
     BuiltinRef(Builtin),
     /// メソッドの呼び出し `受け手.name(...)`。引数は、受け手、位置引数、名前つき引数（`kws` の順）。
     /// 受け手の型の外側が決まるまで待つ（ほかの引数は、決まっていなくても当てはめる）。
+    /// `ids` は位置引数と名前つき引数の式の id（同じ順）。受け手がクラスなら、関数の値を置ける場所にする。
     Method {
         name: String,
         kws: Vec<String>,
+        ids: Vec<NodeId>,
     },
+    /// フィールドの読み出し `受け手.name`。引数は受け手1つ。受け手の型の先頭が決まるまで待つ。結果は
+    /// フィールドの型（class.rs）。ops には書かない。
+    Attr(String),
+    /// フィールドへの代入 `受け手.name = 値`。引数は受け手と値。受け手の型の先頭が決まるまで待ち、
+    /// フィールドの型と値の型を単一化する。結果はフィールドの型（class.rs）。ops には書かない。
+    SetAttr(String),
     /// `受け手.sort()` の要素を並べられるか。引数は受け手と、メソッドの呼び出しの結果。どちらの
     /// 先頭も決まり、要素の型がすべて決まってから確かめる（sort の値の None は、メソッドの呼び出しが
     /// 先に決める）。ops には書かない。`key=` があれば、3つ目の引数は key の関数で、要素の代わりに
@@ -265,6 +275,16 @@ pub(super) struct Infer<'a> {
     late_diags: Vec<(&'static str, Type, Span)>,
     /// 値として使った、既定値のある def の名前の位置（value.rs）。
     default_refs: HashSet<Span>,
+    /// クラスの表（`Resolution::classes` の番号ごと。名前解決が断った class 文は None。class.rs）。
+    classes: Vec<Option<class::ClassType>>,
+    /// class 文の id → クラスの番号。
+    class_of_stmt: HashMap<NodeId, usize>,
+    /// クラスの名前 → クラスの番号（型注釈に使う）。
+    class_by_name: HashMap<String, usize>,
+    /// 使うクラス（判断8。class.rs の `used_code`）。
+    used_classes: HashSet<usize>,
+    /// 表示する値の型と位置（class.rs の `check_print_places`）。
+    print_places: Vec<(Type, Span)>,
 }
 
 impl<'a> Infer<'a> {
@@ -297,6 +317,11 @@ impl<'a> Infer<'a> {
             var_stores: Vec::new(),
             late_diags: Vec::new(),
             default_refs: HashSet::new(),
+            classes: Vec::new(),
+            class_of_stmt: HashMap::new(),
+            class_by_name: HashMap::new(),
+            used_classes: HashSet::new(),
+            print_places: Vec::new(),
         }
     }
 
@@ -409,7 +434,7 @@ impl<'a> Infer<'a> {
                 }
                 self.unbound(&r, out);
             }
-            Type::Int | Type::Float | Type::Bool | Type::Str | Type::None => {}
+            Type::Int | Type::Float | Type::Bool | Type::Str | Type::None | Type::Class(_) => {}
         }
     }
 
@@ -771,6 +796,19 @@ impl<'a> Infer<'a> {
                 found.push(span);
             }
         }
+        // 使うクラスのフィールド。
+        for (t, span) in self.open_fields() {
+            let mut vs = Vec::new();
+            self.unbound(&t, &mut vs);
+            if vs.is_empty()
+                || vs.iter().any(|v| poison.contains(v))
+                || vs.iter().all(|v| reported.contains(v))
+            {
+                continue;
+            }
+            reported.extend(vs);
+            found.push(span);
+        }
         for span in found {
             self.error(msg::unresolved(), span);
         }
@@ -784,6 +822,8 @@ impl<'a> Infer<'a> {
             globals,
             slots,
             defs,
+            classes,
+            used_classes,
             ..
         } = self;
         let mut ids: Vec<VarId> = globals.keys().copied().collect();
@@ -817,13 +857,23 @@ impl<'a> Infer<'a> {
                 params,
                 ret: zonk_full(&store, &info.ret, at)?,
                 body,
+                class: info.class,
             });
         }
+        let classes = class::class_infos(
+            &res,
+            &store,
+            &classes,
+            &used_classes,
+            &defs,
+            (&gs, &main, &functions),
+        )?;
         Ok(Checked {
             res,
             globals: gs,
             main,
             functions,
+            classes,
         })
     }
 }
@@ -834,6 +884,8 @@ fn default_arg(rule: &Rule, k: usize, known: Option<&Type>) -> Option<Type> {
         // 分解（`Rule::Unpack`）は `fill_defaults` が入れる。
         Rule::AndOr
         | Rule::Method { .. }
+        | Rule::Attr(_)
+        | Rule::SetAttr(_)
         | Rule::Sortable
         | Rule::Orderable(_)
         | Rule::BuiltinRef(_)
@@ -866,7 +918,7 @@ pub(super) fn has_var(t: &Type) -> bool {
         Type::List(t) | Type::Set(t) | Type::VarTuple(t) | Type::Iter(t) => has_var(t),
         Type::Dict(k, v) => has_var(k) || has_var(v),
         Type::Func(ps, r) => ps.iter().any(has_var) || has_var(r),
-        Type::Int | Type::Float | Type::Bool | Type::Str | Type::None => false,
+        Type::Int | Type::Float | Type::Bool | Type::Str | Type::None | Type::Class(_) => false,
     }
 }
 

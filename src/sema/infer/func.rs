@@ -14,8 +14,6 @@
 //!   単一化する。合わなければ型の食い違いを出す（副ラベルは引数の型が決まった場所）。式の型は def の
 //!   戻り値の型。
 
-use std::collections::{HashSet, VecDeque};
-
 use super::expr::{Allow, CallArgs};
 use super::stmt::type_expr_span;
 use super::{Infer, Slot, has_var};
@@ -28,27 +26,40 @@ use crate::sema::types::Type;
 use crate::source::Span;
 use crate::syntax::ast::*;
 
-/// モジュール直下の def の型と既定値。
+/// モジュール直下の def とメソッドの型と既定値。
 pub(super) struct DefInfo<'a> {
     pub(super) f: &'a FuncDef,
-    /// 引数ごとの型（既定値で埋める引数も）。
+    /// 引数ごとの型（既定値で埋める引数も）。メソッドの最初の引数は `Type::Class`。
     pub(super) params: Vec<Type>,
     /// 引数ごとの既定値。
-    defaults: Vec<Option<DefaultValue>>,
+    pub(super) defaults: Vec<Option<DefaultValue>>,
     pub(super) ret: Type,
     /// 本体を検査したコードの slots の番号。
     pub(super) slot: usize,
     /// 使う関数なら、`Checked::functions` の番号。
     pub(super) func: Option<usize>,
+    /// メソッドなら、クラスの番号。
+    pub(super) class: Option<usize>,
 }
 
 /// 呼び出しと値として使う def（モジュール直下か入れ子）の型と既定値。
 pub(super) struct DefSig<'a> {
-    f: &'a FuncDef,
-    params: Vec<Type>,
-    defaults: Vec<Option<DefaultValue>>,
-    ret: Type,
+    pub(super) f: &'a FuncDef,
+    pub(super) params: Vec<Type>,
+    pub(super) defaults: Vec<Option<DefaultValue>>,
+    pub(super) ret: Type,
     kind: DefKind,
+}
+
+/// 引数を当てはめる呼び出し先（def、メソッド、クラスを作る呼び出し）。メソッドと `__init__` は、self の
+/// 後の引数だけ。
+pub(super) struct Callee<'s> {
+    /// 診断に出す名前（`f`、`P.add`、`P`）。
+    pub(super) name: &'s str,
+    /// 引数の名前。
+    pub(super) names: &'s [&'s str],
+    pub(super) params: &'s [Type],
+    pub(super) defaults: &'s [Option<DefaultValue>],
 }
 
 #[derive(Clone, Copy)]
@@ -68,31 +79,36 @@ pub(super) enum DefaultValue {
 }
 
 impl<'a> Infer<'a> {
-    /// モジュール直下の def の引数の型と戻り値の型を作り、使う関数を決めて、def ごとにコードの
-    /// slot を作る。デコレータの診断もここで出す。
+    /// モジュール直下の def とクラスのメソッドの引数の型と戻り値の型を作り、クラスの表（class.rs）を
+    /// 作り、使う関数とクラスを決めて（判断8）、def とメソッドごとにコードの slot を作る。def の
+    /// デコレータの診断もここで出す。def とメソッドの slot と `Checked::functions` の番号は、文の順。
     pub(super) fn collect_defs(&mut self, module: &'a Module) {
+        self.class_names(module);
         let mut order = Vec::new();
         for s in &module.body {
-            let StmtKind::Def(f) = &s.kind else { continue };
-            if !self.res.funcs.contains(&s.id) {
-                continue;
+            match &s.kind {
+                StmtKind::Def(f) if self.res.funcs.contains(&s.id) => {
+                    each_def_in(&f.body.stmts, &mut |s, f| {
+                        self.nested_defs.insert(s.id, f);
+                    });
+                    let (params, defaults, ret) = self.signature(f);
+                    let info = DefInfo {
+                        f,
+                        params,
+                        defaults,
+                        ret,
+                        slot: 0,
+                        func: None,
+                        class: None,
+                    };
+                    self.defs.insert(s.id, info);
+                    order.push(s.id);
+                }
+                StmtKind::Class(c) => order.extend(self.collect_class(s, c)),
+                _ => {}
             }
-            each_def_in(&f.body.stmts, &mut |s, f| {
-                self.nested_defs.insert(s.id, f);
-            });
-            let (params, defaults, ret) = self.signature(f);
-            let info = DefInfo {
-                f,
-                params,
-                defaults,
-                ret,
-                slot: 0,
-                func: None,
-            };
-            self.defs.insert(s.id, info);
-            order.push(s.id);
         }
-        let used = self.used_defs(module);
+        let used = self.used_code(module);
         self.used_nested = used
             .iter()
             .copied()
@@ -122,6 +138,14 @@ impl<'a> Infer<'a> {
         if let Some(d) = f.decorators.first() {
             self.error(msg::unsupported("デコレータ"), d.span);
         }
+        self.param_types(f)
+    }
+
+    /// `signature` の、デコレータの診断を出さないもの（メソッドのデコレータは名前解決が確かめた）。
+    pub(super) fn param_types(
+        &mut self,
+        f: &FuncDef,
+    ) -> (Vec<Type>, Vec<Option<DefaultValue>>, Type) {
         let mut params = Vec::new();
         let mut defaults = Vec::new();
         for p in &f.params {
@@ -168,40 +192,6 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// 使う関数：モジュール直下のコードから、def を指す名前をたどって届く def（幅優先）。モジュール
-    /// 直下の def と入れ子の def の両方。
-    fn used_defs(&self, module: &Module) -> HashSet<NodeId> {
-        let mut used = HashSet::new();
-        let mut queue = VecDeque::new();
-        self.func_refs(&module.body, &mut queue);
-        while let Some(def) = queue.pop_front() {
-            let f = match self.defs.get(&def) {
-                Some(info) => info.f,
-                None => match self.nested_defs.get(&def) {
-                    Some(f) => *f,
-                    None => continue,
-                },
-            };
-            if used.insert(def) {
-                self.func_refs(&f.body.stmts, &mut queue);
-            }
-        }
-        used
-    }
-
-    /// 文の並びの中で def を指す名前（`Ref::Func`）を out に足す。呼び出しの関数の位置の名前も、
-    /// 値として使う名前（`g = f`、`map(f, a)`）も数える。def 文の中には入らない（def の本体は
-    /// `used_defs` がたどる）。
-    fn func_refs(&self, ss: &[Stmt], out: &mut VecDeque<NodeId>) {
-        each_expr_in(ss, &mut |e| {
-            if let ExprKind::Name(_) = e.kind
-                && let Some(Ref::Func(d)) = self.res.refs.get(&e.id)
-            {
-                out.push_back(*d);
-            }
-        });
-    }
-
     /// def 文。既定値の式の型を今のコードに記録し、本体を検査する。入れ子の def は nested.rs。
     /// モジュールのブロックの中の def（名前解決が報告した）は何もしない。
     pub(super) fn def_stmt(&mut self, id: NodeId, f: &FuncDef) {
@@ -229,7 +219,7 @@ impl<'a> Infer<'a> {
 
     /// 呼び出しか値として使う def の型と既定値。入れ子の def で、def 文をまだ検査していなければ
     /// None（後で定義する入れ子の def）。
-    fn def_sig(&self, def: NodeId) -> Option<DefSig<'a>> {
+    pub(super) fn def_sig(&self, def: NodeId) -> Option<DefSig<'a>> {
         if let Some(info) = self.defs.get(&def) {
             return Some(DefSig {
                 f: info.f,
@@ -300,70 +290,14 @@ impl<'a> Infer<'a> {
         if bad {
             return self.bad_call(&params);
         }
-        let n = names.len();
-        let given = pos.len() + kw.len();
-        if pos.len() > n {
-            self.error(msg::arg_count(name, n, given), e.span);
-            return self.bad_call(&params);
-        }
-        let mut filled: Vec<Option<(Type, Span)>> = vec![None; n];
-        for (i, a) in pos.into_iter().enumerate() {
-            filled[i] = Some(a);
-        }
-        for (k, t, span) in kw {
-            let Some(i) = names.iter().position(|p| *p == k) else {
-                continue;
-            };
-            if filled[i].is_some() {
-                let at = keyword_span(args, &k).unwrap_or(span);
-                self.error(msg::syntax(&msg::detail_arg_twice(&k)), at);
-                return self.bad_call(&params);
-            }
-            filled[i] = Some((t, span));
-        }
-        let mut missing = 0;
-        for (slot, default) in filled.iter_mut().zip(&defaults) {
-            if slot.is_some() {
-                continue;
-            }
-            *slot = match default {
-                Some(DefaultValue::Const(t, span)) => Some((t.clone(), *span)),
-                Some(DefaultValue::Bad) => Some((self.poison(), e.span)),
-                None => {
-                    missing += 1;
-                    None
-                }
-            };
-        }
-        if missing > 0 {
-            self.error(msg::arg_count(name, given + missing, given), e.span);
-            return self.bad_call(&params);
-        }
-        let filled: Vec<(Type, Span)> = filled.into_iter().flatten().collect();
-        let mut ok = true;
-        for ((t, span), want) in filled.iter().zip(&params) {
-            if self.is_poisoned(t) {
-                // 誤りのある引数からは、引数の型を決めない。
-                self.mark_poison(want);
-                ok = false;
-            } else {
-                // 毒の引数（本体の誤りで型が決まらない）に渡した値は、決まっていない部分も毒にする。
-                let quiet = self.is_poisoned(want);
-                if let Err(err) = self.store.unify(want, t, *span) {
-                    // 副ラベルは、引数の型が決まった場所（型注釈、既定値、先に呼んだときの引数など）。
-                    let origin = self.store.origin(want);
-                    self.mismatch(&err.left, &err.right, *span, origin);
-                    ok = false;
-                } else if quiet {
-                    self.mark_poison(t);
-                }
-            }
-        }
-        if !ok {
-            // 渡した値（無名関数の引数など）と def の引数の型の決まっていない部分を毒にする。
-            for (t, _) in &filled {
-                self.mark_poison(t);
-            }
+        let callee = Callee {
+            name,
+            names: &names,
+            params: &params,
+            defaults: &defaults,
+        };
+        let kw_span = |k: &str| keyword_span(args, k);
+        if !self.place_args(&callee, pos, kw, e.span, &kw_span) {
             return self.bad_call(&params);
         }
         match kind {
@@ -375,10 +309,96 @@ impl<'a> Infer<'a> {
         ret
     }
 
+    /// 呼び出しの引数（位置引数と、名前を確かめた名前つき引数）を、位置引数、名前つき引数、既定値の順に
+    /// 呼び出し先の引数に当て、引数の型と1つずつ単一化する。合わなければ型の食い違いを出す（副ラベルは
+    /// 引数の型が決まった場所）。誤りがあれば診断を出して false。`span` は呼び出しの位置、`kw_span` は
+    /// 名前つき引数の名前の位置（わからなければ値の位置を使う）。
+    pub(super) fn place_args(
+        &mut self,
+        callee: &Callee,
+        pos: Vec<(Type, Span)>,
+        kw: Vec<(String, Type, Span)>,
+        span: Span,
+        kw_span: &dyn Fn(&str) -> Option<Span>,
+    ) -> bool {
+        let Callee {
+            name,
+            names,
+            params,
+            defaults,
+        } = *callee;
+        let n = names.len();
+        let given = pos.len() + kw.len();
+        if pos.len() > n {
+            self.error(msg::arg_count(name, n, given), span);
+            return false;
+        }
+        let mut filled: Vec<Option<(Type, Span)>> = vec![None; n];
+        for (i, a) in pos.into_iter().enumerate() {
+            filled[i] = Some(a);
+        }
+        for (k, t, at) in kw {
+            let Some(i) = names.iter().position(|p| *p == k) else {
+                continue;
+            };
+            if filled[i].is_some() {
+                let at = kw_span(&k).unwrap_or(at);
+                self.error(msg::syntax(&msg::detail_arg_twice(&k)), at);
+                return false;
+            }
+            filled[i] = Some((t, at));
+        }
+        let mut missing = 0;
+        for (slot, default) in filled.iter_mut().zip(defaults) {
+            if slot.is_some() {
+                continue;
+            }
+            *slot = match default {
+                Some(DefaultValue::Const(t, at)) => Some((t.clone(), *at)),
+                Some(DefaultValue::Bad) => Some((self.poison(), span)),
+                None => {
+                    missing += 1;
+                    None
+                }
+            };
+        }
+        if missing > 0 {
+            self.error(msg::arg_count(name, given + missing, given), span);
+            return false;
+        }
+        let filled: Vec<(Type, Span)> = filled.into_iter().flatten().collect();
+        let mut ok = true;
+        for ((t, at), want) in filled.iter().zip(params) {
+            if self.is_poisoned(t) {
+                // 誤りのある引数からは、引数の型を決めない。
+                self.mark_poison(want);
+                ok = false;
+            } else {
+                // 毒の引数（本体の誤りで型が決まらない）に渡した値は、決まっていない部分も毒にする。
+                let quiet = self.is_poisoned(want);
+                if let Err(err) = self.store.unify(want, t, *at) {
+                    // 副ラベルは、引数の型が決まった場所（型注釈、既定値、先に呼んだときの引数など）。
+                    let origin = self.store.origin(want);
+                    self.mismatch(&err.left, &err.right, *at, origin);
+                    ok = false;
+                } else if quiet {
+                    self.mark_poison(t);
+                }
+            }
+        }
+        if !ok {
+            // 渡した値（無名関数の引数など）と def の引数の型の決まっていない部分を毒にする。
+            for (t, _) in &filled {
+                self.mark_poison(t);
+            }
+        }
+        ok
+    }
+
     /// 誤りのある呼び出し（診断は出した）。引数の型を決められないので、def の引数の型のうち
     /// 決まっていない部分を毒にし（ほかの呼び出しが決めなければ、本体に unresolved を重ねない）、
     /// 毒の型を返す。
-    fn bad_call(&mut self, params: &[Type]) -> Type {
+    pub(super) fn bad_call(&mut self, params: &[Type]) -> Type {
         for p in params {
             self.mark_poison(p);
         }
@@ -553,7 +573,7 @@ fn breaks(ss: &[Stmt]) -> bool {
 }
 
 /// 名前つき引数 `name=` の名前の位置。
-fn keyword_span(args: &[Arg], name: &str) -> Option<Span> {
+pub(super) fn keyword_span(args: &[Arg], name: &str) -> Option<Span> {
     args.iter().find_map(|a| match a {
         Arg::Keyword(k, _) if k.name == name => Some(k.span),
         _ => None,

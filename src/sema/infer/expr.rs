@@ -72,15 +72,7 @@ impl Infer<'_> {
             ExprKind::Call { func, args } => self.call(e, func, args),
             ExprKind::Subscript(base, index) => self.subscript(e, base, index),
             ExprKind::Tuple(xs) => self.tuple(xs),
-            ExprKind::Attribute(..) => {
-                if self.root_unresolved(e) {
-                    self.poison()
-                } else if self.root_module(e) {
-                    self.unsupported("このメソッド", e.span)
-                } else {
-                    self.unsupported("メソッドを値として使うこと", e.span)
-                }
-            }
+            ExprKind::Attribute(base, attr) => self.field_read(e, base, attr),
             ExprKind::FString(parts) => self.fstring(parts),
             ExprKind::Lambda { params, body } => self.lambda(e, params, body),
             ExprKind::Slice { .. } => self.unsupported("スライス", e.span),
@@ -97,10 +89,11 @@ impl Infer<'_> {
     }
 
     /// 名前の参照がない（名前解決がエラーを出した）ときは毒にする。def と組み込み関数の名前は
-    /// 関数の値（value.rs）。クラスの名前も、今は毒にする（class 文に診断を出した）。
+    /// 関数の値（value.rs）。クラスの名前は、呼び出しと型注釈にだけ使える。
     fn name(&mut self, e: &Expr) -> Type {
         match self.res.refs.get(&e.id).copied() {
-            None | Some(Ref::Class(_)) => self.poison(),
+            None => self.poison(),
+            Some(Ref::Class(_)) => self.unsupported("クラスを値として使うこと", e.span),
             Some(Ref::Var(v)) => {
                 self.note_func_expr(e);
                 self.var_type(v)
@@ -112,7 +105,7 @@ impl Infer<'_> {
     }
 
     /// `a.b.c` の根元の名前がモジュール（`sys` など）か。
-    fn root_module(&self, e: &Expr) -> bool {
+    pub(super) fn root_module(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Attribute(base, _) => self.root_module(base),
             ExprKind::Name(_) => matches!(self.res.refs.get(&e.id), Some(Ref::Module(_))),
@@ -239,9 +232,9 @@ impl Infer<'_> {
     fn call(&mut self, e: &Expr, func: &Expr, args: &[Arg]) -> Type {
         match &func.kind {
             ExprKind::Name(name) => match self.res.refs.get(&func.id).copied() {
-                // 名前解決がエラーを出した。引数もたどらない。クラスを作る呼び出しも、今は同じ
-                // （class 文に診断を出した）。
-                None | Some(Ref::Class(_)) => self.poison(),
+                // 名前解決がエラーを出した。引数もたどらない。
+                None => self.poison(),
+                Some(Ref::Class(stmt)) => self.construct(e, stmt, args),
                 Some(Ref::Builtin(b)) => self.builtin_call(e, b, name, args),
                 Some(Ref::Func(def)) => self.infer_user_call(e, func, def, args),
                 Some(Ref::Module(_)) => self.unsupported("このメソッド", func.span),
@@ -264,10 +257,16 @@ impl Infer<'_> {
             ),
             "exit" if is_sys => ("sys.exit", (0, Some(1)), OpImpl::SysExit),
             _ if self.root_unresolved(base) => return self.poison(),
+            _ if self.is_class_name(base) => {
+                self.skip_args(args);
+                let span = base.span.to(attr.span);
+                return self.unsupported("クラスの属性", span);
+            }
             // `str.lower(s)` など。組み込み関数の名前の属性は、型のメソッドを値として取り出すこと。
             _ if matches!(base.kind, ExprKind::Name(_))
                 && matches!(self.res.refs.get(&base.id), Some(Ref::Builtin(_))) =>
             {
+                self.skip_args(args);
                 let span = base.span.to(attr.span);
                 return self.unsupported("メソッドを値として使うこと", span);
             }
@@ -284,6 +283,17 @@ impl Infer<'_> {
         }
         self.put_op(e.id, op);
         Type::None
+    }
+
+    /// 診断を出した呼び出しの引数。中の誤りを見つけるためにたどり（引数の中で作るオブジェクトのクラスの
+    /// `__init__` の引数の型も決まる）、型の決まっていない部分は毒にする。
+    fn skip_args(&mut self, args: &[Arg]) {
+        for a in args {
+            let (Arg::Positional(x) | Arg::Inclusive(x) | Arg::Keyword(_, x) | Arg::Star(x)) = a;
+            self.allow_func(x);
+            let t = self.expr(x);
+            self.mark_poison(&t);
+        }
     }
 
     /// 呼び出しの引数をたどる。`kws` は受け付ける名前つき引数。`allow` が Star でないのに
@@ -333,7 +343,9 @@ impl Infer<'_> {
                 Arg::Star(x) => {
                     self.consume(x);
                     let t = self.expr(x);
-                    self.elem_of(&t, x.span);
+                    let elem = self.elem_of(&t, x.span);
+                    // `*x` を書けるのは print だけ。要素を表示する。
+                    self.note_print(&elem, x.span);
                 }
             }
         }
@@ -429,6 +441,9 @@ impl Infer<'_> {
         }
         let (call, t) = match b {
             Builtin::Print => {
+                for (t, span) in &pos {
+                    self.note_print(t, *span);
+                }
                 for (k, t, span) in &kw {
                     // flush= は型だけを確かめる（入力を読む前と終わりに必ず出力を流す）。
                     let want = if k == "flush" { Type::Bool } else { Type::Str };
@@ -453,7 +468,12 @@ impl Infer<'_> {
             Builtin::Min | Builtin::Max if pos.len() == 1 => {
                 return self.iter_builtin(e, b, args, &pos, &kw);
             }
-            Builtin::Str => (BuiltinCall::StrOf, Type::Str),
+            Builtin::Str => {
+                if let Some((t, span)) = pos.first() {
+                    self.note_print(t, *span);
+                }
+                (BuiltinCall::StrOf, Type::Str)
+            }
             Builtin::Bool => (BuiltinCall::BoolOf, Type::Bool),
             Builtin::Ord => {
                 self.expect_arg(name, &pos[0].0, pos[0].1, &Type::Str);
@@ -587,6 +607,8 @@ impl Infer<'_> {
                 if let Some(spec) = spec.as_deref().filter(|s| !s.is_empty()) {
                     let rule = Rule::Format(spec.to_string());
                     self.rule_at(None, expr.span, rule, vec![(t, expr.span)]);
+                } else {
+                    self.note_print(&t, expr.span);
                 }
             }
         }
@@ -599,8 +621,14 @@ impl Infer<'_> {
     /// その規則が決める）。
     pub(super) fn apply(&mut self, rule: &Rule, args: &[(Type, Span)], span: Span) -> Outcome {
         // 引数の型の先頭がまだ変数でも当てはめる（待つかはメソッドの規則が決める）。
-        if let Rule::Method { name, kws } = rule {
-            return self.method_rule(name, kws, args, span);
+        match rule {
+            Rule::Method { name, kws, ids } => {
+                return self.method_rule((name, kws, ids), args, span);
+            }
+            // フィールドは、受け手の先頭が決まれば当てはめる（値の型は決まっていなくてよい）。
+            Rule::Attr(name) => return self.attr_rule(name, args, span),
+            Rule::SetAttr(name) => return self.set_attr_rule(name, args, span),
+            _ => {}
         }
         let heads: Vec<Type> = args.iter().map(|(t, _)| self.store.resolve(t)).collect();
         if !ready(rule, &heads) {
@@ -635,7 +663,9 @@ impl Infer<'_> {
                 let t = unpacked_elems(&heads[0], *n).map_or_else(|| heads[0].clone(), Type::Tuple);
                 Outcome::Done(t, Impl::None)
             }
-            Rule::Method { .. } => unreachable!("上で当てはめた"),
+            Rule::Method { .. } | Rule::Attr(_) | Rule::SetAttr(_) => {
+                unreachable!("上で当てはめた")
+            }
         }
     }
 
@@ -911,7 +941,13 @@ pub(super) fn int_like(t: &Type) -> bool {
 /// 決まっていない部分は通す。
 pub(super) fn orderable(t: &Type) -> bool {
     match t {
-        Type::None | Type::Dict(..) | Type::Set(_) | Type::Func(..) | Type::Iter(_) => false,
+        // クラスは Task 5 で、__lt__ で決める。
+        Type::None
+        | Type::Dict(..)
+        | Type::Set(_)
+        | Type::Func(..)
+        | Type::Iter(_)
+        | Type::Class(_) => false,
         Type::Tuple(items) => items.iter().all(orderable),
         Type::List(t) | Type::VarTuple(t) => orderable(t),
         Type::Var(_) | Type::Int | Type::Float | Type::Bool | Type::Str => true,

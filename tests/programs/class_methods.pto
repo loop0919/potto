@@ -1,0 +1,99 @@
+# expect: python
+# メソッドとオブジェクトの共有。表示するのはフィールドの値だけ。
+
+
+class P:
+    def __init__(self, x, step=1, name="p"):
+        self.x = x
+        self.step = step
+        self.name = name
+
+    def bump(self, times=1):
+        for _ in range(times):
+            self.x += self.step
+        return self.x
+
+    # メソッドからメソッドを呼ぶ
+    def bump_twice(self):
+        self.bump()
+        return self.bump()
+
+    # オブジェクトを返す
+    def copied(self, name="copy"):
+        return P(self.x, step=self.step, name=name)
+
+    # self を使う入れ子の def
+    def scaled(self, k):
+        def mul(v):
+            return v * k + self.step
+
+        return mul(self.x)
+
+
+# __init__ とメソッドの名前つき引数と既定値
+a = P(1)
+print(a.x, a.step, a.name)
+c = P(name="c", x=5, step=2)
+print(c.x, c.step, c.name)
+print(c.bump(), c.bump(times=3), c.bump_twice(), a.bump(2))
+d = c.copied()
+d.x = 100
+print(c.x, d.x, d.name, c.copied(name="e").name)
+print(a.scaled(10))
+
+# 別の名前は同じオブジェクト
+b = a
+b.x = 1
+print(a.x, b.x)
+
+# [P(0)] * 3 は同じオブジェクトを3つ並べる
+ps = [P(0)] * 3
+ps[1].x = 7
+print([q.x for q in ps])
+
+# 内包表記は別々のオブジェクト
+qs = [P(i) for i in range(3)]
+qs[1].x = 7
+print([q.x for q in qs])
+
+
+# 関数に渡したオブジェクトを書き換える
+def reset(p, v=0):
+    p.x = v
+    p.name = "reset"
+
+
+reset(c, v=-1)
+print(c.x, c.name)
+
+# 辞書の値にしたオブジェクトを書き換える
+m = {"a": a, "c": c}
+m["a"].x = 42
+m["c"].bump()
+print(a.x, c.x, m["a"].x)
+
+# モジュールの変数のオブジェクトを def から書き換える
+g = P(3)
+
+
+def touch():
+    g.x *= 2
+    g.name = g.name + "!"
+
+
+touch()
+touch()
+print(g.x, g.name)
+
+
+# 並べ替えの key
+def get_x(p):
+    return p.x
+
+
+rs = sorted([P(3), P(1), P(2)], key=get_x)
+print([r.x for r in rs])
+
+# オブジェクトはいつも真
+if a:
+    print("a is truthy")

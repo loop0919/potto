@@ -61,8 +61,31 @@ pub struct Checked {
     /// モジュール直下のコード。モジュールの for・while・if の中で作った変数
     /// （`VarKind::Local`、`Owner::Module`）の型は `main.var_types` に入る。
     pub main: Body,
-    /// 使う def の関数（def 文の順）。`OpImpl::Call { func }` はこの番号。
+    /// 使う def の関数とメソッド（def 文の順）。`OpImpl::Call { func }`・`OpImpl::MethodCall { func }` は
+    /// この番号。
     pub functions: Vec<Function>,
+    /// モジュール直下のクラス（`Resolution::classes` の番号の順。`Type::Class` の番号）。
+    pub classes: Vec<ClassInfo>,
+}
+
+/// クラス。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassInfo {
+    /// class 文の `Stmt.id`。
+    pub stmt: NodeId,
+    pub name: String,
+    /// 使うクラスか（判断8）。使わないクラスは fields が空で、生成しない。生成するコードの型に出てくる
+    /// クラスも使うクラスにする（使わないコードで作ったオブジェクトの型が、使うコードの型に出てくるとき）。
+    pub used: bool,
+    pub dataclass: bool,
+    /// 値の構造体にするか（Task 8 まで false）。
+    pub value: bool,
+    /// フィールドの名前と型（`ClassRes::fields` の順）。
+    pub fields: Vec<(String, Type)>,
+    /// __init__ の Checked::functions の番号。
+    pub init: Option<usize>,
+    /// 使う特殊メソッドの名前（"__eq__" など。__init__ は除く）と Checked::functions の番号。
+    pub specials: Vec<(String, usize)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -87,6 +110,8 @@ pub struct Function {
     pub params: Vec<Type>,
     pub ret: Type,
     pub body: Body,
+    /// メソッドなら、クラスの番号（`Checked::classes`）。最初の引数の型は `Type::Class(番号)`。
+    pub class: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +210,17 @@ pub enum OpImpl {
     SysExit,
     /// メソッドの呼び出し。呼び出しの式の id に入れる。
     Method(MethodCall),
+    /// 利用者のクラスのメソッドの呼び出し `受け手.m(...)`（呼び出しの式の id）。`func` はメソッドの
+    /// `Checked::functions` の番号。受け手は、呼び出しの関数の位置の Attribute の左。引数は def の呼び出しと
+    /// 同じく、位置引数、名前つき引数、既定値の順に、self の後の引数を埋める。
+    MethodCall {
+        func: usize,
+    },
+    /// クラスの名前の呼び出し（オブジェクトを作る）。`class` は `Checked::classes` の番号。引数は
+    /// `__init__` の self の後の引数を、def の呼び出しと同じく埋める（`__init__` がなければ引数はない）。
+    Construct {
+        class: usize,
+    },
 }
 
 /// 集合の演算。結果の順は判断6（`|` は左の順の後に右にだけある要素、`&` と `-` は左の順、`^` は

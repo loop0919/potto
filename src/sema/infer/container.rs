@@ -323,12 +323,14 @@ fn hashable(t: &Type) -> Option<bool> {
                 Some(true)
             }
         }
+        // クラスは Task 5 で、__hash__ と __eq__ で決める。
         Type::Float
         | Type::None
         | Type::List(_)
         | Type::Dict(..)
         | Type::Set(_)
         | Type::Func(..)
-        | Type::Iter(_) => Some(false),
+        | Type::Iter(_)
+        | Type::Class(_) => Some(false),
     }
 }

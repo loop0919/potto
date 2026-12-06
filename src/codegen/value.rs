@@ -10,17 +10,24 @@
 
 use super::expr::{Use, arg_expr, as_float, as_int, wrap};
 use super::iter::{elem_from_result, source};
-use super::names::{UNUSED, cpp_type, func_name, int_lit, nested_name, param_type};
+use super::names::{UNUSED, func_name, int_lit, nested_name};
 use super::{Gen, Mode};
 use crate::sema::checked::BuiltinCall;
 use crate::sema::types::Type;
 use crate::syntax::ast::*;
 
 /// 1引数の組み込み関数の呼び出しのコード。x は引数の値を読む式（評価済みか単純）、xt はその型、
-/// ret は結果の型。値として使う名前（`BuiltinRef`）と、ふつうの呼び出しが使う。
-pub(super) fn one_arg(b: BuiltinCall, x: String, xt: &Type, ret: &Type) -> String {
+/// ret は結果の型、classes はクラスの C++ の型の綴り。値として使う名前（`BuiltinRef`）と、ふつうの
+/// 呼び出しが使う。
+pub(super) fn one_arg(
+    b: BuiltinCall,
+    x: String,
+    xt: &Type,
+    ret: &Type,
+    classes: &[String],
+) -> String {
     use BuiltinCall as C;
-    let src = || source(&x, xt, &elem_from_result(b, ret, 0));
+    let src = || source(&x, xt, &elem_from_result(b, ret, 0), classes);
     match b {
         C::IntFromStr => format!("pt::int_from_str({x})"),
         C::IntFromFloat => format!("pt::int_from_float({x})"),
@@ -68,7 +75,7 @@ impl<'a> Gen<'a> {
                 let v = self.var_of(p.id);
                 format!(
                     "{UNUSED}{} {}",
-                    param_type(self.var_type(v)),
+                    self.param(self.var_type(v)),
                     self.var_code(v)
                 )
             })
@@ -85,7 +92,7 @@ impl<'a> Gen<'a> {
         format!(
             "([&]({}) -> {} {{ {head}return {code}; }})",
             ps.join(", "),
-            cpp_type(ret)
+            self.cpp(ret)
         )
     }
 
@@ -99,12 +106,12 @@ impl<'a> Gen<'a> {
         let decls: Vec<String> = ps
             .iter()
             .zip(&names)
-            .map(|(t, n)| format!("{} {n}", param_type(t)))
+            .map(|(t, n)| format!("{} {n}", self.param(t)))
             .collect();
         format!(
             "([]({}) -> {} {{ return {}({}); }})",
             decls.join(", "),
-            cpp_type(ret),
+            self.cpp(ret),
             func_name(&f.name.name, func),
             names.join(", ")
         )
@@ -125,11 +132,11 @@ impl<'a> Gen<'a> {
             panic!("組み込み関数の名前の型が関数でない");
         };
         let x = self.temp();
-        let body = one_arg(b, x.clone(), &ps[0], ret);
+        let body = one_arg(b, x.clone(), &ps[0], ret, &self.classes);
         format!(
             "([]({UNUSED}{} {x}) -> {} {{ return {body}; }})",
-            cpp_type(&ps[0]),
-            cpp_type(ret)
+            self.cpp(&ps[0]),
+            self.cpp(ret)
         )
     }
 

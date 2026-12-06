@@ -38,9 +38,13 @@ fn checked(src: &str) -> (SourceFile, Module, Checked) {
     (file, m, c.expect("診断がないのに Checked がない"))
 }
 
-/// モジュール直下の変数とモジュールのブロックの変数を、VarId の順に `名前: 型` で並べる。
+/// モジュール直下の変数とモジュールのブロックの変数を、VarId の順に `名前: 型` で並べる。クラスは
+/// その名前で出す。
 pub(super) fn types(src: &str) -> String {
     let (_, _, c) = checked(src);
+    let mut store = TypeStore::new();
+    store.class_names = c.classes.iter().map(|k| k.name.clone()).collect();
+    let show = |t: &Type| store.display(t);
     let mut vs: Vec<(VarId, &Type)> = c
         .globals
         .iter()
@@ -794,20 +798,6 @@ fn unsupported_constructs() {
     one("t = (1, 2)\nk = 0\nprint(t[k])\n", "この添字");
     one("x: Callable = 1\n", "この型注釈");
     one("f = print\n", "この関数を値として使うこと");
-}
-
-#[test]
-fn classes_are_not_typed_yet() {
-    // 名前解決が受け付けた class 文に、`class` の語の位置で出す。クラスの名前は毒で、診断を重ねない。
-    let (_, _, _, ds) = run("class A:\n  pass\nx = A()\nprint(x)\nA\n");
-    let msgs: Vec<&str> = ds.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(msgs, vec![msg::unsupported("class")]);
-    assert_eq!(ds[0].primary_span(), Span::new(0, 5));
-    // 名前解決が断った class 文には重ねない。
-    assert_eq!(
-        errs("def f():\n  class A:\n    pass\n"),
-        vec![msg::unsupported("ここでの class")]
-    );
 }
 
 #[test]

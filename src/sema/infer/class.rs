@@ -1,0 +1,1096 @@
+//! クラスの型（判断5〜11、15、16）。
+//!
+//! - クラスの型は `Type::Class(番号)`（`Resolution::classes` の番号）。同じクラスどうしだけが合う。
+//!   クラスの名前は、呼んで作ることと型注釈（`p: P`、`list[P]`）にだけ使える。`f = P` は
+//!   `unsupported("クラスを値として使うこと")`、`P.x` は `unsupported("クラスの属性")`。
+//! - フィールドの型は、クラスとフィールドごとに1つの型変数（`ClassType::fields`）。クラスの直下の型注釈、
+//!   `__init__` の `self.x: T = v` の注釈、すべてのフィールドへの代入と単一化する。
+//! - メソッドは、モジュール直下の def と同じく `DefInfo` を持ち、本体は class 文の位置で1回だけ検査する。
+//!   最初の引数の型は `Type::Class(番号)`、`__init__` の戻り値は None。名前解決が断ったメソッド（書けない
+//!   デコレータ、self の引数がない、同じ名前の2つ目）は型を付けず、その名前の呼び出しと読み書きは、診断を
+//!   重ねずに毒にする。
+//! - `受け手.x`（`Rule::Attr`）と `受け手.x = v`（`Rule::SetAttr`）は、受け手の型が決まるまで待つ（既定の
+//!   型は入れない）。受け手がクラスなら、フィールドの型を返すか、値と単一化する。メソッドの呼び出しは
+//!   method.rs の `Rule::Method` が、受け手がクラスなら `class_method` に渡す。
+//! - 使うもの（判断8。`used_code`）：モジュール直下のコードから、def を指す名前（`Ref::Func`）と、
+//!   呼び出すクラスの名前（`Ref::Class`）と型注釈のクラスを幅優先でたどる。使うクラスは `__init__`・`__eq__`・`__hash__`・
+//!   `__lt__`・`__str__`・`__repr__` を使い、使うコードに `.名前` があれば、その名前のメソッドを使う。
+//!   `+`・`-`・`*`（`+=` などを含む）があれば `__add__`・`__sub__`・`__mul__` を使う。使わないクラスと
+//!   メソッドは生成せず、型が決まらなくても何も言わない。
+//! - この段階では、クラスを含む型は辞書のキーと集合の要素にできず、並べられず、表示できない
+//!   （`check_print_places`）。`==`・`!=`・`is` はクラスに使えない（コンテナの中のオブジェクトの
+//!   `==`・`in`・`count` は、同じオブジェクトかどうかで比べる）。
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use super::expr::{Allow, CallArgs};
+use super::func::{Callee, DefInfo, keyword_span};
+use super::method::MethodArgs;
+use super::{Impl, Infer, Outcome, Rule, has_var};
+use crate::diag::Diagnostic;
+use crate::msg;
+use crate::sema::checked::{Body, ClassInfo, Function, OpImpl};
+use crate::sema::resolve::{Ref, Resolution, VarId};
+use crate::sema::types::{Type, TypeStore};
+use crate::source::Span;
+use crate::syntax::ast::*;
+
+/// クラスを使えば、いつも使う特殊メソッド（判断8）。
+const ALWAYS_USED: &[&str] = &[
+    "__init__", "__eq__", "__hash__", "__lt__", "__str__", "__repr__",
+];
+
+/// 型推論の、クラスごとの情報。
+pub(super) struct ClassType {
+    /// フィールドの名前と型と、作った位置（`ClassRes::fields` の順）。
+    pub(super) fields: Vec<(String, Type, Span)>,
+    /// 型を付けたメソッドの名前と def 文の id（書いた順。同じ名前の最初の def だけ）。
+    pub(super) methods: Vec<(String, NodeId)>,
+    /// 名前解決が断ったメソッドの名前（書けないデコレータ、self の引数がない）。
+    bad_methods: HashSet<String>,
+}
+
+impl ClassType {
+    fn field(&self, name: &str) -> Option<&Type> {
+        self.fields
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, t, _)| t)
+    }
+
+    pub(super) fn method(&self, name: &str) -> Option<NodeId> {
+        self.methods
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, id)| *id)
+    }
+}
+
+/// 使うコードの中で見つけたもの（`used_code`）。
+#[derive(Default)]
+struct Found {
+    /// 指す def とメソッド（たどる順）。
+    defs: VecDeque<NodeId>,
+    /// 名前で指すクラス。
+    classes: Vec<usize>,
+    /// `.名前` の名前と、演算子の特殊メソッドの名前（`__add__` など）。
+    names: HashSet<String>,
+}
+
+impl<'a> Infer<'a> {
+    /// クラスの名前（`TypeStore` の表示と型注釈に使う）と、class 文の id → 番号の表を作る。番号は
+    /// `Resolution::classes` の番号。名前解決が受け付けたクラスは、モジュール直下の class 文だけ。
+    pub(super) fn class_names(&mut self, module: &Module) {
+        self.store.class_names = self.res.classes.iter().map(|c| c.name.clone()).collect();
+        self.classes = self.res.classes.iter().map(|_| None).collect();
+        for s in &module.body {
+            if let StmtKind::Class(_) = s.kind
+                && let Some(i) = self.res.classes.iter().position(|c| c.stmt == s.id)
+            {
+                self.class_of_stmt.insert(s.id, i);
+                // 同じ名前の2つ目は、名前解決が診断を出した。
+                self.class_by_name
+                    .entry(self.res.classes[i].name.clone())
+                    .or_insert(i);
+            }
+        }
+    }
+
+    /// 型注釈の名前 n がクラスなら、その型。
+    pub(super) fn class_ann(&self, name: &str) -> Option<Type> {
+        self.class_by_name.get(name).map(|&c| Type::Class(c))
+    }
+
+    /// 名前 e がクラスを指すか。
+    pub(super) fn is_class_name(&self, e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::Name(_))
+            && matches!(self.res.refs.get(&e.id), Some(Ref::Class(_)))
+    }
+
+    /// モジュール直下の class 文。名前解決が受け付けたクラスなら、クラスの表を作り、メソッドの `DefInfo` を
+    /// 作る。返すのは、型を付けたメソッドの def 文の id（文の順）。
+    pub(super) fn collect_class(&mut self, s: &'a Stmt, c: &'a ClassDef) -> Vec<NodeId> {
+        let Some(&index) = self.class_of_stmt.get(&s.id) else {
+            return Vec::new();
+        };
+        let me = Type::Class(index);
+        let mut fields = Vec::new();
+        for f in self.res.classes[index].fields.clone() {
+            let t = self.store.fresh();
+            // クラスの直下の型注釈。
+            let ann = f.ann.and_then(|id| {
+                c.body.stmts.iter().find_map(|b| match &b.kind {
+                    StmtKind::AnnAssign { ann, .. } if b.id == id => Some(ann),
+                    _ => None,
+                })
+            });
+            if let Some(ann) = ann {
+                match self.ann_type(ann) {
+                    // 新しい型変数との単一化は失敗しない。
+                    Some(a) => {
+                        let _ = self.store.unify(&t, &a, super::stmt::type_expr_span(ann));
+                    }
+                    None => self.mark_poison(&t),
+                }
+            }
+            fields.push((f.name, t, f.span));
+        }
+        let mut methods = Vec::new();
+        let mut bad_methods = HashSet::new();
+        let mut seen = HashSet::new();
+        let mut order = Vec::new();
+        for b in &c.body.stmts {
+            let StmtKind::Def(f) = &b.kind else { continue };
+            let name = &f.name.name;
+            // 同じ名前の2つ目は、名前解決が redefined_func を出した。
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            if !f.decorators.is_empty() || f.params.is_empty() {
+                bad_methods.insert(name.clone());
+                continue;
+            }
+            each_def_in(&f.body.stmts, &mut |s, f| {
+                self.nested_defs.insert(s.id, f);
+            });
+            let (params, defaults, ret) = self.param_types(f);
+            if let Err(err) = self.store.unify(&params[0], &me, f.params[0].name.span) {
+                let origin = self.store.origin(&params[0]);
+                self.mismatch(&err.left, &err.right, f.params[0].name.span, origin);
+            }
+            if name == "__init__" {
+                // `__init__` が値を返せば、名前解決が init_return_value を出した。
+                let _ = self.store.unify(&ret, &Type::None, f.name.span);
+            }
+            self.defs.insert(
+                b.id,
+                DefInfo {
+                    f,
+                    params,
+                    defaults,
+                    ret,
+                    slot: 0,
+                    func: None,
+                    class: Some(index),
+                },
+            );
+            methods.push((name.clone(), b.id));
+            order.push(b.id);
+        }
+        self.classes[index] = Some(ClassType {
+            fields,
+            methods,
+            bad_methods,
+        });
+        order
+    }
+
+    /// クラスの表。名前解決が受け付けたクラスにはある（`collect_class`）。
+    pub(super) fn class(&self, c: usize) -> &ClassType {
+        self.classes[c]
+            .as_ref()
+            .expect("名前解決が受け付けたクラスには表がある")
+    }
+
+    /// 使う def・入れ子の def・メソッド（判断8）。使うクラスを `used_classes` に入れる。
+    pub(super) fn used_code(&mut self, module: &Module) -> HashSet<NodeId> {
+        let mut found = Found::default();
+        self.scan(&module.body, &mut found);
+        let mut used = HashSet::new();
+        loop {
+            while let Some(def) = found.defs.pop_front() {
+                let f = match self.defs.get(&def) {
+                    Some(info) => info.f,
+                    None => match self.nested_defs.get(&def) {
+                        Some(f) => *f,
+                        None => continue,
+                    },
+                };
+                if used.insert(def) {
+                    for p in &f.params {
+                        if let Some(a) = &p.ann {
+                            self.ann_classes(a, &mut found.classes);
+                        }
+                    }
+                    if let Some(a) = &f.ret {
+                        self.ann_classes(a, &mut found.classes);
+                    }
+                    self.scan(&f.body.stmts, &mut found);
+                }
+            }
+            let mut more = false;
+            while let Some(c) = found.classes.pop() {
+                if !self.used_classes.insert(c) {
+                    continue;
+                }
+                // フィールドの型注釈のクラスも使う（フィールドの型は、まだ注釈だけで決まっている）。
+                if let Some(class) = &self.classes[c] {
+                    for (_, t, _) in &class.fields {
+                        classes_in(&self.store.zonk(t), &mut found.classes);
+                    }
+                }
+            }
+            for &c in &self.used_classes {
+                let Some(class) = &self.classes[c] else {
+                    continue;
+                };
+                for (name, id) in &class.methods {
+                    let wanted = ALWAYS_USED.contains(&name.as_str()) || found.names.contains(name);
+                    if wanted && !used.contains(id) {
+                        found.defs.push_back(*id);
+                        more = true;
+                    }
+                }
+            }
+            if !more {
+                return used;
+            }
+        }
+    }
+
+    /// 文の並び（def と class の中には入らない）の、def とクラスを指す名前、型注釈のクラス、`.名前`、
+    /// `+`・`-`・`*`（`+=` などを含む）を found に足す。
+    fn scan(&self, ss: &[Stmt], found: &mut Found) {
+        each_expr_in(ss, &mut |e| match &e.kind {
+            ExprKind::Name(_) => {
+                if let Some(Ref::Func(d)) = self.res.refs.get(&e.id) {
+                    found.defs.push_back(*d);
+                }
+            }
+            // クラスの名前は、呼んで作るときだけ使う（値として使う名前と `P.x` には診断を出した）。
+            ExprKind::Call { func, .. } => {
+                if let Some(Ref::Class(s)) = self.res.refs.get(&func.id)
+                    && let Some(&c) = self.class_of_stmt.get(s)
+                {
+                    found.classes.push(c);
+                }
+            }
+            ExprKind::Attribute(_, a) => {
+                found.names.insert(a.name.clone());
+            }
+            ExprKind::Binary(op, ..) => {
+                if let Some(name) = op_method(*op) {
+                    found.names.insert(name.to_string());
+                }
+            }
+            _ => {}
+        });
+        each_stmt_in(ss, &mut |s| match &s.kind {
+            StmtKind::AugAssign { op, .. } => {
+                if let Some(name) = op_method(*op) {
+                    found.names.insert(name.to_string());
+                }
+            }
+            StmtKind::AnnAssign { ann, .. } => self.ann_classes(ann, &mut found.classes),
+            _ => {}
+        });
+    }
+
+    /// 型注釈の中のクラスを out に足す。
+    fn ann_classes(&self, t: &TypeExpr, out: &mut Vec<usize>) {
+        match t {
+            TypeExpr::Name(n) => out.extend(self.class_by_name.get(&n.name).copied()),
+            TypeExpr::Generic(_, args) => args.iter().for_each(|a| self.ann_classes(a, out)),
+            TypeExpr::Error(_) => {}
+        }
+    }
+
+    /// class 文。メソッドの既定値の式の型を記録し、本体を検査する（func.rs の `def_stmt`）。
+    pub(super) fn class_stmt(&mut self, s: &Stmt, c: &ClassDef) {
+        if !self.class_of_stmt.contains_key(&s.id) {
+            // 名前解決が断った class 文（ここでの class）。
+            return;
+        }
+        for b in &c.body.stmts {
+            if let StmtKind::Def(f) = &b.kind {
+                self.def_stmt(b.id, f);
+            }
+        }
+    }
+
+    // ---- 作る呼び出し ----
+
+    /// クラスの名前の呼び出し `P(...)`。`__init__` があれば、その self の後の引数に当てる。
+    pub(super) fn construct(&mut self, e: &Expr, stmt: NodeId, args: &[Arg]) -> Type {
+        let Some(&c) = self.class_of_stmt.get(&stmt) else {
+            return self.poison();
+        };
+        let name = self.res.classes[c].name.clone();
+        if self.class(c).bad_methods.contains("__init__") {
+            // 名前解決が `__init__` を断った。
+            return self.poison();
+        }
+        if self.res.classes[c].dataclass && !self.class(c).fields.is_empty() {
+            // dataclass の引数と既定値は、まだ作れない（作れば、フィールドは既定値でなく 0 などになる）。
+            // フィールドの型には、unresolved を重ねない。
+            let fields: Vec<Type> = self.class(c).fields.iter().map(|f| f.1.clone()).collect();
+            fields.iter().for_each(|t| self.mark_poison(t));
+            return self.unsupported("dataclass の作成", e.span);
+        }
+        // 引数には、関数の値を置ける（value.rs）。
+        for a in args {
+            if let Arg::Positional(x) | Arg::Keyword(_, x) = a {
+                self.allow_func(x);
+            }
+        }
+        match self.class(c).method("__init__") {
+            Some(init) => {
+                let info = &self.defs[&init];
+                let f = info.f;
+                let params = info.params[1..].to_vec();
+                let defaults = info.defaults[1..].to_vec();
+                let names: Vec<&str> = f.params[1..].iter().map(|p| p.name.name.as_str()).collect();
+                let Some(CallArgs { pos, kw, bad }) =
+                    self.call_args(&name, args, &names, Allow::Plain)
+                else {
+                    return self.bad_call(&params);
+                };
+                if bad {
+                    return self.bad_call(&params);
+                }
+                let callee = Callee {
+                    name: &name,
+                    names: &names,
+                    params: &params,
+                    defaults: &defaults,
+                };
+                let kw_span = |k: &str| keyword_span(args, k);
+                if !self.place_args(&callee, pos, kw, e.span, &kw_span) {
+                    return self.bad_call(&params);
+                }
+            }
+            None => {
+                let Some(CallArgs { pos, bad, .. }) =
+                    self.call_args(&name, args, &[], Allow::Plain)
+                else {
+                    return self.poison();
+                };
+                if bad {
+                    return self.poison();
+                }
+                if !pos.is_empty() {
+                    self.error(msg::arg_count(&name, 0, pos.len()), e.span);
+                    for (t, _) in &pos {
+                        self.mark_poison(t);
+                    }
+                    return self.poison();
+                }
+            }
+        }
+        self.put_op(e.id, OpImpl::Construct { class: c });
+        Type::Class(c)
+    }
+
+    // ---- フィールドとメソッド ----
+
+    /// `e`（`base.x` か、それを根元に持つもの）の受け手を検査できるか。できなければ診断を出して（名前解決が
+    /// 誤りを出した名前には出さない）false。`what` は、組み込み関数と def の名前の属性に出す unsupported の文言。
+    fn field_base_ok(&mut self, e: &Expr, base: &Expr, what: &str) -> bool {
+        if self.root_unresolved(e) {
+            return false;
+        }
+        let what = if self.root_module(e) {
+            "このメソッド"
+        } else if self.is_class_name(base) {
+            "クラスの属性"
+        } else if matches!(base.kind, ExprKind::Name(_))
+            && matches!(
+                self.res.refs.get(&base.id),
+                Some(Ref::Builtin(_) | Ref::Func(_))
+            )
+        {
+            what
+        } else {
+            return true;
+        };
+        self.error(msg::unsupported(what), e.span);
+        false
+    }
+
+    /// フィールドの読み出し `base.attr`（`Rule::Attr`）。
+    pub(super) fn field_read(&mut self, e: &Expr, base: &Expr, attr: &Ident) -> Type {
+        if !self.field_base_ok(e, base, "メソッドを値として使うこと") {
+            return self.poison();
+        }
+        let recv = self.expr(base);
+        let rule = Rule::Attr(attr.name.clone());
+        self.rule(e.id, e.span, rule, vec![(recv, base.span)])
+    }
+
+    /// フィールドへの代入 `base.attr = 値`（`Rule::SetAttr`）。t は値の型、at は値の位置。結果は
+    /// フィールドの型で、代入先の式の型として記録する。受け手は値の後にたどる（Python と同じ順）。
+    pub(super) fn set_field(
+        &mut self,
+        target: &Expr,
+        base: &Expr,
+        attr: &Ident,
+        t: &Type,
+        at: Span,
+    ) {
+        let ft = if self.field_base_ok(target, base, "このメソッド") {
+            let recv = self.expr(base);
+            let rule = Rule::SetAttr(attr.name.clone());
+            self.rule(
+                target.id,
+                target.span,
+                rule,
+                vec![(recv, base.span), (t.clone(), at)],
+            )
+        } else {
+            self.mark_poison(t);
+            self.poison()
+        };
+        self.record(target.id, target.span, ft);
+    }
+
+    /// `base.attr op= 値`。フィールドの型と値で `Rule::AugAssign` を当てはめ、結果をフィールドの型と
+    /// 単一化する（container.rs の `aug_item` と同じ）。
+    pub(super) fn aug_field(&mut self, s: &Stmt, target: &Expr, op: BinOp, value: &Expr) {
+        // 受け手を1回だけたどる（生成も同じ）。
+        let ft = self.expr(target);
+        let rt = self.expr(value);
+        let args = vec![(ft.clone(), target.span), (rt, value.span)];
+        let result = self.rule(s.id, s.span, Rule::AugAssign(op), args);
+        if self.is_poisoned(&ft) || self.is_poisoned(&result) {
+            return;
+        }
+        if let Err(err) = self.store.unify(&ft, &result, s.span) {
+            let origin = self.store.origin(&ft);
+            self.mismatch(&err.left, &err.right, s.span, origin);
+        }
+    }
+
+    /// `Rule::Attr`。args は受け手1つ。
+    pub(super) fn attr_rule(&mut self, name: &str, args: &[(Type, Span)], span: Span) -> Outcome {
+        match self.store.resolve(&args[0].0) {
+            Type::Var(_) => Outcome::Wait,
+            Type::Class(c) => {
+                let class = self.class(c);
+                if let Some(t) = class.field(name) {
+                    Outcome::Done(t.clone(), Impl::None)
+                } else if class.bad_methods.contains(name) {
+                    Outcome::Silent
+                } else if class.method(name).is_some() {
+                    self.unsupported_outcome("メソッドを値として使うこと", span)
+                } else {
+                    self.no_attribute(c, name, span)
+                }
+            }
+            _ => self.unsupported_outcome("メソッドを値として使うこと", span),
+        }
+    }
+
+    /// `Rule::SetAttr`。args は受け手と値。フィールドの型と値の型を単一化し、フィールドの型を返す。
+    pub(super) fn set_attr_rule(
+        &mut self,
+        name: &str,
+        args: &[(Type, Span)],
+        span: Span,
+    ) -> Outcome {
+        match self.store.resolve(&args[0].0) {
+            Type::Var(_) => Outcome::Wait,
+            Type::Class(c) => {
+                let class = self.class(c);
+                if let Some(t) = class.field(name).cloned() {
+                    let (v, at) = &args[1];
+                    match self.store.unify(&t, v, *at) {
+                        Ok(()) => Outcome::Done(t, Impl::None),
+                        Err(err) => {
+                            let origin = self.store.origin(&t);
+                            let d = self.mismatch_diag(&err.left, &err.right, *at, origin);
+                            Outcome::Fail(d)
+                        }
+                    }
+                } else if class.bad_methods.contains(name) {
+                    Outcome::Silent
+                } else if class.method(name).is_some() {
+                    let d = Diagnostic::error(msg::field_method_clash(name), span);
+                    Outcome::Fail(d)
+                } else {
+                    self.no_attribute(c, name, span)
+                }
+            }
+            _ => self.unsupported_outcome("このメソッド", span),
+        }
+    }
+
+    fn unsupported_outcome(&self, what: &str, span: Span) -> Outcome {
+        Outcome::Fail(Diagnostic::error(msg::unsupported(what), span))
+    }
+
+    fn no_attribute(&self, c: usize, name: &str, span: Span) -> Outcome {
+        let ty = self.display(&Type::Class(c));
+        Outcome::Fail(Diagnostic::error(msg::no_attribute(&ty, name), span))
+    }
+
+    /// 受け手がクラス c のメソッドの呼び出し（method.rs の `method_rule`）。`ids` は位置引数と名前つき
+    /// 引数の式の id（`call` の位置引数と名前つき引数の順）。
+    pub(super) fn class_method(&mut self, c: usize, call: &MethodArgs, ids: &[NodeId]) -> Outcome {
+        let name = call.name;
+        if name == "__init__" {
+            return self.unsupported_outcome("__init__ の呼び出し", call.span);
+        }
+        let class = self.class(c);
+        let Some(id) = class.method(name) else {
+            if class.bad_methods.contains(name) {
+                return Outcome::Silent;
+            }
+            if class.field(name).is_some() {
+                let ty = self.display(&Type::Class(c));
+                let d = Diagnostic::error(msg::method_unavailable(&ty, name), call.span);
+                return Outcome::Fail(d);
+            }
+            return self.no_attribute(c, name, call.span);
+        };
+        let info = &self.defs[&id];
+        let (f, func, ret) = (info.f, info.func, info.ret.clone());
+        let params = info.params[1..].to_vec();
+        let defaults = info.defaults[1..].to_vec();
+        let names: Vec<&str> = f.params[1..].iter().map(|p| p.name.name.as_str()).collect();
+        let qualified = format!("{}.{name}", self.res.classes[c].name);
+        // 誤りのある呼び出しからは、メソッドの引数の型を決めない（本体に unresolved を重ねない）。
+        let fail = |inf: &mut Self, d: Diagnostic| {
+            inf.bad_call(&params);
+            Outcome::Fail(d)
+        };
+        // 名前で書いた引数 `extend`・`join` の繰り返しの値とジェネレータ式は、組み込みのメソッドのために
+        // 置けるとしていた（method.rs の `value_method_call`）。利用者のメソッドには渡せない。
+        if matches!(name, "extend" | "join")
+            && let Some(first) = ids.first()
+        {
+            self.consumed.remove(first);
+            if self.gen_places.contains_key(first) {
+                let at = call.pos.first().map_or(call.span, |(_, at)| *at);
+                let d = Diagnostic::error(msg::unsupported("ここでのジェネレータ式"), at);
+                return fail(self, d);
+            }
+        }
+        // 引数には、関数の値を置ける（def の呼び出しと同じ）。
+        self.func_ok.extend(ids.iter().copied());
+        if let Some((k, _)) = call.kw.iter().find(|(k, _)| !names.contains(k)) {
+            let d = Diagnostic::error(msg::unknown_kw(&qualified, k), call.span);
+            return fail(self, d);
+        }
+        let pos = call.pos.to_vec();
+        let kw = call
+            .kw
+            .iter()
+            .map(|(k, (t, at))| (k.to_string(), t.clone(), *at))
+            .collect();
+        let callee = Callee {
+            name: &qualified,
+            names: &names,
+            params: &params,
+            defaults: &defaults,
+        };
+        if !self.place_args(&callee, pos, kw, call.span, &|_| None) {
+            self.bad_call(&params);
+            return Outcome::Silent;
+        }
+        match func {
+            Some(func) => Outcome::Done(ret, Impl::Op(OpImpl::MethodCall { func })),
+            // 使うコードから、使わないクラスのメソッドを呼んだ。使わないコードで作ったオブジェクトの
+            // 型が、使うコードに届いたときだけ起きる（そのオブジェクトは作られない）。生成できない。
+            None if self.slots[self.cur].report_unresolved => {
+                Outcome::Fail(Diagnostic::error(msg::unresolved(), call.span))
+            }
+            None => Outcome::Done(ret, Impl::None),
+        }
+    }
+
+    // ---- 表示 ----
+
+    /// 表示する値（`print` の引数と `*x` の要素、`str(x)`、f 文字列の書式のない `{x}`、`assert` の文言）を
+    /// 覚える。型が決まった後に `check_print_places` が確かめる。
+    pub(super) fn note_print(&mut self, t: &Type, span: Span) {
+        self.print_places.push((t.clone(), span));
+    }
+
+    /// 表示する値の型にクラスがあれば not_printable を出す（この段階では、クラスは表示できない）。
+    /// 型がすべて決まった後、unresolved の前に呼ぶ。
+    pub(super) fn check_print_places(&mut self) {
+        for (t, span) in std::mem::take(&mut self.print_places) {
+            if self.is_poisoned(&t) {
+                continue;
+            }
+            let z = self.store.zonk(&t);
+            if contains_class(&z) {
+                let ty = self.display(&z);
+                let d =
+                    Diagnostic::error(msg::not_printable(&ty), span).help(msg::printable_help());
+                self.diags.push(d);
+                self.mark_poison(&t);
+            }
+        }
+    }
+
+    // ---- 終わり ----
+
+    /// 使うクラスのフィールドで、型が決まらないもの（の位置）。`report_unresolved` が使う。
+    pub(super) fn open_fields(&self) -> Vec<(Type, Span)> {
+        let mut out = Vec::new();
+        for &c in &self.used_classes {
+            if let Some(class) = &self.classes[c] {
+                out.extend(class.fields.iter().map(|(_, t, at)| (t.clone(), *at)));
+            }
+        }
+        out.sort_by_key(|(_, at)| (at.start, at.end));
+        out
+    }
+}
+
+/// `Checked::classes` を作る。使うクラスは、使うコードで名前を書いたクラス（`named`）と、生成するコードの型
+/// （`generated`：モジュールの変数、モジュール直下のコード、使う関数）に出てくるクラスと、それらのフィールドの
+/// 型に出てくるクラス。使うクラスのフィールドの型が決まらなければ、そのフィールドの位置を返す。
+pub(super) fn class_infos(
+    res: &Resolution,
+    store: &TypeStore,
+    tables: &[Option<ClassType>],
+    named: &HashSet<usize>,
+    defs: &HashMap<NodeId, DefInfo>,
+    generated: (&[(VarId, Type)], &Body, &[Function]),
+) -> Result<Vec<ClassInfo>, Span> {
+    let (globals, main, functions) = generated;
+    let mut used: Vec<usize> = named.iter().copied().collect();
+    used.sort();
+    for (_, t) in globals {
+        classes_in(t, &mut used);
+    }
+    let mut bodies = vec![main];
+    for f in functions {
+        bodies.push(&f.body);
+        f.params.iter().for_each(|t| classes_in(t, &mut used));
+        classes_in(&f.ret, &mut used);
+    }
+    for b in bodies {
+        for t in b.expr_types.values().chain(b.var_types.values()) {
+            classes_in(t, &mut used);
+        }
+        for (ps, r) in b.nested.values() {
+            ps.iter().for_each(|t| classes_in(t, &mut used));
+            classes_in(r, &mut used);
+        }
+    }
+    // フィールドの型に出てくるクラスも使う（`used` は伸びる）。
+    let mut fields: HashMap<usize, Vec<(String, Type)>> = HashMap::new();
+    let mut i = 0;
+    while i < used.len() {
+        let c = used[i];
+        i += 1;
+        let Some(table) = &tables[c] else {
+            continue;
+        };
+        let mut zonked = Vec::new();
+        for (name, t, at) in &table.fields {
+            let z = store.zonk(t);
+            if has_var(&z) {
+                return Err(*at);
+            }
+            classes_in(&z, &mut used);
+            zonked.push((name.clone(), z));
+        }
+        fields.insert(c, zonked);
+    }
+    let func_of = |id: &NodeId| defs.get(id).and_then(|info| info.func);
+    let mut out = Vec::new();
+    for (c, class) in res.classes.iter().enumerate() {
+        let is_used = used.contains(&c) && tables[c].is_some();
+        let mut info = ClassInfo {
+            stmt: class.stmt,
+            name: class.name.clone(),
+            used: is_used,
+            dataclass: class.dataclass,
+            value: false,
+            fields: fields.remove(&c).filter(|_| is_used).unwrap_or_default(),
+            init: None,
+            specials: Vec::new(),
+        };
+        if let Some(table) = tables[c].as_ref().filter(|_| is_used) {
+            for (name, id) in &table.methods {
+                let Some(func) = func_of(id) else { continue };
+                if name == "__init__" {
+                    info.init = Some(func);
+                } else if name.starts_with("__") && name.ends_with("__") {
+                    info.specials.push((name.clone(), func));
+                }
+            }
+        }
+        out.push(info);
+    }
+    Ok(out)
+}
+
+/// 演算子が使う特殊メソッドの名前（判断8）。
+fn op_method(op: BinOp) -> Option<&'static str> {
+    match op {
+        BinOp::Add => Some("__add__"),
+        BinOp::Sub => Some("__sub__"),
+        BinOp::Mul => Some("__mul__"),
+        _ => None,
+    }
+}
+
+/// 文の並びの文を f に渡す（if・while・for の本体の中も。def と class の中には入らない）。
+fn each_stmt_in(ss: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
+    for s in ss {
+        f(s);
+        match &s.kind {
+            StmtKind::If { branches, orelse } => {
+                for (_, b) in branches {
+                    each_stmt_in(&b.stmts, f);
+                }
+                if let Some(b) = orelse {
+                    each_stmt_in(&b.stmts, f);
+                }
+            }
+            StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
+                each_stmt_in(&body.stmts, f)
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 型の中にクラスがあるか（タプル・リスト・辞書・集合・可変長タプルの中も。関数の値と繰り返しの値の中は
+/// 見ない。それらはほかの検査が断る）。
+fn contains_class(t: &Type) -> bool {
+    match t {
+        Type::Class(_) => true,
+        Type::Tuple(items) => items.iter().any(contains_class),
+        Type::List(t) | Type::Set(t) | Type::VarTuple(t) => contains_class(t),
+        Type::Dict(k, v) => contains_class(k) || contains_class(v),
+        _ => false,
+    }
+}
+
+/// 型の中のクラスをすべて out に足す（関数の値と繰り返しの値の中も）。
+pub(super) fn classes_in(t: &Type, out: &mut Vec<usize>) {
+    match t {
+        Type::Class(c) => {
+            if !out.contains(c) {
+                out.push(*c);
+            }
+        }
+        Type::Tuple(items) => items.iter().for_each(|i| classes_in(i, out)),
+        Type::List(t) | Type::Set(t) | Type::VarTuple(t) | Type::Iter(t) => classes_in(t, out),
+        Type::Dict(k, v) => {
+            classes_in(k, out);
+            classes_in(v, out);
+        }
+        Type::Func(ps, r) => {
+            ps.iter().for_each(|p| classes_in(p, out));
+            classes_in(r, out);
+        }
+        Type::Var(_) | Type::Int | Type::Float | Type::Bool | Type::Str | Type::None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{errs, has_types, run};
+    use crate::msg;
+    use crate::sema::checked::Checked;
+    use crate::sema::types::TypeStore;
+
+    const P: &str = "class P:\n  def __init__(self, x):\n    self.x = x\n    self.ys = []\n  def add(self, y):\n    self.ys.append(y)\n    return len(self.ys)\n";
+
+    fn checked(src: &str) -> Checked {
+        let (_, _, c, ds) = run(src);
+        let msgs: Vec<&str> = ds.iter().map(|d| d.message.as_str()).collect();
+        assert!(ds.is_empty(), "診断が出た: {msgs:?}");
+        c.expect("診断がないのに Checked がない")
+    }
+
+    /// 使うクラスのフィールドの型を、`P.x: int` の形で改行でつなぐ。
+    fn fields(src: &str) -> String {
+        let c = checked(src);
+        let mut store = TypeStore::new();
+        store.class_names = c.classes.iter().map(|k| k.name.clone()).collect();
+        c.classes
+            .iter()
+            .filter(|k| k.used)
+            .flat_map(|k| {
+                k.fields
+                    .iter()
+                    .map(|(n, t)| format!("{}.{n}: {}", k.name, store.display(t)))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    // ---- 計画のテスト ----
+
+    #[test]
+    fn classes_fields_and_methods() {
+        has_types(
+            &format!("{P}p = P(1)\nn = p.add(2.5)\n"),
+            &["p: P", "n: int"],
+        );
+        assert_eq!(
+            fields(&format!("{P}p = P(1)\np.add(2.5)\n")),
+            "P.x: int\nP.ys: list[float]"
+        );
+        assert_eq!(
+            errs(&format!("{P}P(1)\nP(\"a\")\n")),
+            vec!["型が合いません：int と str"]
+        );
+        assert_eq!(
+            errs(&format!("{P}p = P(1)\np.z = 3\n")),
+            vec!["P に z というフィールドやメソッドはありません"]
+        );
+        assert_eq!(
+            errs(&format!("{P}P()\n")),
+            vec!["P の引数の数が合いません（1 個のところに 0 個）"]
+        );
+        assert_eq!(
+            errs(&format!("{P}P(1).add(1, 2)\n")),
+            vec!["P.add の引数の数が合いません（1 個のところに 2 個）"]
+        );
+        assert_eq!(
+            errs(&format!("{P}f = P\n")),
+            vec![msg::unsupported("クラスを値として使うこと")]
+        );
+        assert_eq!(
+            errs(&format!("{P}P.add\n")),
+            vec![msg::unsupported("クラスの属性")]
+        );
+        assert_eq!(
+            errs(&format!("{P}p = P(1)\ng = p.add\n")),
+            vec![msg::unsupported("メソッドを値として使うこと")]
+        );
+        // 使わないメソッドは、引数の型が決まらなくてもよい（判断8）
+        assert_eq!(
+            errs(
+                "class Q:\n  def __init__(self):\n    self.v = 0\n  def same(self, a, b):\n    return a == b\nq = Q()\nprint(q.v)\n"
+            ),
+            Vec::<String>::new()
+        );
+        // 使わないクラスは、フィールドの型が決まらなくてもよい
+        assert_eq!(
+            errs("class Q:\n  def __init__(self, a):\n    self.a = a\nprint(1)\n"),
+            Vec::<String>::new()
+        );
+        // 組み込みの型と同じ名前のメソッドは、使うものになる（判断8）
+        assert_eq!(
+            errs(
+                "class Q:\n  def __init__(self):\n    self.v = 0\n  def append(self, a):\n    return a\nq = Q()\nb = [1]\nb.append(2)\n"
+            ),
+            vec!["型が決まりません"]
+        );
+        assert_eq!(
+            errs("class Q:\n  def __init__(self, f):\n    self.f = f\nQ(abs)\n")[0],
+            msg::func_escape()
+        );
+    }
+
+    // ---- そのほか ----
+
+    #[test]
+    fn misplaced_class_is_reported_once() {
+        assert_eq!(
+            errs("def f():\n  class A:\n    pass\n"),
+            vec![msg::unsupported("ここでの class")]
+        );
+    }
+
+    #[test]
+    fn construct_without_init() {
+        let e = "class E:\n  def one(self):\n    return 1\n";
+        has_types(&format!("{e}x = E()\nn = x.one()\n"), &["x: E", "n: int"]);
+        assert_eq!(
+            errs(&format!("{e}E(1)\n")),
+            vec!["E の引数の数が合いません（0 個のところに 1 個）"]
+        );
+        // dataclass は Task 6 まで作れない（既定値を入れられない）。
+        assert_eq!(
+            errs("@dataclass\nclass D:\n  x: int = 5\nd = D()\n"),
+            vec![msg::unsupported("dataclass の作成")]
+        );
+    }
+
+    #[test]
+    fn init_keywords_and_defaults() {
+        let q = "class Q:\n  def __init__(self, a, b=2):\n    self.a = a\n    self.b = b\n  def f(self, k=1.5):\n    return self.a * k\n";
+        has_types(
+            &format!("{q}x = Q(b=3, a=1)\ny = x.f()\nz = x.f(k=2.0)\n"),
+            &["x: Q", "y: float", "z: float"],
+        );
+        assert_eq!(
+            errs(&format!("{q}Q(1, c=2)\n")),
+            vec!["Q に c という引数はありません"]
+        );
+        assert_eq!(
+            errs(&format!("{q}Q(1).f(c=2)\n")),
+            vec!["Q.f に c という引数はありません"]
+        );
+    }
+
+    #[test]
+    fn methods_by_name() {
+        assert_eq!(
+            errs(&format!("{P}p = P(1)\np.x()\n")),
+            vec![msg::method_unavailable("P", "x")]
+        );
+        assert_eq!(
+            errs(&format!("{P}p = P(1)\np.__init__(2)\n")),
+            vec![msg::unsupported("__init__ の呼び出し")]
+        );
+        assert_eq!(
+            errs(&format!("{P}p = P(1)\np.zz()\n")),
+            vec![msg::no_attribute("P", "zz")]
+        );
+        assert_eq!(
+            errs(&format!("{P}p = P(1)\nprint(p.zz)\n")),
+            vec![msg::no_attribute("P", "zz")]
+        );
+        assert_eq!(
+            errs(&format!("{P}p = P(1)\np.add = 1\n")),
+            vec![msg::field_method_clash("add")]
+        );
+        assert_eq!(
+            errs(&format!("{P}P.add(P(1), 2)\n")),
+            vec![msg::unsupported("クラスの属性")]
+        );
+        // 組み込みの extend のために置けるとした繰り返しの値とジェネレータ式は、利用者のメソッドには渡せない。
+        let e = "class E:\n  def __init__(self):\n    self.v = [0]\n  def extend(self, xs):\n    for x in xs:\n      self.v.append(x)\ne = E()\n";
+        assert_eq!(
+            errs(&format!("{e}e.extend(x for x in [1])\n")),
+            vec![msg::unsupported("ここでのジェネレータ式")]
+        );
+        assert_eq!(
+            errs(&format!("{e}e.extend(range(3))\n")),
+            vec![msg::iter_value("range")]
+        );
+        assert_eq!(
+            errs(&format!("{e}e.extend([1, 2])\n")),
+            Vec::<String>::new()
+        );
+        // メソッドにも無名関数を渡せる。
+        assert_eq!(
+            errs(
+                "class R:\n  def __init__(self):\n    self.v = 1\n  def ap(self, f):\n    return f(self.v)\nprint(R().ap(v => v + 1))\n"
+            ),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn non_class_attributes_keep_plan2_wording() {
+        assert_eq!(
+            errs("a = [1]\nb = a.x\n"),
+            vec![msg::unsupported("メソッドを値として使うこと")]
+        );
+        assert_eq!(
+            errs("a = [1]\na.x = 1\n"),
+            vec![msg::unsupported("このメソッド")]
+        );
+        assert_eq!(
+            errs("f = str.lower\n"),
+            vec![msg::unsupported("メソッドを値として使うこと")]
+        );
+    }
+
+    #[test]
+    fn field_assignments() {
+        assert_eq!(
+            fields(&format!("{P}p = P(1)\np.x += 2\np.add(1)\n")),
+            "P.x: int\nP.ys: list[int]"
+        );
+        assert_eq!(
+            errs(&format!("{P}p = P(1)\np.x += \"a\"\n")),
+            vec!["+ は int と str の組み合わせに使えません"]
+        );
+        assert_eq!(
+            errs(&format!("{P}p = P(1)\np.x = \"a\"\n")),
+            vec!["型が合いません：int と str"]
+        );
+        let a = "class A:\n  def __init__(self):\n    self.v: list[float] = []\n";
+        assert_eq!(fields(&format!("{a}A()\n")), "A.v: list[float]");
+        assert_eq!(
+            errs(&format!("{a}A().v = [\"s\"]\n")),
+            vec!["型が合いません：list[float] と list[str]"]
+        );
+        let b = "class B:\n  n: int\n  def __init__(self):\n    self.n = 0\n";
+        assert_eq!(fields(&format!("{b}B()\n")), "B.n: int");
+    }
+
+    #[test]
+    fn class_annotations() {
+        has_types(
+            &format!("{P}def first(ps: list[P]) -> P:\n  return ps[0]\nq = first([P(1)])\n"),
+            &["q: P"],
+        );
+        assert_eq!(
+            errs(&format!("{P}p = P(1)\ndef f(q: P):\n  return q.x\nf(1)\n")),
+            vec!["型が合いません：P と int"]
+        );
+        // 型注釈だけで使うクラスも、フィールドの型が決まること。
+        assert_eq!(
+            errs("class C:\n  x: list\nps: list[C] = []\nprint(len(ps))\n"),
+            vec!["型が決まりません"]
+        );
+    }
+
+    #[test]
+    fn printing_and_comparing_objects() {
+        let shown = |t: &str| msg::not_printable(t);
+        assert_eq!(errs(&format!("{P}print(P(1))\n")), vec![shown("P")]);
+        assert_eq!(errs(&format!("{P}print([P(1)])\n")), vec![shown("list[P]")]);
+        assert_eq!(errs(&format!("{P}s = str(P(1))\n")), vec![shown("P")]);
+        assert_eq!(errs(&format!("{P}s = f\"{{P(1)}}\"\n")), vec![shown("P")]);
+        assert_eq!(errs(&format!("{P}print(*[P(1)])\n")), vec![shown("P")]);
+        assert_eq!(
+            errs(&format!("{P}print(list(map(str, [P(1)])))\n")),
+            vec![shown("P")]
+        );
+        let (_, _, _, ds) = run(&format!("{P}print(P(1))\n"));
+        assert_eq!(ds[0].help.as_deref(), Some(msg::printable_help().as_str()));
+        assert_eq!(
+            errs(&format!("{P}s = {{P(1)}}\n")),
+            vec![msg::unhashable("P")]
+        );
+        assert_eq!(
+            errs(&format!("{P}b = P(1) == P(1)\n")),
+            vec![msg::op_types("==", "P", Some("P"))]
+        );
+        assert_eq!(
+            errs(&format!("{P}b = P(1) < P(2)\n")),
+            vec![msg::op_types("<", "P", Some("P"))]
+        );
+        assert_eq!(
+            errs(&format!("{P}b = sorted([P(1)])\n")),
+            vec![msg::op_types("sorted", "list[P]", None)]
+        );
+        // 同じオブジェクトかどうかで比べる in は使える。
+        assert_eq!(
+            errs(&format!("{P}p = P(1)\nb = p in [p]\n")),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn bad_methods_stay_quiet() {
+        // self のないメソッドは名前解決が断る。呼び出しには診断を重ねない。
+        let ds = errs(
+            "class S:\n  def __init__(self):\n    self.v = 1\n  def m():\n    return 1\ns = S()\ns.m()\n",
+        );
+        assert_eq!(ds.len(), 1, "{ds:?}");
+    }
+
+    #[test]
+    fn methods_in_checked() {
+        let c = checked(&format!("{P}p = P(1)\nprint(p.add(2))\n"));
+        let k = &c.classes[0];
+        assert!(k.used && !k.dataclass && !k.value);
+        assert_eq!(k.init, Some(0));
+        assert_eq!(
+            c.functions.iter().map(|f| f.class).collect::<Vec<_>>(),
+            vec![Some(0), Some(0)]
+        );
+        // 使わないクラスは used が false で、フィールドを持たない。
+        let c = checked(&format!("{P}print(1)\n"));
+        assert!(!c.classes[0].used && c.classes[0].fields.is_empty());
+        assert!(c.functions.is_empty());
+    }
+}

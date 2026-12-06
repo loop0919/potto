@@ -53,11 +53,12 @@ pub(super) enum Evaluated {
 /// 繰り返すもの（型 ty の値を読む式 code）を、runtime/iter.hpp の受け取る関数に渡す形にする。繰り返しの
 /// 値はそのまま、決まった長さのタプルは `pt::tuple_iter`、ほかは `pt::iter`。`elem` は空のタプルの
 /// 要素の型（タプルの型からはわからないので、呼ぶ側が結果の型から決める）。
-pub(super) fn source(code: &str, ty: &Type, elem: &Type) -> String {
+/// `classes` は、クラスの C++ の型の綴り（`Gen::classes`）。
+pub(super) fn source(code: &str, ty: &Type, elem: &Type, classes: &[String]) -> String {
     match ty {
         Type::Iter(_) => code.to_string(),
         Type::Tuple(items) => {
-            let elem = cpp_type(items.first().unwrap_or(elem));
+            let elem = cpp_type(items.first().unwrap_or(elem), classes);
             format!("pt::tuple_iter<{elem}>({code})")
         }
         _ => format!("pt::iter({code})"),
@@ -117,7 +118,7 @@ impl<'a> Gen<'a> {
                 return self.range_iter("pt::reversed_range", inner);
             }
             // 引数のない list()・tuple()・set()・dict()。
-            _ if args.is_empty() => return format!("{}{{}}", cpp_type(ty)),
+            _ if args.is_empty() => return format!("{}{{}}", self.cpp(ty)),
             _ => {}
         }
         let xs: Vec<&Expr> = args.iter().map(arg_expr).collect();
@@ -132,10 +133,12 @@ impl<'a> Gen<'a> {
                 .collect(),
             _ => (0..xs.len()).map(|i| elem_from_result(b, ty, i)).collect(),
         };
-        let src = |i: usize| source(&c[i], self.ty(xs[i]), &elems[i]);
+        let src = |i: usize| source(&c[i], self.ty(xs[i]), &elems[i], &self.classes);
         let code = match b {
-            C::List | C::Tuple | C::Set | C::Sum => one_arg(b, x.clone(), xt, ty),
-            C::MinIter | C::MaxIter if key.is_none() => one_arg(b, x.clone(), xt, ty),
+            C::List | C::Tuple | C::Set | C::Sum => one_arg(b, x.clone(), xt, ty, &self.classes),
+            C::MinIter | C::MaxIter if key.is_none() => {
+                one_arg(b, x.clone(), xt, ty, &self.classes)
+            }
             C::Dict if matches!(xt, Type::Dict(..)) => format!("{x}.copy()"),
             C::Dict => format!("pt::to_dict({})", src(0)),
             C::Sorted => match key {
@@ -283,7 +286,7 @@ impl<'a> Gen<'a> {
     /// リスト・集合・辞書の内包表記 e。`({ 型 r; ループ; r; })`。辞書はキー、値の順に評価する。
     pub(super) fn comprehension(&mut self, e: &Expr) -> String {
         let r = self.temp();
-        let ty = cpp_type(self.ty(e));
+        let ty = self.cpp(self.ty(e));
         let code = self.capture(|g| {
             g.line(&format!("{ty} {r};"));
             match &e.kind {
@@ -325,7 +328,7 @@ impl<'a> Gen<'a> {
             });
             g.line(&format!(
                 "pt::gen<{}>([&{caps}]({UNUSED}auto&& {y}) mutable {{ {body} }});",
-                cpp_type(t)
+                g.cpp(t)
             ));
         });
         format!("({{ {code} }})")
@@ -337,7 +340,7 @@ impl<'a> Gen<'a> {
         match ty {
             Type::Tuple(items) if items.is_empty() => self.line(&format!("(void)({code});")),
             Type::Tuple(items) => {
-                let (n, elem) = (items.len(), cpp_type(&items[0]));
+                let (n, elem) = (items.len(), self.cpp(&items[0]));
                 let (arr, xs, x) = (self.temp(), self.temp(), self.temp());
                 self.line(&format!(
                     "const std::array<{elem}, {n}> {arr} = std::apply([](const auto&... {xs}) \
@@ -357,7 +360,7 @@ impl<'a> Gen<'a> {
                     _ => format!("pt::iter({code})"),
                 };
                 self.line(&format!("auto {it} = {source};"));
-                self.line(&format!("{} {x}{{}};", cpp_type(elem_type(ty))));
+                self.line(&format!("{} {x}{{}};", self.cpp(elem_type(ty))));
                 let mut fetch = format!("{it}.next({x})");
                 if self.mode == Mode::Run && line != 0 {
                     fetch = format!("(POTTO_LINE({line}), {fetch})");
@@ -422,13 +425,13 @@ impl<'a> Gen<'a> {
                 let (value, ty) = match ty {
                     Type::List(_) | Type::Dict(..) | Type::Set(_) if star && later => {
                         let t = g.temp();
-                        g.line(&format!("{} {t} = {code}.copy();", cpp_type(ty)));
+                        g.line(&format!("{} {t} = {code}.copy();", g.cpp(ty)));
                         (t, ty.clone())
                     }
                     // 繰り返しの値は、要素をリストに集めて持つ。
                     Type::Iter(elem) if star && later => {
                         let (t, list) = (g.temp(), Type::list((**elem).clone()));
-                        g.line(&format!("{} {t}{{}};", cpp_type(&list)));
+                        g.line(&format!("{} {t}{{}};", g.cpp(&list)));
                         g.line("{");
                         g.each_value(code, ty, &mut |g, x| g.line(&format!("{t}.append({x});")));
                         g.line("}");
@@ -436,7 +439,7 @@ impl<'a> Gen<'a> {
                     }
                     _ if effect[i] || (star && later) => {
                         let t = g.temp();
-                        g.line(&format!("{} {t} = {code};", cpp_type(ty)));
+                        g.line(&format!("{} {t} = {code};", g.cpp(ty)));
                         (t, ty.clone())
                     }
                     _ => (code, ty.clone()),

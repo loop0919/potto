@@ -148,7 +148,13 @@ impl Infer<'_> {
                 }
                 first.clone()
             }
-            Type::Var(_) | Type::Int | Type::Float | Type::Bool | Type::None | Type::Func(..) => {
+            Type::Var(_)
+            | Type::Int
+            | Type::Float
+            | Type::Bool
+            | Type::None
+            | Type::Func(..)
+            | Type::Class(_) => {
                 return None;
             }
         })

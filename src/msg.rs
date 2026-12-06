@@ -269,6 +269,17 @@ pub fn field_method_clash(name: &str) -> String {
 pub fn field_in_init_help(name: &str) -> String {
     format!("インスタンスのフィールドは、__init__ の中で self.{name} = ... と書きます")
 }
+/// ty はクラスの名前。
+pub fn no_attribute(ty: &str, name: &str) -> String {
+    format!("{ty} に {name} というフィールドやメソッドはありません")
+}
+/// ty は表示できないクラスの名前。ヒントは、表示の位置なら `printable_help`。
+pub fn not_printable(ty: &str) -> String {
+    format!("{ty} は表示できません")
+}
+pub fn printable_help() -> String {
+    "表示するクラスには、__str__ か __repr__ を書きます".to_string()
+}
 /// potto がパニックした（potto の不具合）。2行目に、パニックの文言と起きた場所。
 pub fn internal_panic(message: &str, location: Option<&str>) -> String {
     match location {

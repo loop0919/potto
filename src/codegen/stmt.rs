@@ -2,7 +2,7 @@
 //! 決めた場所（`Resolution::declares`、`hoisted`、`predeclared`）で宣言する。
 
 use super::expr::as_int;
-use super::names::{UNUSED, cpp_type, int_lit, nested_name, param_type};
+use super::names::{UNUSED, cpp_type, int_lit, nested_name};
 use super::{Gen, Mode};
 use crate::sema::checked::OpImpl;
 use crate::sema::resolve::VarId;
@@ -48,7 +48,7 @@ impl<'a> Gen<'a> {
 
     /// 変数を、値を入れずに宣言する。
     fn declare_empty(&mut self, v: VarId) {
-        let ty = cpp_type(self.var_type(v));
+        let ty = self.cpp(self.var_type(v));
         let decl = format!("{UNUSED}{ty} {}{{}};", self.var_code(v));
         self.line(&decl);
     }
@@ -90,13 +90,19 @@ impl<'a> Gen<'a> {
                     // 値を先に、対象と添字を後に評価する。
                     return self.store_item(target, (base, index), value);
                 }
+                if let [target] = targets.as_slice()
+                    && let ExprKind::Attribute(base, name) = &target.kind
+                {
+                    // 値を先に、受け手を後に評価する。
+                    return self.store_field((base, name), value);
+                }
                 let code = self.expr(value);
                 if let [target] = targets.as_slice() {
                     self.assign_to(target, code);
                 } else {
                     // a = b = v は v を1回だけ評価し、左から順に入れる。
                     let t = self.temp();
-                    self.line(&format!("{} {t} = {code};", cpp_type(self.ty(value))));
+                    self.line(&format!("{} {t} = {code};", self.cpp(self.ty(value))));
                     for target in targets {
                         self.assign_to(target, t.clone());
                     }
@@ -106,9 +112,22 @@ impl<'a> Gen<'a> {
                 target,
                 value: Some(v),
                 ..
-            } => {
-                let code = self.expr(v);
-                self.assign_to(target, code);
+            } => match &target.kind {
+                ExprKind::Attribute(base, name) => self.store_field((base, name), v),
+                _ => {
+                    let code = self.expr(v);
+                    self.assign_to(target, code);
+                }
+            },
+            StmtKind::AnnAssign {
+                target,
+                value: None,
+                ..
+            } if matches!(target.kind, ExprKind::Attribute(..)) => {
+                let ExprKind::Attribute(base, _) = &target.kind else {
+                    unreachable!("上で確かめた");
+                };
+                self.annotate_field(base);
             }
             StmtKind::AnnAssign {
                 target,
@@ -118,7 +137,7 @@ impl<'a> Gen<'a> {
                 // 型注釈だけの文。変数を作る場所なら、値を入れずに宣言する。
                 let v = self.var_of(target.id);
                 if self.checked.res.declares.contains(&target.id) && !self.is_global(v) {
-                    let ty = cpp_type(self.var_type(v));
+                    let ty = self.cpp(self.var_type(v));
                     let decl = format!("{UNUSED}{ty} {}{{}};", self.var_code(v));
                     self.line(&decl);
                 }
@@ -174,7 +193,7 @@ impl<'a> Gen<'a> {
                 }
             }
             StmtKind::Def(f) => self.nested_def(s.id, f),
-            // class 文は名前解決か型推論が断るので、生成には届かない。
+            // class 文そのものは何も書かない（構造体とメソッドは、プログラムの頭と関数に書く）。
             StmtKind::Class(_)
             | StmtKind::Global(_)
             | StmtKind::Nonlocal(_)
@@ -197,7 +216,12 @@ impl<'a> Gen<'a> {
         let code = self.expr(e);
         if matches!(
             self.body.ops.get(&e.id),
-            Some(OpImpl::Call { .. } | OpImpl::NestedCall { .. })
+            Some(
+                OpImpl::Call { .. }
+                    | OpImpl::NestedCall { .. }
+                    | OpImpl::MethodCall { .. }
+                    | OpImpl::Construct { .. }
+            )
         ) {
             self.line(&format!("{code};"));
         } else {
@@ -218,12 +242,12 @@ impl<'a> Gen<'a> {
         let mut ps = vec![format!("{UNUSED}this auto&& self")];
         for (p, t) in f.params.iter().zip(params) {
             let v = self.var_of(p.name.id);
-            ps.push(format!("{UNUSED}{} {}", param_type(t), self.var_code(v)));
+            ps.push(format!("{UNUSED}{} {}", self.param(t), self.var_code(v)));
         }
         self.line(&format!(
             "{UNUSED}auto {name} = [&]({}) -> {} {{",
             ps.join(", "),
-            cpp_type(ret)
+            self.cpp(ret)
         ));
         // 本体の行は、本体の中だけのもの。def 文の後の今の行は変えない。
         let saved_line = self.cur_line;
@@ -257,7 +281,7 @@ impl<'a> Gen<'a> {
         let v = self.var_of(target);
         let name = self.var_code(v);
         if self.checked.res.declares.contains(&target) && !self.is_global(v) {
-            let ty = cpp_type(self.var_type(v));
+            let ty = self.cpp(self.var_type(v));
             let decl = format!("{UNUSED}{ty} {name} = {value};");
             self.line(&decl);
         } else {
@@ -279,7 +303,7 @@ impl<'a> Gen<'a> {
                         format!("auto {t} = pt::unpack<{}>({value});", xs.len())
                     }
                     Type::Iter(_) => format!("auto {t} = pt::unpack_iter<{}>({value});", xs.len()),
-                    ty => format!("{} {t} = {value};", cpp_type(ty)),
+                    ty => format!("{} {t} = {value};", self.cpp(ty)),
                 };
                 self.line(&decl);
                 for (i, x) in xs.iter().enumerate() {
@@ -287,6 +311,7 @@ impl<'a> Gen<'a> {
                 }
             }
             ExprKind::Subscript(base, index) => self.set_item(target, (base, index), &value),
+            ExprKind::Attribute(base, name) => self.set_field((base, name), &value),
             _ => panic!("型検査を通らない代入先: {}", dump_expr(target)),
         }
     }
@@ -296,6 +321,9 @@ impl<'a> Gen<'a> {
         let imp = self.op(id);
         if let ExprKind::Subscript(base, index) = &target.kind {
             return self.aug_item(target, imp, (base, index), value);
+        }
+        if let ExprKind::Attribute(base, name) = &target.kind {
+            return self.aug_field(target, imp, (base, name), value);
         }
         if *imp == OpImpl::StrConcat && self.append(target, value) {
             return;
@@ -565,7 +593,11 @@ fn read_code(t: &InputType, counts: &mut impl Iterator<Item = String>) -> (Strin
             let (codes, types): (Vec<String>, Vec<Type>) =
                 items.iter().map(|t| read_code(t, counts)).unzip();
             let ty = Type::Tuple(types);
-            (format!("{}{{{}}}", cpp_type(&ty), codes.join(", ")), ty)
+            // input: の型にクラスはない。
+            (
+                format!("{}{{{}}}", cpp_type(&ty, &[]), codes.join(", ")),
+                ty,
+            )
         }
         InputType::Error => panic!("型検査を通らない input: の型"),
     }

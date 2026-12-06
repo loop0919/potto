@@ -25,13 +25,13 @@ use crate::source::Span;
 use crate::syntax::ast::*;
 
 /// メソッドの呼び出しの引数（受け手を除く）。
-struct MethodArgs<'x> {
-    name: &'x str,
-    pos: &'x [(Type, Span)],
+pub(super) struct MethodArgs<'x> {
+    pub(super) name: &'x str,
+    pub(super) pos: &'x [(Type, Span)],
     /// 名前つき引数の名前と、その値の型と位置。
-    kw: Vec<(&'x str, &'x (Type, Span))>,
+    pub(super) kw: Vec<(&'x str, &'x (Type, Span))>,
     /// 呼び出しの位置。
-    span: Span,
+    pub(super) span: Span,
 }
 
 impl Infer<'_> {
@@ -77,6 +77,18 @@ impl Infer<'_> {
         if bad {
             return self.poison();
         }
+        // 引数の式の id（位置引数、名前つき引数の順。call_args が返す順と同じ）。
+        let mut ids: Vec<NodeId> = args
+            .iter()
+            .filter_map(|a| match a {
+                Arg::Positional(x) => Some(x.id),
+                _ => None,
+            })
+            .collect();
+        ids.extend(args.iter().filter_map(|a| match a {
+            Arg::Keyword(_, x) => Some(x.id),
+            _ => None,
+        }));
         let mut all = vec![(recv.clone(), base.span)];
         all.extend(pos);
         let mut kws = Vec::new();
@@ -91,6 +103,7 @@ impl Infer<'_> {
         let rule = Rule::Method {
             name: attr.name.clone(),
             kws,
+            ids,
         };
         let t = self.rule(e.id, e.span, rule, all);
         match attr.name.as_str() {
@@ -133,11 +146,11 @@ impl Infer<'_> {
     }
 
     /// `Rule::Method`。args は、受け手、位置引数、名前つき引数（kws の順）。受け手の型の先頭が
-    /// まだ変数なら Wait。
+    /// まだ変数なら Wait。ids は引数の式の id（受け手を除く。args と同じ順）。受け手がクラスなら
+    /// class.rs の `class_method`。
     pub(super) fn method_rule(
         &mut self,
-        name: &str,
-        kws: &[String],
+        (name, kws, ids): (&str, &[String], &[NodeId]),
         args: &[(Type, Span)],
         span: Span,
     ) -> Outcome {
@@ -155,11 +168,12 @@ impl Infer<'_> {
             Type::Dict(k, v) => self.dict_method(&call, &recv, k, v),
             Type::Set(elem) => self.set_method(&call, &recv, elem),
             Type::Str => self.str_method(&call, &recv),
+            Type::Class(c) => self.class_method(*c, &call, ids),
             _ => self.method_unavailable(&recv, name, span),
         }
     }
 
-    fn method_unavailable(&self, recv: &Type, name: &str, span: Span) -> Outcome {
+    pub(super) fn method_unavailable(&self, recv: &Type, name: &str, span: Span) -> Outcome {
         let d = Diagnostic::error(msg::method_unavailable(&self.display(recv), name), span);
         Outcome::Fail(d)
     }

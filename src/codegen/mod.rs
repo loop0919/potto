@@ -24,6 +24,7 @@
 //!   入れ子の def が使う外側の関数の変数のうち、def 文より後で作るものは、名前解決が決めた場所
 //!   （`Resolution::predeclared`）で先に宣言する。
 
+mod class;
 mod container;
 mod expr;
 mod iter;
@@ -42,7 +43,9 @@ use crate::sema::types::Type;
 use crate::sema::{Body, Checked, Function};
 use crate::source::{SourceFile, Span};
 use crate::syntax::ast::*;
-use names::{UNUSED, c_string, cpp_type, func_name, param_type, var_name};
+use names::{
+    UNUSED, c_string, class_struct, cpp_type, func_name, method_name, param_type, var_name,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -78,6 +81,8 @@ pub(super) struct Gen<'a> {
     user_calls: RefCell<HashMap<NodeId, bool>>,
     /// 最後に `POTTO_LINE` で記録した行（Run のときだけ使う）。`each` が要素を取り出す前に戻す。
     cur_line: usize,
+    /// クラスの番号ごとの C++ の型の綴り（`pt::Obj<c_P>`）。
+    classes: Vec<String>,
 }
 
 impl<'a> Gen<'a> {
@@ -100,6 +105,11 @@ impl<'a> Gen<'a> {
             temps: 0,
             user_calls: RefCell::new(HashMap::new()),
             cur_line: 0,
+            classes: checked
+                .classes
+                .iter()
+                .map(|c| format!("pt::Obj<{}>", class_struct(&c.name)))
+                .collect(),
         }
     }
 
@@ -109,9 +119,11 @@ impl<'a> Gen<'a> {
         if self.mode == Mode::Run {
             out.push_str("#include \"potto.hpp\"\n\n");
         }
+        out.push_str(&self.class_structs());
+        out.push_str(&self.hook_decls());
         for (v, t) in &checked.globals {
             let info = &checked.res.vars[v.0 as usize];
-            let ty = cpp_type(t);
+            let ty = self.cpp(t);
             // 関数の値の変数は、代入より前に呼ぶと止まる関数で始める（runtime/core.hpp）。
             let init = match t {
                 Type::Func(..) => format!(" = pt::unset_func<{ty}>()"),
@@ -122,7 +134,10 @@ impl<'a> Gen<'a> {
         for (i, func) in checked.functions.iter().enumerate() {
             out.push_str(&format!("{};\n", self.signature(i, func, false)));
         }
+        out.push_str(&self.ctor_decls());
         out.push('\n');
+        out.push_str(&self.hook_defs());
+        out.push_str(&self.ctor_defs());
         for (i, func) in checked.functions.iter().enumerate() {
             let body = self.function_body(func);
             out.push_str(&format!(
@@ -150,18 +165,28 @@ impl<'a> Gen<'a> {
             .zip(&func.params)
             .map(|(p, t)| {
                 if !names {
-                    return param_type(t);
+                    return self.param(t);
                 }
                 let v = self.var_of(p.name.id);
-                format!("{UNUSED}{} {}", param_type(t), self.var_code(v))
+                format!("{UNUSED}{} {}", self.param(t), self.var_code(v))
             })
             .collect();
         format!(
             "{} {}({})",
-            cpp_type(&func.ret),
-            func_name(&f.name.name, index),
+            self.cpp(&func.ret),
+            self.function_name(index),
             params.join(", ")
         )
+    }
+
+    /// `Checked::functions` の index 番目の関数の C++ の名前（メソッドは `f_P_m_番号`）。
+    pub(super) fn function_name(&self, index: usize) -> String {
+        let func = &self.checked.functions[index];
+        let name = &self.defs[&func.def].name.name;
+        match func.class {
+            Some(c) => method_name(&self.checked.classes[c].name, name, index),
+            None => func_name(name, index),
+        }
     }
 
     fn function_body(&mut self, func: &'a Function) -> String {
@@ -226,6 +251,16 @@ impl<'a> Gen<'a> {
 
     // ---- 型と変数 ----
 
+    /// t の C++ の型。
+    pub(super) fn cpp(&self, t: &Type) -> String {
+        cpp_type(t, &self.classes)
+    }
+
+    /// 引数の型 t の C++ の型（names.rs の `param_type`）。
+    pub(super) fn param(&self, t: &Type) -> String {
+        param_type(t, &self.classes)
+    }
+
     pub(super) fn ty(&self, e: &Expr) -> &'a Type {
         match self.body.expr_types.get(&e.id) {
             Some(t) => t,
@@ -279,7 +314,10 @@ impl<'a> Gen<'a> {
                 let user = matches!(self.checked.res.refs.get(&func.id), Some(Ref::Func(_)));
                 let changes = match self.body.ops.get(&e.id) {
                     Some(OpImpl::Method(m)) => container::changes_container(*m),
-                    Some(OpImpl::CallValue) => true,
+                    // メソッドと `__init__` は def した関数。
+                    Some(
+                        OpImpl::CallValue | OpImpl::MethodCall { .. } | OpImpl::Construct { .. },
+                    ) => true,
                     _ => false,
                 };
                 let passes_func = args.iter().any(|a| {

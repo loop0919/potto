@@ -23,6 +23,8 @@ pub enum Type {
     Func(Vec<Type>, Box<Type>),
     /// その場で使う繰り返し（map の結果など）。要素の型。
     Iter(Box<Type>),
+    /// クラスのオブジェクト。番号は `Resolution::classes` の番号。
+    Class(usize),
 }
 
 impl Type {
@@ -57,6 +59,8 @@ pub struct UnifyError {
 pub struct TypeStore {
     bindings: Vec<Option<Type>>,
     origins: Vec<Option<Span>>,
+    /// クラスの名前（`Type::Class` の番号の順）。`display` が使う。
+    pub class_names: Vec<String>,
 }
 
 impl TypeStore {
@@ -140,6 +144,7 @@ impl TypeStore {
             | (Type::Bool, Type::Bool)
             | (Type::Str, Type::Str)
             | (Type::None, Type::None) => Ok(()),
+            (Type::Class(x), Type::Class(y)) if x == y => Ok(()),
             (Type::Tuple(xs), Type::Tuple(ys)) if xs.len() == ys.len() => {
                 for (x, y) in xs.iter().zip(ys) {
                     self.unify_inner(x, y, at, trail)?;
@@ -221,6 +226,10 @@ impl TypeStore {
                 format!("({}) => {}", ps.join(", "), self.display(&r))
             }
             Type::Iter(t) => format!("Iterator[{}]", self.display(&t)),
+            Type::Class(c) => match self.class_names.get(c) {
+                Some(name) => name.clone(),
+                None => format!("class#{c}"),
+            },
         }
     }
 }
@@ -364,5 +373,24 @@ mod tests {
         );
         let c = s.fresh();
         assert!(s.unify(&c, &Type::list(c.clone()), sp).is_err());
+    }
+
+    #[test]
+    fn class_types() {
+        let mut s = TypeStore::new();
+        s.class_names = vec!["P".into(), "Q".into()];
+        let sp = Span::default();
+        let a = s.fresh();
+        s.unify(&Type::list(a.clone()), &Type::list(Type::Class(1)), sp)
+            .unwrap();
+        assert_eq!(s.display(&a), "Q");
+        assert_eq!(
+            s.display(&Type::Tuple(vec![Type::Class(0), Type::Int])),
+            "tuple[P, int]"
+        );
+        assert!(s.unify(&Type::Class(0), &Type::Class(0), sp).is_ok());
+        assert!(s.unify(&Type::Class(0), &Type::Class(1), sp).is_err());
+        assert!(s.unify(&Type::Class(0), &Type::Int, sp).is_err());
+        assert!(s.is_resolved(&Type::Class(0)));
     }
 }

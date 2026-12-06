@@ -151,7 +151,7 @@ impl<'a> Gen<'a> {
                 // モジュールの変数は後の要素の呼び出しで書き換えられてから読まれうる。seq で先に読む。
                 let items: Vec<(&Expr, Use)> = xs.iter().map(|x| (x, Use::Once)).collect();
                 let (pre, codes) = self.seq(&items);
-                let code = format!("{}{{{}}}", cpp_type(self.ty(e)), codes.join(", "));
+                let code = format!("{}{{{}}}", self.cpp(self.ty(e)), codes.join(", "));
                 wrap(pre, code)
             }
             ExprKind::List(xs) | ExprKind::Set(xs) => self.literal(e, xs),
@@ -161,6 +161,7 @@ impl<'a> Gen<'a> {
             }
             ExprKind::GenExp { elt, gens } => self.genexp(e, elt, gens),
             ExprKind::FString(parts) => self.fstring(parts),
+            ExprKind::Attribute(base, name) => self.field_read(base, name),
             _ => panic!("型検査を通らない式: {}", dump_expr(e)),
         }
     }
@@ -229,6 +230,8 @@ impl<'a> Gen<'a> {
             },
             // 無名関数を作るだけでは、何も読まない（取り込んだ変数は、呼んだときに読む）。
             ExprKind::Lambda { .. } => true,
+            // フィールドは、関数の呼び出しで書き換えられうる（`shared` の変数と同じ）。
+            ExprKind::Attribute(base, _) => allow_global && self.is_simple(base, allow_global),
             ExprKind::Tuple(xs) => xs.iter().all(|x| self.is_simple(x, allow_global)),
             _ => false,
         }
@@ -258,7 +261,7 @@ impl<'a> Gen<'a> {
                 codes.push(code);
             } else {
                 let later: Vec<&Expr> = items[i + 1..].iter().map(|(x, _)| *x).collect();
-                let ty = cpp_type(self.ty(e));
+                let ty = self.cpp(self.ty(e));
                 let decl = if self.can_hold_element_ref(e, &code, &later) {
                     format!("const {ty}&")
                 } else {
@@ -322,7 +325,7 @@ impl<'a> Gen<'a> {
             return format!("({})", pick(&x));
         }
         let t = self.temp();
-        format!("({{ {} {t} = {x}; {}; }})", cpp_type(self.ty(a)), pick(&t))
+        format!("({{ {} {t} = {x}; {}; }})", self.cpp(self.ty(a)), pick(&t))
     }
 
     /// 比較。連鎖の中央の値は1回だけ評価し、前の段が偽なら残りを評価しない。`in` の右辺の
@@ -348,7 +351,7 @@ impl<'a> Gen<'a> {
         let mut x0 = self.expr(first);
         if !simple[0] && !simple[1] {
             let t = self.temp();
-            pre = format!("{} {t} = {x0}; ", cpp_type(self.ty(first)));
+            pre = format!("{} {t} = {x0}; ", self.cpp(self.ty(first)));
             x0 = t;
         }
         let code = self.chain(1, x0, &items, &ops, impls, &simple);
@@ -377,7 +380,7 @@ impl<'a> Gen<'a> {
         }
         let t = self.temp();
         let st = self.stage(op, imp, &prev, left, &t, items[k]);
-        let decl = format!("{} {t} = {cur};", cpp_type(self.ty(items[k])));
+        let decl = format!("{} {t} = {cur};", self.cpp(self.ty(items[k])));
         let more = self.chain(k + 1, t, items, ops, impls, simple);
         format!("({{ {decl} {st} && {more}; }})")
     }
@@ -467,6 +470,8 @@ impl<'a> Gen<'a> {
             OpImpl::Call { func } => self.user_call(*func, args),
             OpImpl::NestedCall { def } => self.nested_call(*def, args),
             OpImpl::Method(m) => self.method_call(*m, method_receiver(e), args),
+            OpImpl::MethodCall { func } => self.user_method_call(e, *func, args),
+            OpImpl::Construct { class } => self.construct(*class, args),
             OpImpl::CallValue => {
                 let ExprKind::Call { func, .. } = &e.kind else {
                     panic!("呼び出しでない");
@@ -569,7 +574,10 @@ impl<'a> Gen<'a> {
             | C::LenStr
             | C::Len
             | C::Ord
-            | C::Chr => one_arg(b, self.expr(xs[0]), self.ty(xs[0]), self.ty(e)),
+            | C::Chr => {
+                let x = self.expr(xs[0]);
+                one_arg(b, x, self.ty(xs[0]), self.ty(e), &self.classes)
+            }
             C::IntFromStrBase => {
                 let (pre, c) = self.seq(&once);
                 let code = format!(
@@ -584,7 +592,7 @@ impl<'a> Gen<'a> {
                 // key= があれば、値を書いた順に評価して配列にし、key で比べる。
                 let (pre, c) = self.seq(&once);
                 let f = if b == C::Min { "min_by" } else { "max_by" };
-                let t = cpp_type(self.ty(e));
+                let t = self.cpp(self.ty(e));
                 let mut values = Vec::new();
                 let mut key = String::new();
                 for (a, code) in args.iter().zip(c) {
@@ -603,7 +611,7 @@ impl<'a> Gen<'a> {
             C::Min | C::Max => {
                 // 波かっこの初期化は左から右に評価する。std::min・max は最初の最小・最大を返す。
                 let f = if b == C::Min { "min" } else { "max" };
-                let t = cpp_type(self.ty(xs[0]));
+                let t = self.cpp(self.ty(xs[0]));
                 let items: Vec<String> = xs.iter().map(|x| self.expr(x)).collect();
                 format!(
                     "std::{f}(std::initializer_list<{t}>{{{}}})",
@@ -676,7 +684,13 @@ impl<'a> Gen<'a> {
         let checked = self.checked;
         let func = &checked.functions[index];
         let f = self.defs[&func.def];
-        self.call_def(func_name(&f.name.name, index), f, &func.params, args)
+        self.call_def(
+            func_name(&f.name.name, index),
+            None,
+            &f.params,
+            &func.params,
+            args,
+        )
     }
 
     /// 入れ子の def の呼び出し。
@@ -685,20 +699,29 @@ impl<'a> Gen<'a> {
         let (params, _) = &body.nested[&def];
         let f = self.defs[&def];
         let name = self.nested_ref(def);
-        self.call_def(name, f, params, args)
+        self.call_def(name, None, &f.params, params, args)
     }
 
-    /// def（C++ の名前は name、引数の型は params）の呼び出し。引数を書いた順に評価し、位置引数・
-    /// 名前つき引数・既定値の順に埋める。
-    fn call_def(&mut self, name: String, f: &FuncDef, params: &[Type], args: &[Arg]) -> String {
-        let items: Vec<(&Expr, Use)> = args.iter().map(|a| (arg_expr(a), Use::Once)).collect();
-        let (pre, codes) = self.seq(&items);
-        let mut slots: Vec<Option<String>> = vec![None; f.params.len()];
+    /// def（C++ の名前は name、引数は ps、その型は params）の呼び出し。引数を書いた順に評価し、位置引数・
+    /// 名前つき引数・既定値の順に埋める。メソッドは、受け手 recv を最初に評価して最初の引数にする（ps と
+    /// params は self の後の引数）。
+    pub(super) fn call_def(
+        &mut self,
+        name: String,
+        recv: Option<&Expr>,
+        ps: &[Param],
+        params: &[Type],
+        args: &[Arg],
+    ) -> String {
+        let mut items: Vec<(&Expr, Use)> = recv.iter().map(|r| (*r, Use::Once)).collect();
+        items.extend(args.iter().map(|a| (arg_expr(a), Use::Once)));
+        let (pre, mut codes) = self.seq(&items);
+        let recv_code = recv.map(|_| codes.remove(0));
+        let mut slots: Vec<Option<String>> = vec![None; ps.len()];
         let mut next = 0;
         for (a, code) in args.iter().zip(codes) {
             let i = match a {
-                Arg::Keyword(k, _) => f
-                    .params
+                Arg::Keyword(k, _) => ps
                     .iter()
                     .position(|p| p.name.name == k.name)
                     .expect("名前つき引数の名前は型検査で確かめた"),
@@ -709,11 +732,9 @@ impl<'a> Gen<'a> {
             };
             slots[i] = Some(code);
         }
-        let values: Vec<String> = slots
+        let values: Vec<String> = recv_code
             .into_iter()
-            .zip(&f.params)
-            .zip(params)
-            .map(|((slot, p), t)| {
+            .chain(slots.into_iter().zip(ps).zip(params).map(|((slot, p), t)| {
                 slot.unwrap_or_else(|| {
                     let d = p
                         .default
@@ -721,7 +742,7 @@ impl<'a> Gen<'a> {
                         .expect("既定値のない引数は型検査で確かめた");
                     const_value(d, t)
                 })
-            })
+            }))
             .collect();
         wrap(pre, format!("{name}({})", values.join(", ")))
     }
@@ -828,14 +849,15 @@ fn const_value(e: &Expr, t: &Type) -> String {
         },
         (ExprKind::Tuple(xs), Type::Tuple(ts)) => {
             let items: Vec<String> = xs.iter().zip(ts).map(|(x, t)| const_value(x, t)).collect();
-            format!("{}{{{}}}", cpp_type(t), items.join(", "))
+            // 定数のタプルにクラスはない。
+            format!("{}{{{}}}", cpp_type(t, &[]), items.join(", "))
         }
         _ => panic!("既定値が定数でない: {}", dump_expr(e)),
     }
 }
 
 /// メソッドの呼び出し `a.m(...)` の受け手 a。
-fn method_receiver(e: &Expr) -> &Expr {
+pub(super) fn method_receiver(e: &Expr) -> &Expr {
     match &e.kind {
         ExprKind::Call { func, .. } => match &func.kind {
             ExprKind::Attribute(base, _) => base,
