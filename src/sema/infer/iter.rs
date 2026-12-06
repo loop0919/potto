@@ -21,8 +21,9 @@
 //!   名前解決が内包表記の中だけの変数にした。
 //! - ジェネレータ式の型は `Iterator[T]`。置けるのは、繰り返しを受け取る組み込み関数（`list`・`tuple`・
 //!   `set`・`dict`・`sorted`・`sum`・`any`・`all`、繰り返し1つの `min`・`max`）と `join`・`extend` の
-//!   引数だけ（`GenPlace::Argument`）。生成する C++ は、要素を押す関数（runtime/iter.hpp の `pt::gen`）で、
-//!   それを受け取る関数だけが回せる。名前だけを左辺にした代入の右辺（`GenPlace::Variable`）は、ほかの
+//!   引数と、`print(*x)` の x だけ（`GenPlace::Argument`）。生成する C++ は、要素を押す関数（runtime/iter.hpp の
+//!   `pt::gen`）で、それを受け取る関数だけが回せる（`print(*x)` は、表示の前に `pt::to_list` でリストに集める）。
+//!   名前だけを左辺にした代入の右辺（`GenPlace::Variable`）は、ほかの
 //!   繰り返しの値と同じく誤りにする（文言は、置ける場所を引数とだけ言う `genexp_value`）。ほかの場所は
 //!   `unsupported("ここでのジェネレータ式")` にし、中はたどらない（1つの誤りに診断は1つ）。
 
@@ -61,7 +62,7 @@ fn names_only(target: &Expr) -> bool {
 /// ジェネレータ式を置ける場所。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum GenPlace {
-    /// 繰り返しを受け取る組み込み関数と `join`・`extend` の引数。
+    /// 繰り返しを受け取る組み込み関数と `join`・`extend` の引数、`print(*x)` の x。
     Argument,
     /// 名前だけを左辺にした代入の右辺（繰り返しの値の誤りにする）。
     Variable,

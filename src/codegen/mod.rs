@@ -37,6 +37,7 @@ mod value;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use crate::sema::builtins::Builtin;
 use crate::sema::checked::OpImpl;
 use crate::sema::resolve::{Ref, VarId, VarKind};
 use crate::sema::types::Type;
@@ -312,7 +313,17 @@ impl<'a> Gen<'a> {
         if let Some(&found) = self.user_calls.borrow().get(&e.id) {
             return found;
         }
-        let mut found = match &e.kind {
+        let mut found = self.user_call_here(e, true);
+        children(e, &mut |x| found |= self.calls_user(x));
+        self.user_calls.borrow_mut().insert(e.id, found);
+        found
+    }
+
+    /// 式 e そのもの（中の式は見ない）が、利用者のコードを呼びうるか（`calls_user` の1段分）。
+    /// `func_values` が false なら、組み込み関数の名前と無名関数を引数に渡すことだけでは数えない（無名関数は、
+    /// 呼ぶ側が中の式として本体を見る。組み込み関数が特殊メソッドに届くかは、その型で `passes_specials` が見る）。
+    fn user_call_here(&self, e: &Expr, func_values: bool) -> bool {
+        match &e.kind {
             ExprKind::Call { func, args } => {
                 let user = matches!(self.checked.res.refs.get(&func.id), Some(Ref::Func(_)));
                 let changes = match self.body.ops.get(&e.id) {
@@ -325,7 +336,10 @@ impl<'a> Gen<'a> {
                 };
                 let passes_func = args.iter().any(|a| {
                     let x = expr::arg_expr(a);
+                    let plain = matches!(x.kind, ExprKind::Lambda { .. })
+                        || matches!(self.body.ops.get(&x.id), Some(OpImpl::BuiltinRef(_)));
                     matches!(self.body.expr_types.get(&x.id), Some(Type::Func(..)))
+                        && (func_values || !plain)
                 });
                 user || changes || passes_func || self.passes_specials(e)
             }
@@ -344,9 +358,24 @@ impl<'a> Gen<'a> {
             | ExprKind::SetComp { .. }
             | ExprKind::DictComp { .. } => self.typed_specials(e),
             _ => false,
-        };
-        children(e, &mut |x| found |= self.calls_user(x));
-        self.user_calls.borrow_mut().insert(e.id, found);
+        }
+    }
+
+    /// print の `*e`（繰り返しの値）を作って回すと、利用者のコード（def した関数・メソッド・特殊メソッド・関数の値の
+    /// 変数の呼び出し、コンテナを変えるメソッド）か、print・exit が動きうるか。`calls_user` と違い、組み込み関数の
+    /// 名前と無名関数を渡すことだけでは数えない（無名関数は本体を見る。`map(int, a)`・`map(x => x + 1, a)` は
+    /// 数えない）。
+    pub(super) fn iter_runs_user(&self, e: &Expr) -> bool {
+        let outputs = matches!(&e.kind, ExprKind::Call { func, .. }
+        if matches!(
+            self.checked.res.refs.get(&func.id),
+            Some(Ref::Builtin(Builtin::Print | Builtin::Exit))
+        ));
+        if outputs || self.user_call_here(e, false) {
+            return true;
+        }
+        let mut found = false;
+        children(e, &mut |x| found |= self.iter_runs_user(x));
         found
     }
 

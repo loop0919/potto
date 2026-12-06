@@ -66,7 +66,7 @@ cargo install --path .
 ### 値の使い方
 
 - `map`・`filter`・`zip`・`enumerate`・`reversed`・`range`・`d.keys()`・`d.values()`・`d.items()` は、`for`、`list(...)` や `sum(...)` などの引数、`print(*...)`、`in`、分解（`n, m = map(int, input().split())`）にそのまま使います。
-- ジェネレータ式は、`list`・`tuple`・`set`・`dict`・`sorted`・`sum`・`min`・`max`・`any`・`all`・`str.join`・`list.extend` の引数にだけ書けます。
+- ジェネレータ式は、`list`・`tuple`・`set`・`dict`・`sorted`・`sum`・`min`・`max`・`any`・`all`・`str.join`・`list.extend` の引数と、`print(*(...))` にだけ書けます。
 - どちらも、変数に入れるとエラーです。何度も使うなら `list(...)` で包みます。
 - `sorted(x for x in a, reverse=True)` のように、ジェネレータ式をほかの引数と並べるときは `( )` で囲みます（Python と同じ）。
 - 関数の値（無名関数、`def` の名前、`int` などの組み込み関数の名前）は、引数に渡すか、一度だけ代入する変数に入れて使います。

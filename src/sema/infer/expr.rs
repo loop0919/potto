@@ -1,7 +1,7 @@
 //! 式の型。演算子と組み込み関数の規則もここに置く。
 
 use super::class::{contains_class, op_method};
-use super::iter::unpacked_elems;
+use super::iter::{GenPlace, unpacked_elems};
 use super::{Access, Impl, IndexLit, Infer, Outcome, Rule, has_var};
 use crate::diag::Diagnostic;
 use crate::msg;
@@ -336,6 +336,9 @@ impl Infer<'_> {
                 }
                 Arg::Star(x) => {
                     self.consume(x);
+                    // `print(*(f(x) for x in a))` のジェネレータ式も置ける（生成するコードは、表示の前にリストに
+                    // 集める。codegen/iter.rs の `print_star`）。
+                    self.gen_place(x, GenPlace::Argument);
                     let t = self.expr(x);
                     let elem = self.elem_of(&t, x.span);
                     // `*x` を書けるのは print だけ。要素を表示する。

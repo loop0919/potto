@@ -402,6 +402,10 @@ impl<'a> Gen<'a> {
     /// 1つずつ sep をはさんで出す。値を返さない C++ の式を返す。`runs_user` は、表示の途中で利用者の
     /// コード（`__str__`・`__repr__`）が動きうるか（expr.rs の `print`）。動くなら、Python と同じく表示の前に
     /// `*x` をすべて並べ（リスト・辞書・集合はコピーする）、ほかの引数も一時変数に持つ。
+    /// 作って回すと利用者のコードか print が動く繰り返しの値（`*map(f, a)`。`iter_runs_user`）も、Python と同じく
+    /// 表示を始める前にその位置ですべて並べる（f の表示が先にすべて出る）。ジェネレータ式は受け取る関数にしか
+    /// 回せないので、いつも `pt::to_list` でリストに集める。ほかの `*x`（リスト・range・`map(int, a)` など）は、
+    /// 後の引数が変えうるときだけ並べ、そうでなければ表示しながら回す。
     pub(super) fn print_star(&mut self, args: &[Arg], runs_user: bool) -> String {
         let has_call = runs_user || args.iter().any(|a| self.calls_user(arg_expr(a)));
         let effect: Vec<bool> = args
@@ -421,10 +425,17 @@ impl<'a> Gen<'a> {
                     }
                     continue;
                 }
-                // 後の引数の評価か表示が x を変えうるなら、その場で並べた値（複製）を持つ。
-                let later = runs_user || effect[i + 1..].iter().any(|&e| e);
                 let star = matches!(a, Arg::Star(_));
+                // 後の引数の評価か表示が x を変えうるか、x を回すと利用者のコードが動くなら、その場で並べた値
+                // （複製）を持つ。
+                let runs = star && matches!(ty, Type::Iter(_)) && g.iter_runs_user(x);
+                let later = runs_user || runs || effect[i + 1..].iter().any(|&e| e);
                 let (value, ty) = match ty {
+                    Type::Iter(elem) if star && matches!(x.kind, ExprKind::GenExp { .. }) => {
+                        let (t, list) = (g.temp(), Type::list((**elem).clone()));
+                        g.line(&format!("{} {t} = pt::to_list({code});", g.cpp(&list)));
+                        (t, list)
+                    }
                     Type::List(_) | Type::Dict(..) | Type::Set(_) if star && later => {
                         let t = g.temp();
                         g.line(&format!("{} {t} = {code}.copy();", g.cpp(ty)));

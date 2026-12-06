@@ -1,0 +1,56 @@
+# expect: python
+# print(*x) の x を回すと利用者の関数が表示したり値を書き換えたりするとき、Python と同じく、表示を始める前に
+# x をすべて回す（関数の表示が先にすべて出て、前の引数も書き換えた後の値を表示する）。
+
+
+def f(x):
+    print("f", x)
+    return x * 2
+
+
+def g(x):
+    print("g", x)
+    return x + 1
+
+
+a = [1, 2, 3]
+print(*map(f, a))
+print(*(g(x) for x in a))
+print("x", *map(f, a))
+print("y", *map(f, a), "z", sep="-")
+print(*map(f, a), *map(g, a), sep="|")
+print(*filter(f, a))
+print(*zip(map(f, a), a))
+print(*enumerate(map(f, a)))
+print(*(x * 10 for x in a), sep=",")
+print(*(g(x) for x in a if x != 2), end="!\n")
+
+# 前の引数（リスト）を、後の * の関数が書き換える。Python は書き換えた後のリストを表示する。
+log = [0]
+
+
+def h(x):
+    log.append(x)
+    return x
+
+
+print(log, *map(h, a))
+print(len(log), *map(h, a), log)
+
+
+# 組み込み関数 str が、表示する __str__ を呼ぶ。
+class P:
+    def __init__(self, v):
+        self.v = v
+
+    def __str__(self):
+        print("str", self.v)
+        return "P" + str(self.v)
+
+
+ps = [P(1), P(2)]
+print(*map(str, ps))
+print(*(str(p) for p in ps), sep="/")
+
+# 利用者のコードが動かない * は、そのまま回す。
+print(*map(int, ["4", "5"]), *range(2), *zip(a, "ab"), *a)

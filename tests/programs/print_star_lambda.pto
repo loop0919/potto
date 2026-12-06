@@ -1,0 +1,16 @@
+# print(*x) の x が、表示する無名関数や関数を呼ぶ無名関数を回すとき、Python と同じく、表示を始める前に x を
+# すべて回す。無名関数は potto の書き方（x => e）なので、期待する出力は .out に書く（Python の lambda に置き換えて
+# 作った）。
+
+
+def f(x):
+    print("f", x)
+    return x * 2
+
+
+a = [1, 2, 3]
+print(*map(x => print("L", x), a))
+print(*filter(x => f(x) > 2, a))
+print("y", *map(x => f(x) + 1, a), sep=",")
+print(*map(x => x + 1, a))
+print(*(x + 1 for x in map(x => f(x), a)))

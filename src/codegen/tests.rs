@@ -294,6 +294,39 @@ fn print_copies_args_only_when_user_str_runs() {
 }
 
 #[test]
+fn print_star_collects_only_when_user_code_runs() {
+    let f = "def f(x):\n  print(x)\n  return x\n";
+    // 回すと def した関数が動く * は、表示の前にリストに集める。
+    let cpp = build(&format!("{f}a = [1]\nprint(*map(f, a))\n"));
+    assert!(
+        cpp.contains("({ pt::List<pt::i64> t_2{}; { auto t_3 = pt::map_iter(")
+            && cpp.contains("while (t_3.next(t_4)) { t_2.append(t_4); } } bool t_5 = true;"),
+        "{cpp}"
+    );
+    // 本体で print を呼ぶ無名関数も同じ。
+    let cpp = build("a = [1]\nprint(*map(x => print(x), a))\n");
+    assert!(cpp.contains("({ pt::List<pt::None> t_1{};"), "{cpp}");
+    // ジェネレータ式は、いつも pt::to_list で集める。
+    let cpp = build("a = [1]\nprint(*(x + 1 for x in a))\n");
+    assert!(
+        cpp.contains(
+            "({ pt::List<pt::i64> t_5 = pt::to_list(({ auto t_2 = pt::iter(g_a); pt::gen<pt::i64>("
+        ) && cpp.contains("bool t_6 = true; { auto t_7 = pt::iter(t_5);"),
+        "{cpp}"
+    );
+    // 組み込み関数と、利用者のコードを呼ばない無名関数を渡す map は、今までどおり表示しながら回す。
+    for src in [
+        "a = [1]\nprint(*map(str, a))\n",
+        "a = [1]\nprint(*map(x => x + 1, a))\n",
+        "a = [1]\nprint(*zip(a, a))\nprint(*enumerate(a))\nprint(*range(3))\nprint(*a)\n",
+    ] {
+        let cpp = build(src);
+        assert!(!cpp.contains(".append("), "{src}: {cpp}");
+        assert!(!cpp.contains("pt::to_list("), "{src}: {cpp}");
+    }
+}
+
+#[test]
 fn classes_become_structs_and_handles() {
     let p = "class P:\n  def __init__(self, x):\n    self.x = x\n    self.ys = []\n  def add(self, y):\n    self.ys.append(y)\n    return len(self.ys)\n";
     let q = "class Q:\n  def __init__(self):\n    self.v = 0\n";

@@ -2854,10 +2854,11 @@ fn comprehension_errors() {
     let a = "a = [3, 1, 2]\n";
     let here = "ここでのジェネレータ式にはまだ対応していません";
     // 繰り返しを受け取るほかの場所と、値を置くほかの場所には書けない（診断は1つ）。
+    // print(*x) の x には書ける（表示の前にリストに集める）。
+    assert!(errs(&format!("{a}print(*(v for v in a), sep=\",\")\n")).is_empty());
     for bad in [
         "for x in (v for v in a):\n    pass\n",
         "b = [x for x in (v for v in a)]\n",
-        "print(*(v for v in a))\n",
         "x, y = (v for v in a)\n",
         "print(1 in (v for v in a))\n",
         "print(list(map(str, (v for v in a))))\n",
