@@ -78,7 +78,7 @@ pub struct ClassInfo {
     /// クラスも使うクラスにする（使わないコードで作ったオブジェクトの型が、使うコードの型に出てくるとき）。
     pub used: bool,
     pub dataclass: bool,
-    /// 値の構造体にするか（Task 8 まで false）。
+    /// 値の構造体にするか（判断13。sema/value_class.rs）。使わないクラスは false。
     pub value: bool,
     /// フィールドの名前と型（`ClassRes::fields` の順）。
     pub fields: Vec<(String, Type)>,

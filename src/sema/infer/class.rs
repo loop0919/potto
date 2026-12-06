@@ -1826,7 +1826,8 @@ mod tests {
     fn methods_in_checked() {
         let c = checked(&format!("{P}p = P(1)\nprint(p.add(2))\n"));
         let k = &c.classes[0];
-        assert!(k.used && !k.dataclass && !k.value);
+        // P はフィールドに代入しないので、値の構造体にする（判断13。sema/value_class.rs）。
+        assert!(k.used && !k.dataclass && k.value);
         assert_eq!(k.init, Some(0));
         assert_eq!(
             c.functions.iter().map(|f| f.class).collect::<Vec<_>>(),

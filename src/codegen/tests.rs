@@ -252,7 +252,8 @@ fn fstring_parts_in_order() {
 fn classes_become_structs_and_handles() {
     let p = "class P:\n  def __init__(self, x):\n    self.x = x\n    self.ys = []\n  def add(self, y):\n    self.ys.append(y)\n    return len(self.ys)\n";
     let q = "class Q:\n  def __init__(self):\n    self.v = 0\n";
-    let cpp = build(&format!("{p}{q}p = P(1)\nprint(p.add(2.5))\n"));
+    // フィールドに代入するので、ハンドルのまま（判断13）。
+    let cpp = build(&format!("{p}{q}p = P(1)\np.x = 2\nprint(p.add(2.5))\n"));
     for want in [
         "struct c_P",
         "pt::Obj<c_P>",
@@ -281,7 +282,8 @@ fn special_method_hooks() {
     ));
     for want in [
         "{ return f_E___eq___",
-        "bool pt_lt(const pt::Obj<c_E>& a, const pt::Obj<c_E>& b) { return f_E___lt___",
+        // E は利用者のコードの == だけで比べるので、値の構造体になる。
+        "bool pt_lt(const c_E& a, const c_E& b) { return f_E___lt___",
         "bool pt_eq(const pt::Obj<c_P>& a, const pt::Obj<c_P>& b) { return a.same(b); }",
         "pt::u64 pt_hash(const pt::Obj<c_P>& x) { return pt::hash(static_cast<pt::i64>(x.id())); }",
         // == は __eq__ を直に呼ぶ（同じオブジェクトかの近道は入れない）。
@@ -290,7 +292,7 @@ fn special_method_hooks() {
         assert!(cpp.contains(want), "{want} がない：\n{cpp}");
     }
     // __eq__ だけのクラスは辞書のキーや集合の要素にできないので、pt_hash を書かない。__lt__ のないクラスは pt_lt を書かない。
-    assert!(!cpp.contains("pt_hash(const pt::Obj<c_E>&"), "{cpp}");
+    assert!(!cpp.contains("pt_hash(const c_E&"), "{cpp}");
     assert!(!cpp.contains("pt_lt(const pt::Obj<c_P>&"), "{cpp}");
     let h = "class H:\n  def __init__(self):\n    self.v = 3\n  def __hash__(self):\n    return self.v\n  def __add__(self, o):\n    return H()\n";
     let cpp = build(&format!("{h}a = H()\na += H()\nprint(len({{a}}))\n"));
@@ -311,27 +313,165 @@ fn dataclass_hooks() {
         "{e}{s}print(S(1, E()) == S(e=E(), total=2, size=3), S(1, E()))\n"
     ));
     for want in [
-        // フィールドを引数にして、そのまま入れる。既定値は呼び出しの位置で埋める。
-        "pt::Obj<c_S> k_S(pt::i64 p_0, pt::Obj<c_E> p_1, pt::i64 p_2)",
+        // フィールドを引数にして、そのまま入れる。既定値は呼び出しの位置で埋める。S は __eq__ を書いたクラスの
+        // フィールドを持つのでハンドルのまま、E は値の構造体（判断13）。
+        "pt::Obj<c_S> k_S(pt::i64 p_0, c_E p_1, pt::i64 p_2)",
         "self->a_size = std::move(p_2);",
         "k_S(INT64_C(1), k_E(), INT64_C(1))",
         // 同じオブジェクトか、フィールドを順に比べる。クラスのフィールドは、利用者のコードの == と同じく pt_eq。
         "{ return a.same(b) || (a->a_total == b->a_total && pt_eq(a->a_e, b->a_e) && a->a_size == b->a_size); }",
         "pt::Str pt_repr(const pt::Obj<c_S>& x) { pt::ReprGuard guard(x.id());",
         "pt::Str pt_str(const pt::Obj<c_S>& x) { return pt_repr(x); }",
-        "pt::Str pt_str(const pt::Obj<c_E>& x) { return pt_repr(x); }",
-        "pt::Str pt_repr(const pt::Obj<c_E>& x) { return f_E___repr___",
+        "pt::Str pt_str(const c_E& x) { return pt_repr(x); }",
+        "pt::Str pt_repr(const c_E& x) { return f_E___repr___",
     ] {
         assert!(cpp.contains(want), "{want} がない：\n{cpp}");
     }
     // __hash__ を書いていない dataclass は、辞書のキーや集合の要素にできないので、pt_hash を書かない。
     assert!(!cpp.contains("pt_hash(const pt::Obj<c_S>&"), "{cpp}");
-    // フィールドのない dataclass。
+    // フィールドのない dataclass（値の構造体）。
     let cpp = build("@dataclass\nclass Z:\n  pass\nprint(Z() == Z(), Z())\n");
     for want in [
-        "bool pt_eq(const pt::Obj<c_Z>& a, const pt::Obj<c_Z>& b) { (void)a; (void)b; return true; }",
-        "pt::Str pt_repr(const pt::Obj<c_Z>& x) { (void)x; return pt::Str(\"Z()\", 3); }",
+        "bool pt_eq(const c_Z& a, const c_Z& b) { (void)a; (void)b; return true; }",
+        "pt::Str pt_repr(const c_Z& x) { (void)x; return pt::Str(\"Z()\", 3); }",
     ] {
         assert!(cpp.contains(want), "{want} がない：\n{cpp}");
     }
+}
+
+/// クラス name の C++ の型が、値の構造体（`struct c_名前 : pt::ValueObj`）か。値の構造体でなければ、ハンドル
+/// （`pt::Obj<c_名前>`）であることも確かめる。
+fn is_value(cpp: &str, name: &str) -> bool {
+    let value = cpp.contains(&format!("struct c_{name} : pt::ValueObj"));
+    let handle = cpp.contains(&format!("pt::Obj<c_{name}>"));
+    assert!(
+        value != handle,
+        "{name} が値の構造体とハンドルのどちらでもない（両方）：\n{cpp}"
+    );
+    value
+}
+
+#[test]
+fn value_classes() {
+    // 書き換えない dataclass のモノイドは、値の構造体にする。
+    let s = "@dataclass\nclass S:\n  total: int\n  size: int\n";
+    let op = "def op(a, b):\n  return S(a.total + b.total, a.size + b.size)\n";
+    let cpp = build(&format!(
+        "{s}{op}a = op(S(1, 1), S(2, 1))\nprint(a.total, a, a == S(3, 2), [a].count(a))\n"
+    ));
+    assert!(is_value(&cpp, "S"), "{cpp}");
+    for want in [
+        "  const c_S* operator->() const { return this; }\n  c_S* operator->() { return this; }\n",
+        "c_S k_S(pt::i64 p_0, pt::i64 p_1) {\n  c_S self{};\n",
+        // dataclass の == はフィールドだけを比べる（同じオブジェクトがない）。
+        "bool pt_eq(const c_S& a, const c_S& b) { return (a->a_total == b->a_total && a->a_size == b->a_size); }",
+        // 自分を含められないので、repr の途中かどうかを覚えない。
+        "pt::Str pt_repr(const c_S& x) { pt::Str s = ",
+    ] {
+        assert!(cpp.contains(want), "{want} がない：\n{cpp}");
+    }
+    assert!(!cpp.contains("same("), "{cpp}");
+    assert!(!cpp.contains(".id()"), "{cpp}");
+
+    // __init__ の self は参照で受け取り、ほかのメソッドは値で受け取る。
+    let r = "class R:\n  def __init__(self, lo, hi):\n    self.lo = lo\n    self.hi = hi\n    self.w = self.hi - self.lo\n  def has(self, x):\n    return self.lo <= x < self.hi\n  def __str__(self):\n    return str(self.w)\n";
+    let cpp = build(&format!("{r}print(R(1, 5), R(1, 5).has(3))\n"));
+    assert!(is_value(&cpp, "R"), "{cpp}");
+    for want in [
+        "pt::None f_R___init___0(c_R&, pt::i64, pt::i64);",
+        "bool f_R_has_1(c_R, pt::i64);",
+        "  c_R self{};\n  f_R___init___0(self, p_0, p_1);\n  return self;\n",
+        // __repr__ のないクラスの repr は、実行時エラーの文言にだけ出る。値の構造体には id がない。
+        "pt::Str pt_repr(const c_R& x) { (void)x; return pt::Str(\"<__main__.R object>\", 19); }",
+    ] {
+        assert!(cpp.contains(want), "{want} がない：\n{cpp}");
+    }
+    // __eq__ のない、dataclass でないクラスの同じオブジェクトかどうかの == とハッシュは、値の構造体には書かない。
+    assert!(!cpp.contains("pt_eq(const c_R&"), "{cpp}");
+    assert!(!cpp.contains("pt_hash(const c_R&"), "{cpp}");
+
+    // フィールドを書き換えるメソッドを持つ UnionFind は、ハンドルのまま。
+    let uf = "class UnionFind:\n  def __init__(self, n):\n    self.parent = list(range(n))\n    self.count = n\n  def union(self, a, b):\n    self.parent[a] = b\n    self.count -= 1\n";
+    let cpp = build(&format!(
+        "{uf}u = UnionFind(3)\nu.union(0, 1)\nprint(u.count)\n"
+    ));
+    assert!(!is_value(&cpp, "UnionFind"), "{cpp}");
+    // リストの中身だけを変える UnionFind は、値の構造体にする（リストはハンドルなので共有する）。
+    let uf2 = "class UF:\n  def __init__(self, n):\n    self.parent = list(range(n))\n  def union(self, a, b):\n    self.parent[a] = b\n";
+    let cpp = build(&format!("{uf2}u = UF(3)\nu.union(0, 1)\nprint(u.parent)\n"));
+    assert!(is_value(&cpp, "UF"), "{cpp}");
+
+    // 次のそれぞれでは、値の構造体にしない（判断13）。
+    let p = "class P:\n  def __init__(self, x):\n    self.x = x\n";
+    let e = "class E:\n  def __init__(self, x):\n    self.x = x\n  def __eq__(self, o):\n    return self.x == o.x\n";
+    let eh = "class H:\n  def __init__(self, x):\n    self.x = x\n  def __eq__(self, o):\n    return self.x == o.x\n  def __hash__(self):\n    return self.x\n";
+    let k = "@dataclass\nclass K:\n  a: int\n  def __hash__(self):\n    return self.a\n";
+    let l = "class L:\n  def __init__(self, v):\n    self.v = v\n  def __lt__(self, o):\n    return self.v < o.v\n";
+    let handles = [
+        // __init__ の外でフィールドに代入する。
+        ("P", format!("{p}p = P(1)\np.x = 2\nprint(p.x)\n")),
+        ("P", format!("{p}p = P(1)\np.x += 2\nprint(p.x)\n")),
+        ("P", format!("{p}def f(q):\n  q.x = 0\n  return q\nprint(f(P(1)).x)\n")),
+        ("P", format!("{p}ps = [P(1)]\nfor ps[0].x in range(3):\n  pass\nprint(ps[0].x)\n")),
+        ("P", format!("{p}p = P(1)\np.x, y = 2, 3\nprint(p.x, y)\n")),
+        // __init__ の中でも、ほかのオブジェクトのフィールドに代入する（C は値の構造体でよい）。
+        ("O", "class C:\n  def __init__(self, x, o):\n    self.x = x\n    o.x = 0\n  def __str__(self):\n    return str(self.x)\nclass O:\n  def __init__(self):\n    self.x = 1\no = O()\nprint(C(1, o), o.x)\n".to_string()),
+        // is で比べる。
+        ("P", format!("{p}a = P(1)\nprint(a is a, a is not P(1))\n")),
+        // __eq__ のない、dataclass でないクラスの ==・in・count・index・remove。
+        ("P", format!("{p}print(P(1) == P(1))\n")),
+        ("P", format!("{p}a = P(1)\nprint(a in [a], [a].count(a), [a].index(a))\n")),
+        ("P", format!("{p}a = P(1)\nb = [a]\nb.remove(a)\nprint(len(b))\n")),
+        ("P", format!("{p}a = P(1)\nprint((a, 1) == (a, 1), [a] == [a])\n")),
+        // __eq__ のないクラスを集合に入れる、辞書のキーにする。
+        ("P", format!("{p}print(len({{P(1)}}))\n")),
+        ("P", format!("{p}print(len({{P(1): 1}}))\n")),
+        // __init__ で self を関数に渡す・メソッドを呼ぶ・リストに入れる。
+        ("Q", "seen = []\ndef reg(q):\n  seen.append(q.v)\nclass Q:\n  def __init__(self):\n    self.v = 1\n    reg(self)\nQ()\nprint(len(seen))\n".to_string()),
+        ("Q", "class Q:\n  def __init__(self):\n    self.v = 1\n    self.w = 0\n    self.w = self.get()\n  def get(self):\n    return self.v\nprint(Q().w)\n".to_string()),
+        ("Q", "qs = []\nclass Q:\n  def __init__(self):\n    self.v = 1\n    qs.append(self)\nQ()\nprint(len(qs))\n".to_string()),
+        // フィールドの型に自分が出てくる（ほかのクラスを通しても）。
+        ("Node", "class Node:\n  def __init__(self):\n    self.children: list[Node] = []\nprint(len(Node().children))\n".to_string()),
+        ("A", "class A:\n  def __init__(self):\n    self.b = B()\nclass B:\n  def __init__(self):\n    self.as_: list[A] = []\nprint(len(A().b.as_))\n".to_string()),
+        // __eq__ を書いたクラスでも、コンテナの中で比べる（Python は同じオブジェクトなら __eq__ を呼ばない）。
+        ("E", format!("{e}a = E(1)\nprint(a in [a], [a].count(a))\n")),
+        ("H", format!("{eh}d = {{H(1): 1}}\nprint(d[H(1)])\n")),
+        // タプルの並べ替えと min（最初に == でない要素を探す）。key の値も同じ。
+        ("L", format!("{l}ts = [(L(2), 1), (L(1), 2)]\nts.sort()\nprint(ts[0][1], min(ts)[1])\n")),
+        ("L", format!("{l}def key(x):\n  return (x, 0)\nprint(sorted([L(2), L(1)], key=key)[0].v)\n")),
+        // dataclass のフィールドのクラスが __eq__ を書いている（dataclass の == は、同じオブジェクトなら等しい）。
+        ("D", format!("{e}@dataclass\nclass D:\n  e: E\nd = D(E(1))\nprint(d == d)\n")),
+    ];
+    for (name, src) in &handles {
+        let cpp = build(src);
+        assert!(
+            !is_value(&cpp, name),
+            "{name} がハンドルでない：\n{src}\n{cpp}"
+        );
+    }
+    // クラスそのものの並べ替え・min・max と < は、__lt__ だけを使うので、値の構造体でもよい。
+    let cpp = build(&format!(
+        "{l}xs = sorted([L(2), L(1)])\nprint(xs[0].v, max(L(1), L(3)).v, min(xs).v, L(1) < L(2))\n"
+    ));
+    assert!(is_value(&cpp, "L"), "{cpp}");
+    // __eq__ を書いたクラスの、利用者のコードの == は、値の構造体でもよい。
+    let cpp = build(&format!("{e}print(E(1) == E(1), E(1) != E(2))\n"));
+    assert!(is_value(&cpp, "E"), "{cpp}");
+    // __hash__ を書いた dataclass は、辞書のキーと集合の要素にしても値の構造体にする。
+    let cpp = build(&format!(
+        "{k}d = {{K(1): 1}}\nd[K(1)] += 1\nprint(d, K(1) in {{K(1)}})\n"
+    ));
+    assert!(is_value(&cpp, "K"), "{cpp}");
+    // 値の構造体のフィールドの値の構造体は、先に定義する。ハンドルのフィールドもよい。
+    let cpp = build(&format!(
+        "@dataclass\nclass Pair:\n  a: S\n  b: S\n  c: P\n{s}{p}print(Pair(S(1, 1), S(2, 2), P(3)).b)\n"
+    ));
+    assert!(is_value(&cpp, "Pair") && is_value(&cpp, "S"), "{cpp}");
+    // dataclass の == は P を同じオブジェクトかどうかで比べるので、P はハンドルのまま。
+    assert!(!is_value(&cpp, "P"), "{cpp}");
+    let (sd, pd) = (
+        cpp.find("struct c_S : pt::ValueObj").unwrap(),
+        cpp.find("struct c_Pair : pt::ValueObj").unwrap(),
+    );
+    assert!(sd < pd, "{cpp}");
 }

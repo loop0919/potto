@@ -43,9 +43,7 @@ use crate::sema::types::Type;
 use crate::sema::{Body, Checked, Function};
 use crate::source::{SourceFile, Span};
 use crate::syntax::ast::*;
-use names::{
-    UNUSED, c_string, class_struct, cpp_type, func_name, method_name, param_type, var_name,
-};
+use names::{UNUSED, c_string, class_type, cpp_type, func_name, method_name, param_type, var_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -81,7 +79,7 @@ pub(super) struct Gen<'a> {
     user_calls: RefCell<HashMap<NodeId, bool>>,
     /// 最後に `POTTO_LINE` で記録した行（Run のときだけ使う）。`each` が要素を取り出す前に戻す。
     cur_line: usize,
-    /// クラスの番号ごとの C++ の型の綴り（`pt::Obj<c_P>`）。
+    /// クラスの番号ごとの C++ の型の綴り（`pt::Obj<c_P>` か、値の構造体なら `c_P`）。
     classes: Vec<String>,
 }
 
@@ -108,7 +106,7 @@ impl<'a> Gen<'a> {
             classes: checked
                 .classes
                 .iter()
-                .map(|c| format!("pt::Obj<{}>", class_struct(&c.name)))
+                .map(|c| class_type(&c.name, c.value))
                 .collect(),
         }
     }
@@ -163,12 +161,14 @@ impl<'a> Gen<'a> {
             .params
             .iter()
             .zip(&func.params)
-            .map(|(p, t)| {
+            .enumerate()
+            .map(|(k, (p, t))| {
+                let ty = self.param_of(index, k, t);
                 if !names {
-                    return self.param(t);
+                    return ty;
                 }
                 let v = self.var_of(p.name.id);
-                format!("{UNUSED}{} {}", self.param(t), self.var_code(v))
+                format!("{UNUSED}{ty} {}", self.var_code(v))
             })
             .collect();
         format!(

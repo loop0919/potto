@@ -44,7 +44,7 @@ pub(super) fn nested_name(name: &str, id: NodeId) -> String {
     format!("n_{}_{}", mangle(name), id.0)
 }
 
-/// C++ の型。`classes` は、クラスの番号ごとの C++ の型の綴り（`pt::Obj<c_P>`）。
+/// C++ の型。`classes` は、クラスの番号ごとの C++ の型の綴り（`class_type`）。
 pub(super) fn cpp_type(t: &Type, classes: &[String]) -> String {
     let cpp = |t: &Type| cpp_type(t, classes);
     match t {
@@ -76,7 +76,8 @@ pub(super) fn cpp_type(t: &Type, classes: &[String]) -> String {
 /// 引数（def・メソッド・無名関数・def を包むラムダ）の C++ の型。関数の値（`std::function`）は、呼ぶたびに
 /// 取り込んだものをコピーしないように const 参照で受け取る（引数には代入しない。型検査が確かめた）。
 /// クラスのオブジェクトは値で受け取る（`pt::Obj` のコピー。呼び出しの途中で、変数やリストから外れても
-/// 受け手と引数のオブジェクトを消さないため）。
+/// 受け手と引数のオブジェクトを消さないため。値の構造体もコピーする。`__init__` の self だけは参照で受け取る
+/// （class.rs の `param_of`）。
 pub(super) fn param_type(t: &Type, classes: &[String]) -> String {
     match t {
         Type::Func(..) => format!("const {}&", cpp_type(t, classes)),
@@ -87,6 +88,16 @@ pub(super) fn param_type(t: &Type, classes: &[String]) -> String {
 /// クラスの構造体の名前。
 pub(super) fn class_struct(name: &str) -> String {
     format!("c_{}", mangle(name))
+}
+
+/// クラスの C++ の型。値の構造体（判断13）は構造体そのもの `c_P`、ほかは参照カウントで共有するハンドル
+/// `pt::Obj<c_P>`。
+pub(super) fn class_type(name: &str, value: bool) -> String {
+    if value {
+        class_struct(name)
+    } else {
+        format!("pt::Obj<{}>", class_struct(name))
+    }
 }
 
 /// フィールドの名前。
@@ -164,6 +175,8 @@ mod tests {
         assert_eq!(func_name("あ", 0), "f__u3042__0");
         assert_eq!(nested_name("dfs", NodeId(12)), "n_dfs_12");
         assert_eq!(class_struct("UnionFind"), "c_UnionFind");
+        assert_eq!(class_type("UnionFind", false), "pt::Obj<c_UnionFind>");
+        assert_eq!(class_type("S", true), "c_S");
         assert_eq!(field_name("parent"), "a_parent");
         assert_eq!(ctor_name("P"), "k_P");
         assert_eq!(method_name("P", "__init__", 1), "f_P___init___1");

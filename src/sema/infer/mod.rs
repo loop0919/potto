@@ -10,7 +10,8 @@
 //! 順番：def の引数と戻り値の型、使う関数 → モジュール直下（def の本体は def 文の位置で1回だけ
 //! 検査する）→ `solve`（既定の型を入れ、空のリテラルの要素を int にする。どちらも使う関数と
 //! モジュール直下のコードだけ）→ 繰り返しの値の置き場所（`check_iter_positions`）→ 関数の値の
-//! 置き場所（`check_func_values`）→ 表示する値（`check_print_places`）→ unresolved。
+//! 置き場所（`check_func_values`）→ 表示する値（`check_print_places`）→ unresolved → 値の構造体にするクラス
+//! （sema/value_class.rs）。
 //!
 //! 診断を出した式の型は「毒」の型変数にする。毒の型を使う演算は診断を重ねず、毒の型が
 //! 最後まで決まらなくても `unresolved` を出さない（1つの誤りに診断は1つ）。
@@ -36,6 +37,7 @@ use crate::sema::builtins::Builtin;
 use crate::sema::checked::{Body, Checked, CmpImpl, Function, OpImpl};
 use crate::sema::resolve::{Owner, Resolution, VarId, VarKind, resolve};
 use crate::sema::types::{TyVar, Type, TypeStore};
+use crate::sema::value_class::value_classes;
 use crate::source::{SourceFile, Span};
 use crate::syntax::ast::{BinOp, CmpOp, FuncDef, Module, NodeId, UnaryOp};
 
@@ -62,7 +64,13 @@ pub fn check(module: &Module, src: &SourceFile) -> (Option<Checked>, Vec<Diagnos
     // あれば構文のエラーがある。そのときは unresolved を足さずに None を返す。
     if !has_errors(&diags) && inf.poison.is_empty() {
         match inf.into_checked() {
-            Ok(c) => checked = Some(c),
+            Ok(mut c) => {
+                let value = value_classes(&c, module);
+                for (info, v) in c.classes.iter_mut().zip(value) {
+                    info.value = v;
+                }
+                checked = Some(c);
+            }
             Err(span) => diags.push(Diagnostic::error(msg::unresolved(), span)),
         }
     }

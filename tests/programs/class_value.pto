@@ -1,0 +1,184 @@
+# expect: python
+# 書き換えないクラス（値の構造体にするクラス）。モノイドの dataclass を載せた非再帰のセグメント木、タプルと辞書の
+# 中のオブジェクト、[S(0, 0)] * n の入れ直し、リストのフィールドの共有。どの出力も Python と同じになること。
+from dataclasses import dataclass
+
+
+@dataclass
+class S:
+    total: int
+    size: int
+
+
+def op(a: S, b: S) -> S:
+    return S(a.total + b.total, a.size + b.size)
+
+
+E = S(0, 0)
+
+
+# 大きさは2のべき。木はリストの中身だけを変える（フィールドには代入しない）。
+class SegTree:
+    def __init__(self, vals):
+        n = 1
+        while n < len(vals):
+            n *= 2
+        self.n = n
+        self.d = [E] * (2 * n)
+        for i in range(len(vals)):
+            self.d[n + i] = S(vals[i], 1)
+        for i in range(n - 1, 0, -1):
+            self.d[i] = op(self.d[2 * i], self.d[2 * i + 1])
+
+    def put(self, i, v):
+        i += self.n
+        self.d[i] = S(v, 1)
+        i //= 2
+        while i > 0:
+            self.d[i] = op(self.d[2 * i], self.d[2 * i + 1])
+            i //= 2
+
+    def prod(self, l, r):
+        sl = E
+        sr = E
+        l += self.n
+        r += self.n
+        while l < r:
+            if l % 2 == 1:
+                sl = op(sl, self.d[l])
+                l += 1
+            if r % 2 == 1:
+                r -= 1
+                sr = op(self.d[r], sr)
+            l //= 2
+            r //= 2
+        return op(sl, sr)
+
+
+st = SegTree([5, 3, 7, 9, 6, 4, 1, 2])
+print(st.prod(0, 8), st.prod(2, 5), st.prod(3, 3))
+st.put(2, 10)
+st.put(7, -4)
+print(st.prod(0, 8).total, st.prod(2, 3).total, st.prod(1, 7).total)
+for l, r in [(0, 1), (0, 4), (4, 8), (5, 7)]:
+    p = st.prod(l, r)
+    print(l, r, p.total, p.size, p)
+# 2のべきでない大きさ。メソッドに渡した木は同じリストを持つ。
+small = SegTree([1, 2, 3])
+other = small
+other.put(0, 100)
+print(small.prod(0, 3), small.n, len(small.d), E)
+print(st.prod(0, 2) == S(8, 2), E == S(0, 0), E != op(E, E))
+
+# タプルに入れて、key で並べ替える（同じ key の要素は元の順）。
+pairs = [(S(3, 1), "c"), (S(1, 1), "a"), (S(2, 1), "b"), (S(1, 2), "d")]
+
+
+def first_total(t):
+    return t[0].total
+
+
+pairs.sort(key=first_total)
+print([name for s, name in pairs])
+print(sorted(pairs, key=first_total, reverse=True)[0], pairs[0])
+
+# 辞書の値にする。
+by_name = {name: s for s, name in pairs}
+by_name["a"] = op(by_name["a"], by_name["d"])
+print(by_name)
+print(by_name["a"], len(by_name), by_name["a"] == S(2, 3))
+
+# [S(0, 0)] * n の後に要素を入れ直す。
+row = [S(0, 0)] * 4
+row[1] = S(5, 1)
+row[3] = op(row[1], row[1])
+print(row, row[0] == row[2], row.count(S(0, 0)), S(5, 1) in row, row.index(S(10, 2)))
+
+
+# リストのフィールドは、コピーしても同じリスト（Python では同じオブジェクト）。
+@dataclass
+class Bag:
+    name: str
+    items: list[int]
+
+
+a = Bag("a", [])
+b = a
+b.items.append(1)
+print(a.items, b.items, a)
+bags = [Bag("x", [])] * 3
+bags[0].items.append(7)
+bags[2] = Bag("y", [2])
+bags[2].items.append(3)
+print(bags)
+
+
+# __init__ でフィールドを読み書きするクラスと、__str__。
+class Range:
+    def __init__(self, lo, hi):
+        self.lo = lo
+        self.hi = hi
+        self.width = self.hi - self.lo
+        self.mid = (self.lo + self.hi) // 2
+
+    def has(self, x):
+        return self.lo <= x < self.hi
+
+    def __str__(self):
+        return f"[{self.lo}, {self.hi})"
+
+
+rg = Range(1, 5)
+print(rg, rg.width, rg.mid, rg.has(3), rg.has(5), Range(-2, 0))
+
+
+# + のメソッド。v += w は v に新しいオブジェクトを入れ、元のオブジェクトは変わらない。
+@dataclass
+class V:
+    x: int
+    y: int
+
+    def __add__(self, o):
+        return V(self.x + o.x, self.y + o.y)
+
+
+v = V(1, 2)
+w = v
+v += V(3, 4)
+print(v, w, v + w + V(0, 1))
+
+
+# __hash__ を書いた dataclass は、辞書のキーと集合の要素にできる。
+@dataclass
+class Key:
+    a: int
+    b: int
+
+    def __hash__(self):
+        return self.a * 1000 + self.b
+
+
+seen = {Key(1, 2): 0}
+seen[Key(1, 2)] += 1
+seen[Key(2, 1)] = 5
+print(seen, Key(1, 2) in seen, len({Key(1, 2), Key(1, 2), Key(2, 1)}))
+
+
+# 書き換えるクラス（ハンドル）をフィールドに持つ、書き換えないクラス。
+class Counter:
+    def __init__(self):
+        self.n = 0
+
+
+@dataclass
+class Holder:
+    tag: str
+    c: Counter
+
+
+cnt = Counter()
+h = Holder("h", cnt)
+h2 = h
+h2.c.n += 1
+h.c.n += 10
+print(h.tag, h.c.n, h2.c.n, cnt.n)

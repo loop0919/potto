@@ -127,7 +127,9 @@ print(d, d[Key(1, 2)], Key(1, 2) in d, Key(3, 3) in d)
 print(len({Key(1, 2), Key(1, 2), Key(2, 1)}))
 
 # NaN のフィールド：同じオブジェクトなら等しく、そうでなければフィールドの == で比べる（Python 3.13 から）。
+# フィールドに代入するので、Real はハンドルのまま（値の構造体では r == r も False になる。判断13）。
 r = Real(float("nan"))
+r.v = r.v
 print(r == r, r == Real(r.v), Real(1.5) == Real(1.5), r)
 
 # フィールドの書き換えは、同じオブジェクトを指すどこからでも見える。
