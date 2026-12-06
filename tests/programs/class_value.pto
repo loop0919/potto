@@ -98,17 +98,17 @@ print(row, row[0] == row[2], row.count(S(0, 0)), S(5, 1) in row, row.index(S(10,
 # リストのフィールドは、コピーしても同じリスト（Python では同じオブジェクト）。
 @dataclass
 class Bag:
-    name: str
+    no: int
     items: list[int]
 
 
-a = Bag("a", [])
+a = Bag(1, [])
 b = a
 b.items.append(1)
 print(a.items, b.items, a)
-bags = [Bag("x", [])] * 3
+bags = [Bag(2, [])] * 3
 bags[0].items.append(7)
-bags[2] = Bag("y", [2])
+bags[2] = Bag(3, [2])
 bags[2].items.append(3)
 print(bags)
 
@@ -164,7 +164,8 @@ seen[Key(2, 1)] = 5
 print(seen, Key(1, 2) in seen, len({Key(1, 2), Key(1, 2), Key(2, 1)}))
 
 
-# 書き換えるクラス（ハンドル）をフィールドに持つ、書き換えないクラス。
+# 書き換えるクラス（ハンドル）をフィールドに持つ、書き換えないクラス。str のフィールドのあるクラスは、コピーが
+# 長さに比例するので、値の構造体にしない（Holder の tag は int）。
 class Counter:
     def __init__(self):
         self.n = 0
@@ -172,12 +173,12 @@ class Counter:
 
 @dataclass
 class Holder:
-    tag: str
+    tag: int
     c: Counter
 
 
 cnt = Counter()
-h = Holder("h", cnt)
+h = Holder(5, cnt)
 h2 = h
 h2.c.n += 1
 h.c.n += 10

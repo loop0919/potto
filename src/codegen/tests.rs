@@ -478,6 +478,9 @@ fn value_classes() {
         ("V", format!("{hr}@dataclass\nclass W:\n  h: H\n@dataclass\nclass V:\n  tag: int\n  w: W\n{gs}v = V(1, W(H()))\ngs.append(v)\nprint(v)\n")),
         // dataclass のフィールドのクラスが __eq__ を書いている（dataclass の == は、同じオブジェクトなら等しい）。
         ("D", format!("{e}@dataclass\nclass D:\n  e: E\nd = D(E(1))\nprint(d == d)\n")),
+        // コピーに長さに比例する時間がかかるフィールドがある（str。タプルの中も）。
+        ("T", "class T:\n  def __init__(self, s):\n    self.s = s\n    self.n = len(s)\n  def at(self, i):\n    return self.s[i]\nt = T(\"ab\")\nprint(t.at(1), t.n)\n".to_string()),
+        ("T", "@dataclass\nclass T:\n  p: tuple[int, tuple[str, int]]\nprint(T((1, (\"a\", 2))).p)\n".to_string()),
     ];
     for (name, src) in &handles {
         let cpp = build(src);
@@ -522,4 +525,10 @@ fn value_classes() {
         cpp.find("struct c_Pair : pt::ValueObj").unwrap(),
     );
     assert!(sd < pd, "{cpp}");
+    // コピーが安いフィールド（数と bool、コンテナとオブジェクトのハンドル、それらのタプル）だけなら値の構造体。
+    // str のフィールドのあるクラスがハンドルなら、そのクラスのフィールドも安い。
+    let cpp = build(
+        "class W:\n  def __init__(self, s):\n    self.s = s\nclass U:\n  def __init__(self, n):\n    self.a = [\"x\"] * n\n    self.t = (n, 1.5, (True, [n]))\n    self.d = {n: \"y\"}\n    self.w = W(\"z\")\nu = U(2)\nprint(u.a, u.t, u.d, u.w.s)\n",
+    );
+    assert!(is_value(&cpp, "U") && !is_value(&cpp, "W"), "{cpp}");
 }

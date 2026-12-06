@@ -28,6 +28,8 @@
 //!   `same` か、同じ決まりを満たす値の構造体）、ハッシュは利用者の `__hash__` だけ（Python も同じオブジェクトを
 //!   覚えない）なので、戻っても結果は変わらない。
 //! - フィールドの型に、そのクラス自身が（ほかのクラスのフィールドを通しても）出てこない。
+//! - どのフィールドも、コピーが長さによらず安い（`cheap_copy`）。値の構造体は、関数とメソッドの呼び出しのたびに
+//!   コピーするので、str のフィールドがあると、呼ぶたびに文字列全体をコピーする。
 //!
 //! コンテナの中の比べ：`in`、リストの `count`・`index`・`remove`、タプル・リスト・辞書・集合どうしの比べ
 //! （大小も、最初に `==` でない要素を探す）、要素がクラスでない並べ替え・`min`・`max`（タプルの要素など。
@@ -86,8 +88,27 @@ pub fn value_classes(checked: &Checked, module: &Module) -> Vec<bool> {
                 }
                 && !repr_calls_user(checked, c)
                 && !contains_self(checked, c)
+                && checked.classes[c].fields.iter().all(|(_, t)| cheap_copy(t))
         })
         .collect()
+}
+
+/// 型 t の値のコピーが、長さによらず安いか。int・float・bool、コンテナとオブジェクトのハンドル、それらのタプル。
+/// クラスはどれでもよい（値の構造体になるのは、フィールドがこの決まりを満たすクラスだけ。ほかはハンドル）。str は
+/// 長さに比例するので、安くない（関数の値は、フィールドに入れられない）。
+fn cheap_copy(t: &Type) -> bool {
+    match t {
+        Type::Int
+        | Type::Float
+        | Type::Bool
+        | Type::Class(_)
+        | Type::List(_)
+        | Type::Dict(..)
+        | Type::Set(_)
+        | Type::VarTuple(_) => true,
+        Type::Tuple(items) => items.iter().all(cheap_copy),
+        Type::Str | Type::Func(..) | Type::Iter(_) | Type::None | Type::Var(_) => false,
+    }
 }
 
 /// クラスの `==` の決め方（`pt_eq`）。
