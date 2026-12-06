@@ -1,17 +1,18 @@
 //! クラスの生成。使うクラス（`ClassInfo::used`）ごとに、フィールドを持つ構造体 `struct c_P { 型 a_x{}; ... };`
-//! と、オブジェクトを作る関数 `k_P(引数...)`、`==` のつなぎ `pt_eq` を書く。オブジェクトは `pt::Obj<c_P>`
-//! （参照カウントで共有するハンドル）で、代入と引数はハンドルのコピー（同じオブジェクトを指す）。
+//! と、オブジェクトを作る関数 `k_P(引数...)`、`==` と repr のつなぎ `pt_eq`・`pt_repr` を書く。オブジェクトは
+//! `pt::Obj<c_P>`（参照カウントで共有するハンドル）で、代入と引数はハンドルのコピー（同じオブジェクトを指す）。
 //!
 //! - 作る関数は `auto self = pt::Obj<c_P>::make();` の後、`__init__` があればそれを呼び、`self` を返す。
 //!   呼び出しの位置の引数は、def の呼び出しと同じく、書いた順に評価してから並べ替え、既定値で埋める。
 //! - メソッドは関数 `f_P_m_番号(受け手, 引数...)`。受け手を先に、引数を左から評価する。
 //! - フィールドの読み出しは `(受け手)->a_x`。代入は Python と同じく値、受け手の順に評価する。
 //!   `x.f op= v` は受け手を1回だけ評価し、読み出し、v、書き込みの順（添字の `a[i] op= v` と同じ）。
-//! - この段階の `pt_eq` は、同じオブジェクトかどうか（`in`・`count` などのコンテナの `==` が使う）。
+//! - この段階の `pt_eq` は、同じオブジェクトかどうか（`in`・`count` などのコンテナの `==` が使う）。`pt_repr` は
+//!   Python の object.__repr__ と同じ形（`<__main__.P object at 0x…>`。実行時エラーの文言にだけ出る）。
 
 use super::Gen;
 use super::expr::Use;
-use super::names::{class_struct, ctor_name, field_name};
+use super::names::{class_struct, ctor_name, field_name, str_lit};
 use crate::sema::checked::{ClassInfo, OpImpl};
 use crate::syntax::ast::*;
 
@@ -42,33 +43,45 @@ impl<'a> Gen<'a> {
         &self.classes[class]
     }
 
-    /// つなぎ（`pt_eq`）の頭。
-    fn hook_heads(&self) -> Vec<String> {
-        self.checked
-            .classes
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.used)
-            .map(|(i, _)| {
-                let h = self.handle(i);
-                format!("bool pt_eq(const {h}& a, const {h}& b)")
-            })
-            .collect()
+    /// 使うクラスのつなぎ（頭と本体）。ランタイムが ADL で呼ぶ（runtime/object.hpp）。
+    /// - `pt_eq`：この段階では、同じオブジェクトかどうか（`in`・`count` などのコンテナの `==` が使う）。
+    /// - `pt_repr`：Python の object.__repr__ と同じ形（`repr_hook`）。表示はできないので、実行時エラーの文言
+    ///   （`a.index(x)`・`a.remove(x)` の x）にだけ出る。
+    fn hooks(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (i, c) in self.checked.classes.iter().enumerate() {
+            if !c.used {
+                continue;
+            }
+            let h = self.handle(i);
+            out.push((
+                format!("bool pt_eq(const {h}& a, const {h}& b)"),
+                "return a.same(b);".to_string(),
+            ));
+            out.push((format!("pt::Str pt_repr(const {h}& x)"), self.repr_hook(i)));
+        }
+        out
+    }
+
+    /// クラスの `pt_repr` の本体（引数は x）。`__repr__` のないクラスの既定の形。
+    fn repr_hook(&self, class: usize) -> String {
+        let name = &self.checked.classes[class].name;
+        format!("return pt::object_repr({}, x.id());", str_lit(name))
     }
 
     /// つなぎの宣言。
     pub(super) fn hook_decls(&self) -> String {
-        self.hook_heads()
+        self.hooks()
             .iter()
-            .map(|h| format!("{h};\n"))
+            .map(|(h, _)| format!("{h};\n"))
             .collect()
     }
 
     /// つなぎの定義。
     pub(super) fn hook_defs(&self) -> String {
-        self.hook_heads()
+        self.hooks()
             .iter()
-            .map(|h| format!("{h} {{ return a.same(b); }}\n"))
+            .map(|(h, body)| format!("{h} {{ {body} }}\n"))
             .collect()
     }
 

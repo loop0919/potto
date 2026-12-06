@@ -79,6 +79,19 @@ struct IsObj<Obj<T>> : std::true_type {};
 template <class T>
 concept UserClass = detail::IsObj<T>::value || std::is_base_of_v<ValueObj, T>;
 
+// Python の object.__repr__ と同じ形の文字列 `<__main__.名前 object at 0x…>`（16進は id）。__repr__ のないクラスの
+// pt_repr（生成したコードが書く）が使う。表示はできないので、実行時エラーの文言（`a.index(x)` の x など）にだけ出る。
+inline Str object_repr(std::string_view name, u64 id) {
+  char hex[16];
+  const auto r = std::to_chars(hex, hex + sizeof hex, id, 16);
+  Str s = "<__main__.";
+  s += name;
+  s += " object at 0x";
+  s.append(hex, r.ptr);
+  s += '>';
+  return s;
+}
+
 // 生成したコードが、クラスごとにグローバル名前空間に pt_str・pt_repr・pt_eq・pt_hash・pt_lt を書く。
 // 下の関数は、それを ADL で呼ぶ（インスタンス化のときに見つかればよい）。
 template <UserClass T>

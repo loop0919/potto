@@ -29,9 +29,12 @@ inline void* run_body(void* p) {
 }
 }  // namespace detail
 
-// 1 GiB のスタックを持つスレッドで body を動かし、出力を送り出して body の戻り値を返す。
+// 1 GiB のスタックを持つスレッドで body を動かし、出力を送り出して、body の戻り値を終了コードにして終わる。
 // スレッドを作れなければ、その場で body を呼ぶ。
-inline int run_main(int (*body)()) {
+// 戻らずに std::_Exit で終わるので、モジュールの変数（静的なグローバル変数）は壊さない。壊すと、長いオブジェクトの
+// 連なり（10^6 個をつないだリストなど）を、8 MiB のスタックのメインスレッドで深く再帰して解放し、出力の後に
+// 落ちる。fail と exit も同じく std::_Exit で終わる。
+[[noreturn]] inline int run_main(int (*body)()) {
   detail::MainArgs args{body, 0};
   bool ran = false;
   pthread_attr_t attr;
@@ -47,7 +50,8 @@ inline int run_main(int (*body)()) {
   }
   if (!ran) args.result = detail::call_body(body);
   flush();
-  return args.result;
+  std::fflush(nullptr);  // ランタイムは C の stdio に書かないが、念のため
+  std::_Exit(args.result);
 }
 
 }  // namespace pt

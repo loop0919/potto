@@ -1,0 +1,45 @@
+# expect: python
+# モジュールの変数が持つ、とても長いオブジェクトの連なり。プログラムの終わりに、連なりを壊すための深い
+# 再帰をしない（壊さずに終わる）。
+
+
+class Node:
+    def __init__(self, v):
+        self.v = v
+        self.nxt = []
+
+
+class Trie:
+    def __init__(self):
+        self.ch = {}
+        self.end = False
+
+
+# 10^6 個をつないだスタック
+top = Node(0)
+for i in range(1, 10**6):
+    n = Node(i)
+    n.nxt.append(top)
+    top = n
+total = 0
+cur = top
+while len(cur.nxt) > 0:
+    total += cur.v
+    cur = cur.nxt[0]
+print(total, cur.v)
+
+# 2 * 10^5 文字の文字列1つを入れたトライ
+root = Trie()
+t = root
+for k in range(2 * 10**5):
+    c = "ab"[k % 2]
+    if c not in t.ch:
+        t.ch[c] = Trie()
+    t = t.ch[c]
+t.end = True
+depth = 0
+t = root
+while not t.end:
+    t = t.ch["ab"[depth % 2]]
+    depth += 1
+print(depth)

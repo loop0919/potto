@@ -1,0 +1,23 @@
+# expect: python
+# オブジェクトのリストの in・count・index・remove。__eq__ のないクラスは、同じオブジェクトかどうかで比べる。
+
+
+class P:
+    def __init__(self, x):
+        self.x = x
+
+
+a = P(1)
+b = P(1)
+c = P(2)
+ps = [a, b, a, c]
+print(a in ps, P(1) in ps, c not in ps)
+print(ps.count(a), ps.count(b), ps.count(P(1)))
+print(ps.index(a), ps.index(b), ps.index(c))
+ps.remove(a)
+print([p.x for p in ps], ps.index(a), ps.count(a))
+ps.remove(c)
+print([p.x for p in ps], c in ps)
+ts = [(b, 1), (a, 1), (a, 2)]
+print(ts.index((a, 1)), ts.index((a, 2)), (b, 2) in ts, ts.count((a, 2)))
+print([a, b] == [a, b], [a, b] == [b, a], [a] == [P(1)])

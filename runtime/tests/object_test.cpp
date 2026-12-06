@@ -135,6 +135,10 @@ static void printing() {
   auto v = mkv(3);
   CHECK(pt::to_str(v) == "V(3)" && pt::repr(v) == "V(3)");
   CHECK(pt::truthy(v));
+  // __repr__ のないクラスの既定の形（Python の object.__repr__ と同じ。16進は id）。
+  CHECK(pt::object_repr("P", 0x7f3a00c0) == "<__main__.P object at 0x7f3a00c0>");
+  CHECK(pt::object_repr("名前", 0) == "<__main__.名前 object at 0x0>");
+  CHECK(pt::object_repr("P", a.id()).ends_with(">") && a.id() != 0);
 }
 
 static void keys_and_search() {
