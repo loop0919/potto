@@ -41,6 +41,11 @@ fn is_ident_continue(c: char) -> bool {
     c == '_' || c.is_alphanumeric()
 }
 
+/// f 文字列の `{ }` の、`:`・`!`・`}` より前の部分に式がないか（空か、空白と改行だけ）。
+pub(crate) fn is_blank_field(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
 /// 名前として正しいか（1文字目は is_ident_start、残りは is_ident_continue）。
 fn is_name(s: &str) -> bool {
     let mut cs = s.chars();
@@ -429,8 +434,8 @@ impl<'a> Lexer<'a> {
                 return self.unterminated(start);
             }
             if c == '\\' {
-                // f 文字列では、`\` のあとの `{` は式の始まり（Python と同じ）。
-                if fmt && self.byte(1) == Some(b'{') {
+                // f 文字列では、`\` のあとの `{` は式の始まり、`}` は下の `}` と同じ（Python と同じ）。
+                if fmt && matches!(self.byte(1), Some(b'{' | b'}')) {
                     lit.push('\\');
                     self.i += 1;
                     continue;
@@ -459,9 +464,17 @@ impl<'a> Lexer<'a> {
                 }
                 continue;
             }
-            if fmt && c == '}' && self.byte(1) == Some(b'}') {
-                lit.push('}');
-                self.i += 2;
+            if fmt && c == '}' {
+                if self.byte(1) == Some(b'}') {
+                    lit.push('}');
+                    self.i += 2;
+                } else {
+                    // 1つだけの `}`（Python では文法エラー）。字は捨てて、続けて読む。
+                    let at = self.i;
+                    self.i += 1;
+                    let detail = msg::detail_fstring_lone_close();
+                    self.error(msg::syntax(&detail), at, self.i);
+                }
                 continue;
             }
             lit.push(c);
@@ -626,7 +639,10 @@ impl<'a> Lexer<'a> {
                     '!' if depth == 0 && bang.is_none() && self.byte(1) != Some(b'=') => {
                         bang = Some(self.i);
                         let at = self.i;
-                        self.error(msg::unsupported("f 文字列の変換（!r など）"), at, at + 1);
+                        // 式がなければ、下の「式がありません」だけを出す。
+                        if !is_blank_field(&self.text[offset..at]) {
+                            self.error(msg::unsupported("f 文字列の変換（!r など）"), at, at + 1);
+                        }
                     }
                     _ => {}
                 }
@@ -634,7 +650,8 @@ impl<'a> Lexer<'a> {
                 // 書式の部分。`(` は数えず、`{` は入れ子の書式として、数えて読み飛ばす。
                 match c {
                     '{' => {
-                        if !spec_nested {
+                        let stop = bang.or(colon).unwrap_or(self.i);
+                        if !spec_nested && !is_blank_field(&self.text[offset..stop]) {
                             let at = self.i;
                             self.error(msg::unsupported("書式の中の {}"), at, at + 1);
                         }
@@ -650,7 +667,14 @@ impl<'a> Lexer<'a> {
         }
         let end = self.i;
         self.i += 1; // '}'
-        let text = &self.text[offset..bang.or(colon).unwrap_or(end)];
+        let stop = bang.or(colon).unwrap_or(end);
+        let text = &self.text[offset..stop];
+        if is_blank_field(text) {
+            // `{}`・`{:>3}`・`{!r}`（Python では文法エラー）。印は `{` から、式の後に来た文字まで。
+            // 構文解析は、この式を読まずに誤りの式にする。
+            let detail = msg::detail_fstring_empty();
+            self.error(msg::syntax(&detail), offset - 1, stop + 1);
+        }
         let spec = colon.map(|k| {
             if spec_nested {
                 String::new()
@@ -836,6 +860,82 @@ mod tests {
         let (m, s) = errs("a $ b");
         assert_eq!(m, vec![msg::bad_char('$')]);
         assert_eq!(s, "$a ERR $b NL EOF");
+    }
+
+    #[test]
+    fn fstring_lone_close() {
+        // f 文字列の文字の部分の } は }} と書く（Python と同じ）。1つだけの } には診断を1つ出し、
+        // 続けて読む。\ のあとの } も同じ（\{ と同じく、\ は文字のまま残る）。
+        let lone = msg::syntax(&msg::detail_fstring_lone_close());
+        for src in [
+            "x = f\"a}b\"\ny = 1\n",
+            "x = f\"{a}}\"\ny = 1\n",
+            "x = f\"}\"\ny = 1\n",
+            "x = f\"{{}\"\ny = 1\n",
+            "x = f\"{a:}}\"\ny = 1\n",
+            "x = f\"\\}\"\ny = 1\n",
+            "x = rf\"\\}\"\ny = 1\n",
+            "x = f\"\"\"a}\"\"\"\ny = 1\n",
+        ] {
+            let (m, s) = errs(src);
+            assert_eq!(m, vec![lone.clone()], "{src}");
+            assert!(s.ends_with("NL $y = 1 NL EOF"), "{src}: {s}");
+        }
+        let f = SourceFile::new("t.potto", "f\"ab}c\"");
+        let (_, ds) = lex(&f);
+        assert_eq!(f.slice(ds[0].primary_span()), "}");
+        assert_eq!(ds[0].primary_span().start, 4);
+        // }} は } の文字。
+        assert_eq!(show("f\"a}}b{x}}}\""), "fstr(\"a}b\",{x},\"}\") NL EOF");
+        assert_eq!(show("f\"\\}}\""), "fstr(\"\\\\}\") NL EOF");
+        // f 文字列でなければ、} はそのまま。
+        assert_eq!(errs("\"a}b\"").0, Vec::<String>::new());
+    }
+
+    #[test]
+    fn fstring_empty_field() {
+        // { } の中の、:・!・} より前に式がなければ、診断を1つ出す（Python と同じく文法エラー）。
+        // 印は { からその文字まで。
+        let empty = msg::syntax(&msg::detail_fstring_empty());
+        for (src, at) in [
+            ("f\"[{}]\"", "{}"),
+            ("f\"{ }\"", "{ }"),
+            ("f\"{:>3}\"", "{:"),
+            ("f\"{:}\"", "{:"),
+            ("f\"{!r}\"", "{!"),
+            ("f\"{ !r:>3}\"", "{ !"),
+            ("f\"\"\"{\n}\"\"\"", "{\n}"),
+        ] {
+            let f = SourceFile::new("t.potto", src);
+            let (_, ds) = lex(&f);
+            let m: Vec<_> = ds.iter().map(|d| d.message.clone()).collect();
+            assert_eq!(m, vec![empty.clone()], "{src}");
+            assert_eq!(f.slice(ds[0].primary_span()), at, "{src}");
+        }
+        // 閉じない { は、閉じていないことだけを出す。
+        assert_eq!(
+            errs("f\"{!r").0,
+            vec![msg::syntax(&msg::detail_fstring_brace())]
+        );
+        // 式があれば、これまでどおり。
+        assert_eq!(
+            errs("f\"{x!r}\"").0,
+            vec![msg::unsupported("f 文字列の変換（!r など）")]
+        );
+        assert_eq!(errs("f\"{ x }\"").0, Vec::<String>::new());
+    }
+
+    #[test]
+    fn task1_leftovers() {
+        // 引用符を \ で書いた文字列を、f 文字列の式の中に書ける（Python 3.12 から）。
+        assert_eq!(show(r#"f"{d['a\'b']}""#), r#"fstr({d['a\'b']}) NL EOF"#);
+        // 基数の接頭辞の後の _ は1つだけ。`0x__ff` は 255 と読まず、0 と名前に分かれる（構文解析が
+        // 誤りにする。Python も文法エラー）。
+        assert_eq!(show("0x__ff"), "0 $x__ff NL EOF");
+        // 大文字の接頭辞の bytes も、診断は1つ。
+        for src in ["B\"a\"", "Rb\"a\"", "bR\"a\"", "BR\"a\""] {
+            assert_eq!(errs(src).0, vec![msg::unsupported("bytes")], "{src}");
+        }
     }
 
     #[test]

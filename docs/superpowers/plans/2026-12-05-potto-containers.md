@@ -95,6 +95,8 @@
 | `detail_global_param(name)`（実行中に追加） | `引数 {name} に global を書いています`（`syntax(detail)` に入れる） |
 | `detail_global_and_nonlocal(name)`（実行中に追加） | `{name} に global と nonlocal の両方を書いています`（`syntax(detail)` に入れる） |
 | `detail_annotated_declaration(keyword, name)`（実行中に追加） | `{keyword} の {name} には型注釈を書けません`（`syntax(detail)` に入れる） |
+| `detail_fstring_lone_close()`（実行中に追加） | `f 文字列の } は }} と書いてください`（f 文字列の文字の部分の、`}}` でない `}`。`syntax(detail)` に入れる） |
+| `detail_fstring_empty()`（実行中に追加） | `f 文字列の { } の中に式がありません`（`{}`・`{:>3}`・`{!r}` のように、`:`・`!`・`}` より前に式がない。`syntax(detail)` に入れる） |
 | `arg_count(func, expected, actual)`・`unknown_kw(func, kw)`（実行中に変更） | 計画1の文言のまま、func の後の空白を `word` で付ける（func が ASCII で終わらなければ空白なし）。名前でない関数の値を呼んだときの func は `無名関数` か `関数` |
 
 `iter_value` の `what` は、作った関数の名前（`range`、`enumerate`、`zip`、`reversed`、`map`、`filter`、`keys`、`values`、`items`）か `ジェネレータ式`。

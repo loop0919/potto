@@ -405,6 +405,14 @@ pub fn detail_positional_after_keyword() -> String {
 pub fn detail_fstring_brace() -> String {
     "f 文字列の { が閉じていません".to_string()
 }
+/// f 文字列の文字の部分に、`}}` でない `}` を書いた（Python では文法エラー）。
+pub fn detail_fstring_lone_close() -> String {
+    "f 文字列の } は }} と書いてください".to_string()
+}
+/// f 文字列の `{ }` の中に、`:`・`!`・`}` より前の式がない（Python では文法エラー）。
+pub fn detail_fstring_empty() -> String {
+    "f 文字列の { } の中に式がありません".to_string()
+}
 pub fn detail_missing(token: &str) -> String {
     format!("`{token}` がありません")
 }
@@ -500,6 +508,14 @@ mod tests {
         assert_eq!(
             iter_value("ジェネレータ式"),
             "ジェネレータ式の値は、for や sum などにそのまま渡してください"
+        );
+        assert_eq!(
+            syntax(&detail_fstring_lone_close()),
+            "書き方が正しくありません：f 文字列の } は }} と書いてください"
+        );
+        assert_eq!(
+            syntax(&detail_fstring_empty()),
+            "書き方が正しくありません：f 文字列の { } の中に式がありません"
         );
         assert_eq!(func_escape(), "関数の値をここには入れられません");
         assert_eq!(

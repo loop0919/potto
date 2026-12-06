@@ -1,0 +1,4 @@
+x = 3
+print(f"[{}]")
+print(f"{:>3}")
+print(f"{x!r}")

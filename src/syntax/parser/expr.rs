@@ -5,7 +5,7 @@ use crate::diag::Diagnostic;
 use crate::msg;
 use crate::source::{SourceFile, Span};
 use crate::syntax::ast::*;
-use crate::syntax::lexer::lex;
+use crate::syntax::lexer::{is_blank_field, lex};
 use crate::syntax::token::{FStringPiece, Keyword, Op, Token, TokenKind};
 
 impl Parser {
@@ -349,25 +349,26 @@ impl Parser {
 
     /// 呼び出しの引数。括弧のないジェネレータ式（`sum(x for x in a)`）は、ただ1つの引数のときだけ
     /// 書ける（Python と同じく、後ろに `,` も置けない）。
+    ///
+    /// 名前つき引数の後の位置引数は、1つの呼び出しで最初の1つだけを誤りにする（Python と同じく
+    /// 1つの誤り）。その引数が括弧のないジェネレータ式なら、ジェネレータ式の誤りだけを出す（Python と
+    /// 同じ）。
     fn parse_args(&mut self) -> Vec<Arg> {
         let mut args = Vec::new();
         let mut seen_keyword = false;
+        let mut order_reported = false;
         while !self.at_op(Op::RParen) && !self.at_end_of_line() {
             let mut bare_genexp = None;
             let keyword = matches!(self.peek(), TokenKind::Name(_))
                 && self.peek_at(1) == &TokenKind::Op(Op::Assign);
             let prefixed = matches!(self.peek(), TokenKind::Op(Op::Assign | Op::Star));
-            let positional = !keyword && !prefixed;
-            if positional && seen_keyword {
-                self.error_here(&msg::detail_positional_after_keyword());
-            }
+            let after_keyword =
+                (!keyword && !prefixed && seen_keyword && !order_reported).then(|| self.span());
             let arg = if self.eat_op(Op::Assign) {
                 Arg::Inclusive(self.parse_expr())
             } else if self.eat_op(Op::Star) {
                 Arg::Star(self.parse_expr())
-            } else if matches!(self.peek(), TokenKind::Name(_))
-                && self.peek_at(1) == &TokenKind::Op(Op::Assign)
-            {
+            } else if keyword {
                 let name = self.take_ident();
                 self.bump();
                 seen_keyword = true;
@@ -396,7 +397,10 @@ impl Parser {
                 && (!alone || comma)
             {
                 self.diag_at(msg::genexp_needs_parens(), span);
+            } else if let Some(span) = after_keyword {
+                self.diag_at(msg::syntax(&msg::detail_positional_after_keyword()), span);
             }
+            order_reported |= after_keyword.is_some();
             if !comma {
                 break;
             }
@@ -720,7 +724,12 @@ impl Parser {
 
     /// f 文字列の `{}` の中を読む。位置はファイルの中を指すようにずらす。
     /// 前後の空白や改行を許すため、丸括弧で包んで字句解析する（位置は1つ戻す）。
+    /// 式がなければ（`{}`、`{:>3}`）、包むと空のタプルになるので読まずに誤りの式にする。診断は
+    /// 字句解析が出した。
     fn parse_fstring_expr(&mut self, text: &str, offset: u32) -> Expr {
+        if is_blank_field(text) {
+            return self.mk(Span::new(offset as usize, offset as usize), ExprKind::Error);
+        }
         let wrapped = SourceFile::new("", &format!("({text})"));
         let (mut toks, mut diags) = lex(&wrapped);
         let shift = offset as i64 - 1;
@@ -808,6 +817,39 @@ mod tests {
             vec![msg::unsupported("書式の中の {}")]
         );
         assert!(ex(r#"f"{a != b}""#).1.is_empty());
+        // 大文字の接頭辞の bytes と、bytes とほかの文字列の並置も、診断は1つ（Python は並置も誤り）。
+        for src in [r#"B"a""#, r#"Rb"a""#, r#"bR"a""#, r#"BR"a""#, r#"b"a" "c""#] {
+            assert_eq!(ex(src).1, vec![msg::unsupported("bytes")], "{src}");
+        }
+        // 基数の接頭辞の後の _ は1つだけ（Python と同じく、`0x__ff` は誤り）。
+        assert_eq!(ex("0x__ff").1.len(), 1);
+    }
+
+    #[test]
+    fn fstring_empty_field() {
+        // { } の中に式がなければ、字句解析の診断1つだけ。( ) で包んで空のタプルとは読まない。
+        let empty = msg::syntax(&msg::detail_fstring_empty());
+        for src in [r#"f"[{}]""#, r#"f"{ }""#, r#"f"{:>3}""#, r#"f"{!r}""#] {
+            let (dump, ds) = ex(src);
+            assert_eq!(ds, vec![empty.clone()], "{src}");
+            assert!(!dump.contains("tuple"), "{src}: {dump}");
+        }
+        assert_eq!(ex(r#"f"[{}]""#).0, r#"(fstr "[" <error> "]")"#);
+    }
+
+    #[test]
+    fn positional_after_keyword_once() {
+        // 名前つき引数の後の位置引数は、1つの呼び出しで1回だけ出す（Python と同じく最初の1つ）。
+        let order = msg::syntax(&msg::detail_positional_after_keyword());
+        assert_eq!(ex("f(k=1, 2, 3)").1, vec![order.clone()]);
+        assert_eq!(ex("f(k=1, *a, 2, 3)").1, vec![order.clone()]);
+        // 呼び出しごとには出す。
+        assert_eq!(ex("f(k=1, 2) + g(k=1, 2)").1, vec![order.clone(), order]);
+        // 括弧のないジェネレータ式なら、そちらだけ（Python と同じ）。
+        assert_eq!(
+            ex("sum(key=1, x for x in a)").1,
+            vec![msg::genexp_needs_parens()]
+        );
     }
 
     #[test]

@@ -1,0 +1,9 @@
+fstring_lone_close.pto:2:12: エラー: 書き方が正しくありません：f 文字列の } は }} と書いてください
+  |
+2 | print(f"{x}}")
+  |            ^
+
+fstring_lone_close.pto:3:10: エラー: 書き方が正しくありません：f 文字列の } は }} と書いてください
+  |
+3 | print(f"a}b")
+  |          ^
