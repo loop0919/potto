@@ -692,9 +692,10 @@ fn tuple_and_str_compare() {
         errs("b = 1 in \"abc\"\n"),
         vec!["in は int と str の組み合わせに使えません"]
     );
+    // is は同じクラスのオブジェクトどうしだけ（計画3の判断7。None は計画3の Task 7）。
     assert_eq!(
         errs("x = 1\nb = x is None\n"),
-        vec!["is にはまだ対応していません"]
+        vec![msg::op_types("is", "int", Some("None"))]
     );
     assert_eq!(
         op_of("b = None == None\n", "None == None"),

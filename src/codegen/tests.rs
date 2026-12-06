@@ -271,3 +271,34 @@ fn classes_become_structs_and_handles() {
     );
     assert_eq!(element_copies(&cpp, "pt::Str"), 0, "{cpp}");
 }
+
+#[test]
+fn special_method_hooks() {
+    let e = "class E:\n  def __init__(self, v):\n    self.v = v\n  def __eq__(self, o):\n    return self.v == o.v\n  def __lt__(self, o):\n    return self.v < o.v\n";
+    let p = "class P:\n  def __init__(self):\n    self.v = 0\n";
+    let cpp = build(&format!(
+        "{e}{p}print(E(1) == E(1), P() == P(), {{P()}} == {{P()}})\n"
+    ));
+    for want in [
+        "{ return f_E___eq___",
+        "bool pt_lt(const pt::Obj<c_E>& a, const pt::Obj<c_E>& b) { return f_E___lt___",
+        "bool pt_eq(const pt::Obj<c_P>& a, const pt::Obj<c_P>& b) { return a.same(b); }",
+        "pt::u64 pt_hash(const pt::Obj<c_P>& x) { return pt::hash(static_cast<pt::i64>(x.id())); }",
+        // == は __eq__ を直に呼ぶ（同じオブジェクトかの近道は入れない）。
+        "pt_eq(t_",
+    ] {
+        assert!(cpp.contains(want), "{want} がない：\n{cpp}");
+    }
+    // __eq__ だけのクラスは辞書のキーや集合の要素にできないので、pt_hash を書かない。__lt__ のないクラスは pt_lt を書かない。
+    assert!(!cpp.contains("pt_hash(const pt::Obj<c_E>&"), "{cpp}");
+    assert!(!cpp.contains("pt_lt(const pt::Obj<c_P>&"), "{cpp}");
+    let h = "class H:\n  def __init__(self):\n    self.v = 3\n  def __hash__(self):\n    return self.v\n  def __add__(self, o):\n    return H()\n";
+    let cpp = build(&format!("{h}a = H()\na += H()\nprint(len({{a}}))\n"));
+    for want in [
+        "{ return pt::hash(pt::i64{f_H___hash___",
+        "g_a = ({ pt::Obj<c_H> t_",
+        "f_H___add___",
+    ] {
+        assert!(cpp.contains(want), "{want} がない：\n{cpp}");
+    }
+}

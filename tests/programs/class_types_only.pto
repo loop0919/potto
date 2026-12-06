@@ -1,0 +1,33 @@
+# expect: python
+# 使うコードから届かず、型にだけ出てくるクラス（作るのは使わない def の中だけ）。特殊メソッドは生成しないが、
+# 比べ・ハッシュ・並べ替えを書いたコードは g++ が通す（そのオブジェクトは作られない）。
+
+
+class K:
+    def __init__(self, v):
+        self.v = v
+
+    def __eq__(self, o):
+        return self.v == o.v
+
+    def __hash__(self):
+        return self.v
+
+    def __lt__(self, o):
+        return self.v < o.v
+
+
+ks = []
+
+
+def fill():
+    ks.append(K(1))
+
+
+def show(a, b):
+    return a < b, a > b, a == b, a != b, len({a, b}), sorted([a, b])[0] is a, max([(a, 1)])[1]
+
+
+for k in ks:
+    print(show(k, k))
+print(len(ks))

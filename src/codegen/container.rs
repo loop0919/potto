@@ -136,7 +136,8 @@ impl<'a> Gen<'a> {
         (base, index): (&Expr, &Expr),
         value: &Expr,
     ) {
-        let has_call = [base, index, value].iter().any(|e| self.calls_user(e));
+        let has_call = [base, index, value].iter().any(|e| self.calls_user(e))
+            || matches!(imp, OpImpl::ClassBinary { .. });
         let obj = self.reusable(base, has_call);
         let idx = self.reusable(index, has_call);
         let idx = self.index_code(target, idx, index);
@@ -160,7 +161,7 @@ impl<'a> Gen<'a> {
             t
         };
         let v = self.expr(value);
-        let code = super::expr::binary_code(imp, elem, self.ty(value), cur, v);
+        let code = self.binary_op(imp, elem, self.ty(value), cur, v);
         self.line(&format!("{obj}.set({idx}, {code});"));
     }
 

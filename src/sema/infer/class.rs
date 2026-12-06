@@ -17,9 +17,16 @@
 //!   `__lt__`・`__str__`・`__repr__` を使い、使うコードに `.名前` があれば、その名前のメソッドを使う。
 //!   `+`・`-`・`*`（`+=` などを含む）があれば `__add__`・`__sub__`・`__mul__` を使う。使わないクラスと
 //!   メソッドは生成せず、型が決まらなくても何も言わない。
-//! - この段階では、クラスを含む型は辞書のキーと集合の要素にできず、並べられず、表示できない
-//!   （`check_print_places`）。`==`・`!=`・`is` はクラスに使えない（コンテナの中のオブジェクトの
-//!   `==`・`in`・`count` は、同じオブジェクトかどうかで比べる）。
+//! - 特殊メソッド（判断5）：`__eq__` と `__lt__` の other はそのクラスで戻り値は bool、`__hash__` は int、
+//!   `__str__` と `__repr__` は str（`special_types`）。
+//! - 比べ（判断6・7。expr.rs の `stage_rule`）：同じクラスどうしの `==`・`!=`（`__eq__`、なければ同じオブジェクト
+//!   か）と `is`・`is not`。`<` と `>` は `__lt__` を書いたクラスだけ（`orderable`。並べ替え・sorted・min・max
+//!   も）。`<=` と `>=` は、クラスとクラスを含むタプル・リストに使えない。
+//! - 辞書のキーと集合の要素（container.rs の `hash_ok`）：`__hash__` を書いたクラスか、`__eq__` を書いていない
+//!   クラス（同じオブジェクトかどうかで引く）。
+//! - 左がクラスの `+`・`-`・`*`（判断9。`class_binary`）は、そのメソッドを呼ぶ。右は other の型と単一化する。
+//!   使う演算のメソッドの other の型が最後まで決まらなければ、そのクラスにする（`special_other_round`）。
+//! - この段階では、クラスを含む型は表示できない（`check_print_places`）。
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -162,6 +169,7 @@ impl<'a> Infer<'a> {
                 // `__init__` が値を返せば、名前解決が init_return_value を出した。
                 let _ = self.store.unify(&ret, &Type::None, f.name.span);
             }
+            self.special_types(&me, f, &params, &ret);
             self.defs.insert(
                 b.id,
                 DefInfo {
@@ -185,11 +193,59 @@ impl<'a> Infer<'a> {
         order
     }
 
+    /// 特殊メソッドの other と戻り値の型（判断5）：`__eq__` と `__lt__` の other はそのクラス（me）で、戻り値は
+    /// bool。`__hash__` は int、`__str__` と `__repr__` は str。型注釈（と既定値）と合わなければ型の不一致を、
+    /// 型注釈か引数の名前の位置に出す。引数の数の誤りは、名前解決が出した。
+    fn special_types(&mut self, me: &Type, f: &FuncDef, params: &[Type], ret: &Type) {
+        let name = f.name.name.as_str();
+        let want = match name {
+            "__eq__" | "__lt__" => Type::Bool,
+            "__hash__" => Type::Int,
+            "__str__" | "__repr__" => Type::Str,
+            _ => return,
+        };
+        if matches!(name, "__eq__" | "__lt__")
+            && let (Some(p), Some(t)) = (f.params.get(1), params.get(1))
+        {
+            let at = p
+                .ann
+                .as_ref()
+                .map_or(p.name.span, super::stmt::type_expr_span);
+            self.expect_type(t, me, at);
+        }
+        let at = f
+            .ret
+            .as_ref()
+            .map_or(f.name.span, super::stmt::type_expr_span);
+        self.expect_type(ret, &want, at);
+    }
+
+    /// t を want と単一化する。合わなければ型の不一致を at に出す。
+    fn expect_type(&mut self, t: &Type, want: &Type, at: Span) {
+        if let Err(err) = self.store.unify(want, t, at) {
+            self.mismatch(&err.left, &err.right, at, None);
+        }
+    }
+
     /// クラスの表。名前解決が受け付けたクラスにはある（`collect_class`）。
     pub(super) fn class(&self, c: usize) -> &ClassType {
         self.classes[c]
             .as_ref()
             .expect("名前解決が受け付けたクラスには表がある")
+    }
+
+    /// クラス c に特殊メソッド name を書いたか。名前解決が断ったもの（書けないデコレータなど）も、診断を
+    /// 重ねないように、書いたとする。
+    pub(super) fn has_special(&self, c: usize, name: &str) -> bool {
+        self.classes[c]
+            .as_ref()
+            .is_some_and(|k| k.method(name).is_some() || k.bad_methods.contains(name))
+    }
+
+    /// クラス c のオブジェクトを辞書のキーや集合の要素にできるか：`__hash__` を書いたか、`__eq__` を書いて
+    /// いない（同じオブジェクトかどうかで引く）か。
+    pub(super) fn class_hashable(&self, c: usize) -> bool {
+        self.has_special(c, "__hash__") || !self.has_special(c, "__eq__")
     }
 
     /// 使う def・入れ子の def・メソッド（判断8）。使うクラスを `used_classes` に入れる。
@@ -598,6 +654,133 @@ impl<'a> Infer<'a> {
         }
     }
 
+    // ---- 比べと演算（判断6・7・9） ----
+
+    /// 左がクラス c の `+`・`-`・`*`（`Rule::Binary` と `Rule::AugAssign`。args は左と右）。メソッド name が
+    /// あれば、右を other と単一化し、戻り値の型にする。右の型が決まっていなくても当てはめる。メソッドが
+    /// なければ op_types（右が決まるまで待つ）。左右を入れ替えた形（`1 + v`）は、ほかの規則が断る。
+    pub(super) fn class_binary(
+        &mut self,
+        c: usize,
+        (op, name): (BinOp, &str),
+        args: &[(Type, Span)],
+        span: Span,
+    ) -> Outcome {
+        let (r, at) = (&args[1].0, args[1].1);
+        let class = self.class(c);
+        let Some(id) = class.method(name) else {
+            if class.bad_methods.contains(name) {
+                return Outcome::Silent;
+            }
+            let r = self.store.resolve(r);
+            if matches!(r, Type::Var(_)) {
+                return Outcome::Wait;
+            }
+            return self.fail_op(op.symbol(), &Type::Class(c), Some(&r), span);
+        };
+        let info = &self.defs[&id];
+        let (func, ret, params) = (info.func, info.ret.clone(), info.params.clone());
+        if params.len() != 2 {
+            // 引数の数の誤りは、名前解決が出した。
+            self.bad_call(&params[1..]);
+            return Outcome::Silent;
+        }
+        if let Err(err) = self.store.unify(&params[1], r, at) {
+            let origin = self.store.origin(&params[1]);
+            return Outcome::Fail(self.mismatch_diag(&err.left, &err.right, at, origin));
+        }
+        match func {
+            Some(func) => Outcome::Done(ret, Impl::Op(OpImpl::ClassBinary { func })),
+            // 使うコードから届かないクラスのメソッド（`class_method` と同じ）。
+            None if self.slots[self.cur].report_unresolved => {
+                Outcome::Fail(Diagnostic::error(msg::unresolved(), span))
+            }
+            None => Outcome::Done(ret, Impl::None),
+        }
+    }
+
+    /// 使う演算のメソッド（`__add__`・`__sub__`・`__mul__`）の other の型が、既定の型を入れる回のすべてで
+    /// 決まらなければ、そのクラスの型にする（判断9。そのメソッドは、そのクラスのオブジェクトを右にして
+    /// 呼ばれていないので、出力は変わらない）。入れたら true。
+    pub(super) fn special_other_round(&mut self) -> bool {
+        let mut classes: Vec<usize> = self.used_classes.iter().copied().collect();
+        classes.sort();
+        let mut changed = false;
+        for c in classes {
+            let Some(class) = &self.classes[c] else {
+                continue;
+            };
+            let ids: Vec<NodeId> = OP_METHODS.iter().filter_map(|n| class.method(n)).collect();
+            for id in ids {
+                let info = &self.defs[&id];
+                let (Some(_), Some(other), Some(p)) =
+                    (info.func, info.params.get(1).cloned(), info.f.params.get(1))
+                else {
+                    continue;
+                };
+                let at = p.name.span;
+                if matches!(self.store.resolve(&other), Type::Var(_)) && !self.is_poisoned(&other) {
+                    changed |= self.store.unify(&other, &Type::Class(c), at).is_ok();
+                }
+            }
+        }
+        changed
+    }
+
+    /// 型 t に、`__lt__` を書いていないクラスがあるか（並べられないときのヒント）。
+    fn lacks_lt(&self, t: &Type) -> bool {
+        let mut cs = Vec::new();
+        classes_in(&self.store.zonk(t), &mut cs);
+        cs.iter().any(|&c| !self.has_special(c, "__lt__"))
+    }
+
+    /// 並べられない型 ordered（`orderable` が断った）の診断 d に、`__lt__` を書いていないクラスがあれば、
+    /// ヒント class_lt_help を付ける。
+    pub(super) fn lt_help(&self, d: Diagnostic, ordered: &Type) -> Diagnostic {
+        if self.lacks_lt(ordered) {
+            d.help(msg::class_lt_help())
+        } else {
+            d
+        }
+    }
+
+    /// 並べられない（`orderable` が断った）。op は診断に出す関数の名前、shown は診断に出す型、ordered は
+    /// 並べようとした型。
+    pub(super) fn fail_order(&self, op: &str, shown: &Type, ordered: &Type, span: Span) -> Outcome {
+        let d = Diagnostic::error(msg::op_types(op, &self.display(shown), None), span);
+        Outcome::Fail(self.lt_help(d, ordered))
+    }
+
+    /// 比べの1段の op_types の診断のヒント。`is` は is_help。大小の比べは、`<=`・`>=` でクラスを含むか、
+    /// `__lt__` を書いていないクラスを含めば class_lt_help。
+    pub(super) fn cmp_help(&self, op: CmpOp, l: &Type, r: &Type) -> Option<String> {
+        let has_class = |t: &Type| contains_class(&self.store.zonk(t));
+        match op {
+            CmpOp::Is | CmpOp::IsNot => Some(msg::is_help()),
+            CmpOp::Le | CmpOp::Ge if has_class(l) || has_class(r) => Some(msg::class_lt_help()),
+            CmpOp::Lt | CmpOp::Gt | CmpOp::Le | CmpOp::Ge
+                if self.lacks_lt(l) || self.lacks_lt(r) =>
+            {
+                Some(msg::class_lt_help())
+            }
+            _ => None,
+        }
+    }
+
+    /// 辞書のキーや集合の要素にできない型 t の診断。辞書のキーや集合の要素にできないクラスを含めば、ヒント
+    /// class_hash_help を付ける。
+    pub(super) fn unhashable_diag(&self, t: &Type, at: Span) -> Diagnostic {
+        let z = self.store.zonk(t);
+        let d = Diagnostic::error(msg::unhashable(&self.display(&z)), at);
+        let mut cs = Vec::new();
+        classes_in(&z, &mut cs);
+        if cs.iter().any(|&c| !self.class_hashable(c)) {
+            d.help(msg::class_hash_help())
+        } else {
+            d
+        }
+    }
+
     // ---- 表示 ----
 
     /// 表示する値（`print` の引数と `*x` の要素、`str(x)`、f 文字列の書式のない `{x}`、`assert` の文言）を
@@ -720,8 +903,11 @@ pub(super) fn class_infos(
     Ok(out)
 }
 
-/// 演算子が使う特殊メソッドの名前（判断8）。
-fn op_method(op: BinOp) -> Option<&'static str> {
+/// 演算子の特殊メソッドの名前。
+const OP_METHODS: &[&str] = &["__add__", "__sub__", "__mul__"];
+
+/// 演算子が使う特殊メソッドの名前（判断8・9）。
+pub(super) fn op_method(op: BinOp) -> Option<&'static str> {
     match op {
         BinOp::Add => Some("__add__"),
         BinOp::Sub => Some("__sub__"),
@@ -753,7 +939,7 @@ fn each_stmt_in(ss: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
 
 /// 型の中にクラスがあるか（タプル・リスト・辞書・集合・可変長タプルの中も。関数の値と繰り返しの値の中は
 /// 見ない。それらはほかの検査が断る）。
-fn contains_class(t: &Type) -> bool {
+pub(super) fn contains_class(t: &Type) -> bool {
     match t {
         Type::Class(_) => true,
         Type::Tuple(items) => items.iter().any(contains_class),
@@ -1046,14 +1232,18 @@ mod tests {
         );
         let (_, _, _, ds) = run(&format!("{P}print(P(1))\n"));
         assert_eq!(ds[0].help.as_deref(), Some(msg::printable_help().as_str()));
+        // __eq__ も __hash__ もないクラスは、同じオブジェクトかどうかで比べ、引く。
         assert_eq!(
-            errs(&format!("{P}s = {{P(1)}}\n")),
-            vec![msg::unhashable("P")]
+            errs(&format!(
+                "{P}s = {{P(1)}}\nb = P(1) == P(1)\nc = P(1) != P(1)\n"
+            )),
+            Vec::<String>::new()
         );
         assert_eq!(
-            errs(&format!("{P}b = P(1) == P(1)\n")),
-            vec![msg::op_types("==", "P", Some("P"))]
+            errs(&format!("{P}p = P(1)\nb = p in [p]\n")),
+            Vec::<String>::new()
         );
+        // __lt__ のないクラスは並べられない。
         assert_eq!(
             errs(&format!("{P}b = P(1) < P(2)\n")),
             vec![msg::op_types("<", "P", Some("P"))]
@@ -1062,11 +1252,194 @@ mod tests {
             errs(&format!("{P}b = sorted([P(1)])\n")),
             vec![msg::op_types("sorted", "list[P]", None)]
         );
-        // 同じオブジェクトかどうかで比べる in は使える。
+    }
+
+    // ---- 比べと特殊メソッド（Task 5） ----
+
+    const K: &str = "class K:\n  def __init__(self, v):\n    self.v = v\n  def __lt__(self, o):\n    return self.v < o.v\n";
+
+    /// src の最初の診断のヒント。
+    fn help(src: &str) -> Option<String> {
+        let (_, _, _, ds) = run(src);
+        ds.first().and_then(|d| d.help.clone())
+    }
+
+    #[test]
+    fn comparisons_and_special_methods() {
         assert_eq!(
-            errs(&format!("{P}p = P(1)\nb = p in [p]\n")),
+            errs(&format!("{K}print(K(1) < K(2), K(1) > K(2))\n")),
             Vec::<String>::new()
         );
+        assert_eq!(
+            errs(&format!("{K}print(K(1) <= K(2))\n")),
+            vec!["<= は K と K の組み合わせに使えません"]
+        );
+        assert_eq!(
+            errs(&format!(
+                "{K}a = [K(2)]\na.sort()\nprint(min(a).v, max(a).v)\n"
+            )),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errs(&format!("{K}print((K(1), 1) < (K(2), 2))\n")),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errs(&format!("{K}print((K(1), 1) <= (K(2), 2))\n")),
+            vec!["<= は tuple[K, int] と tuple[K, int] の組み合わせに使えません"]
+        );
+        assert_eq!(
+            errs(&format!("{K}print(K(1) is K(1), 1 is 1)\n")),
+            vec!["is は int と int の組み合わせに使えません"]
+        );
+        assert_eq!(errs(&format!("{K}d = {{K(1): 1}}\n")), Vec::<String>::new()); // 同じオブジェクトかどうかで引く
+        assert_eq!(
+            errs(
+                "class E:\n  def __init__(self):\n    self.v = 0\n  def __eq__(self, o):\n    return self.v == o.v\ns = {E()}\n"
+            ),
+            vec!["E は辞書のキーや集合の要素にできません"]
+        );
+        assert_eq!(
+            errs(
+                "class E:\n  def __init__(self):\n    self.v = 0\n  def __hash__(self):\n    return \"a\"\n"
+            ),
+            vec!["型が合いません：int と str"]
+        );
+        assert_eq!(
+            errs(
+                "class V:\n  def __init__(self, x):\n    self.x = x\n  def __mul__(self, k):\n    return V(self.x * k)\nprint((V(2) * 3).x)\nprint((3 * V(2)).x)\n"
+            ),
+            vec!["* は int と V の組み合わせに使えません"]
+        );
+    }
+
+    #[test]
+    fn comparison_hints() {
+        let lt = Some(msg::class_lt_help());
+        assert_eq!(help(&format!("{K}print(K(1) <= K(2))\n")), lt);
+        assert_eq!(help(&format!("{K}print(K(1) >= K(2))\n")), lt);
+        assert_eq!(help(&format!("{K}print([K(1)] >= [K(2)])\n")), lt);
+        assert_eq!(help(&format!("{P}print(P(1) > P(2))\n")), lt);
+        assert_eq!(help(&format!("{P}print((P(1), 1) < (P(2), 1))\n")), lt);
+        assert_eq!(help(&format!("{P}a = [P(1)]\na.sort()\n")), lt);
+        assert_eq!(help(&format!("{P}print(sorted([P(1)]))\n")), lt);
+        assert_eq!(help(&format!("{P}print(min([P(1)]).x)\n")), lt);
+        assert_eq!(help(&format!("{P}print(max(P(1), P(2)).x)\n")), lt);
+        assert_eq!(help(&format!("{P}a = [P(1)]\na.sort(key=p => p)\n")), lt);
+        assert_eq!(help(&format!("{P}print(min([1], key=v => P(v)))\n")), lt);
+        // クラスに関わらない誤りには付けない。
+        assert_eq!(help("print(sorted([{1}]))\n"), None);
+        assert_eq!(help(&format!("{K}print(K(1) < 1)\n")), None);
+        let is = Some(msg::is_help());
+        assert_eq!(help(&format!("{K}print(K(1) is 1)\n")), is);
+        assert_eq!(
+            errs(&format!("{K}{P}print(K(1) is P(1), K(1) is not K(2))\n")),
+            vec![msg::op_types("is", "K", Some("P"))]
+        );
+        let hash = Some(msg::class_hash_help());
+        let e = "class E:\n  def __init__(self):\n    self.v = 0\n  def __eq__(self, o):\n    return True\n";
+        assert_eq!(help(&format!("{e}d = {{(E(), 1): 2}}\n")), hash);
+        assert_eq!(help(&format!("{e}s: set[E] = set()\n")), hash);
+        assert_eq!(
+            errs(&format!("{e}d = {{(E(), 1): 2}}\n")),
+            vec![msg::unhashable("tuple[E, int]")]
+        );
+        // __eq__ と __hash__ があれば引ける。
+        assert_eq!(
+            errs(&format!(
+                "{e}  def __hash__(self):\n    return 1\ns = {{E()}}\n"
+            )),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn special_method_types() {
+        // other はそのクラス、戻り値は bool・int・str（判断5）。
+        let k = "class K:\n  def __init__(self):\n    self.v = 0\n";
+        assert_eq!(
+            errs(&format!(
+                "{k}  def __eq__(self, o: int):\n    return True\n"
+            )),
+            vec!["型が合いません：K と int"]
+        );
+        assert_eq!(
+            errs(&format!("{k}  def __lt__(self, o) -> int:\n    return 1\n")),
+            vec!["型が合いません：bool と int"]
+        );
+        assert_eq!(
+            errs(&format!("{k}  def __eq__(self, o):\n    return 1\n")),
+            vec!["型が合いません：bool と int"]
+        );
+        assert_eq!(
+            errs(&format!("{k}  def __str__(self):\n    return 1\n")),
+            vec!["型が合いません：str と int"]
+        );
+        assert_eq!(
+            errs(&format!("{k}  def __repr__(self):\n    return 1\n")),
+            vec!["型が合いません：str と int"]
+        );
+        // __eq__ の other のフィールドは、そのクラスのフィールド。
+        assert_eq!(
+            errs(&format!(
+                "{k}  def __eq__(self, o):\n    return self.v == o.w\nprint(K() == K())\n"
+            )),
+            vec![msg::no_attribute("K", "w")]
+        );
+        // 演算のメソッドの other と戻り値は、呼び出しで決まる。
+        has_types(
+            &format!(
+                "{k}  def __add__(self, o):\n    return self.v + o\n  def __sub__(self, o):\n    return K()\na = K() + 1.5\nb = K() - K()\n"
+            ),
+            &["a: float", "b: K"],
+        );
+        assert_eq!(
+            errs(&format!(
+                "{k}  def __add__(self, o):\n    return K()\na = K() - K()\n"
+            )),
+            vec![msg::op_types("-", "K", Some("K"))]
+        );
+        // 使う演算のメソッドの other が決まらなければ、そのクラスにする（判断9）。
+        assert_eq!(
+            errs(&format!(
+                "{k}  def __add__(self, o):\n    return self.v + o.v\nx = K()\nprint(1 + 2, x.v)\n"
+            )),
+            Vec::<String>::new()
+        );
+        // += は同じメソッドを呼んで入れ直す。
+        has_types(
+            &format!("{k}  def __mul__(self, n):\n    return K()\nx = K()\nx *= 3\n"),
+            &["x: K"],
+        );
+        assert_eq!(
+            errs(&format!(
+                "{k}  def __mul__(self, n):\n    return 1\nx = K()\nx *= 3\n"
+            )),
+            vec!["x は K の変数なので、int は入れられません"]
+        );
+    }
+
+    #[test]
+    fn comparisons_in_checked() {
+        use crate::sema::checked::{CmpImpl, OpImpl};
+        let src = format!(
+            "{K}  def __eq__(self, o):\n    return True\n  def __add__(self, o):\n    return o\na = K(1)\nb = a == a\nc = a > a\nd = a is a\ne = a + a\n"
+        );
+        let c = checked(&src);
+        let ops: Vec<&OpImpl> = c.main.ops.values().collect();
+        for want in [CmpImpl::Object, CmpImpl::Is] {
+            assert!(
+                ops.contains(&&OpImpl::Compare(vec![want])),
+                "{want:?} がない：{ops:?}"
+            );
+        }
+        let add = c.classes[0]
+            .specials
+            .iter()
+            .find(|(n, _)| n == "__add__")
+            .map(|(_, f)| *f)
+            .expect("__add__ を使う");
+        assert!(ops.contains(&&OpImpl::ClassBinary { func: add }));
     }
 
     #[test]

@@ -280,6 +280,19 @@ pub fn not_printable(ty: &str) -> String {
 pub fn printable_help() -> String {
     "表示するクラスには、__str__ か __repr__ を書きます".to_string()
 }
+/// クラスを含む型の `unhashable` のヒント。
+pub fn class_hash_help() -> String {
+    "__eq__ を書いたクラスと dataclass を辞書のキーや集合の要素にするには、__hash__ も書きます"
+        .to_string()
+}
+/// クラスの大小の比べ（`op_types`）と、並べられない並べ替え・sorted・min・max のヒント。
+pub fn class_lt_help() -> String {
+    "大小を比べるクラスには __lt__ を書きます。使えるのは <、>、並べ替え、min、max です".to_string()
+}
+/// `op_types("is", …)` のヒント。
+pub fn is_help() -> String {
+    "is は同じクラスのオブジェクトどうしにだけ使えます".to_string()
+}
 /// potto がパニックした（potto の不具合）。2行目に、パニックの文言と起きた場所。
 pub fn internal_panic(message: &str, location: Option<&str>) -> String {
     match location {

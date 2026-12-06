@@ -1,5 +1,6 @@
 //! 式の型。演算子と組み込み関数の規則もここに置く。
 
+use super::class::{contains_class, op_method};
 use super::iter::unpacked_elems;
 use super::{Access, Impl, IndexLit, Infer, Outcome, Rule, has_var};
 use crate::diag::Diagnostic;
@@ -152,13 +153,6 @@ impl Infer<'_> {
             let t = (self.expr(x), x.span);
             stages.push((*op, prev, t.clone()));
             prev = t;
-        }
-        if rest
-            .iter()
-            .any(|(op, _)| matches!(op, CmpOp::Is | CmpOp::IsNot))
-        {
-            self.error(msg::unsupported("is"), e.span);
-            return Type::Bool;
         }
         self.begin_compare(e.id, stages.len());
         for (i, (op, l, r)) in stages.into_iter().enumerate() {
@@ -628,6 +622,14 @@ impl Infer<'_> {
             // フィールドは、受け手の先頭が決まれば当てはめる（値の型は決まっていなくてよい）。
             Rule::Attr(name) => return self.attr_rule(name, args, span),
             Rule::SetAttr(name) => return self.set_attr_rule(name, args, span),
+            // 左がクラスの `+`・`-`・`*` は、右が決まっていなくても当てはめる（右はメソッドの other の型になる）。
+            Rule::Binary(op) | Rule::AugAssign(op) => {
+                if let Type::Class(c) = self.store.resolve(&args[0].0)
+                    && let Some(name) = op_method(*op)
+                {
+                    return self.class_binary(c, (*op, name), args, span);
+                }
+            }
             _ => {}
         }
         let heads: Vec<Type> = args.iter().map(|(t, _)| self.store.resolve(t)).collect();
@@ -643,8 +645,9 @@ impl Infer<'_> {
             Rule::AugAssign(op) => self.aug_rule(*op, args, &heads, span),
             Rule::Elem => self.elem_rule(args, &heads),
             Rule::Stage(op, i) => match self.stage_rule(*op, &heads[0], &heads[1], span) {
-                Some(c) => Outcome::Done(Type::Bool, Impl::Stage(*i, c)),
-                None => self.fail_op(cmp_symbol(*op), &heads[0], Some(&heads[1]), span),
+                Some(Some(c)) => Outcome::Done(Type::Bool, Impl::Stage(*i, c)),
+                Some(None) => Outcome::Wait,
+                None => self.fail_cmp(*op, &heads[0], &heads[1], span),
             },
             Rule::AndOr => {
                 let bool_only = heads[0] == Type::Bool;
@@ -682,6 +685,18 @@ impl Infer<'_> {
         Outcome::Fail(Diagnostic::error(message, span))
     }
 
+    /// 大小を比べられる型（int・float・bool・str、`__lt__` を書いたクラスと、それらのタプル・リスト・
+    /// 可変長タプル）。決まっていない部分は通す（呼ぶ側が、決まるまで待つ）。
+    pub(super) fn orderable(&self, t: &Type) -> bool {
+        match t {
+            Type::None | Type::Dict(..) | Type::Set(_) | Type::Func(..) | Type::Iter(_) => false,
+            Type::Class(c) => self.has_special(*c, "__lt__"),
+            Type::Tuple(items) => items.iter().all(|t| self.orderable(t)),
+            Type::List(t) | Type::VarTuple(t) => self.orderable(t),
+            Type::Var(_) | Type::Int | Type::Float | Type::Bool | Type::Str => true,
+        }
+    }
+
     /// 二項演算子（`Rule::Binary`）。l と r は先頭が決まった型。
     pub(super) fn binary_outcome(&mut self, op: BinOp, l: &Type, r: &Type, span: Span) -> Outcome {
         if let Some(out) = self.list_binary(op, l, r, span) {
@@ -702,13 +717,33 @@ impl Infer<'_> {
         Outcome::Fail(Diagnostic::error(msg::op_types(op, &l, r.as_deref()), span))
     }
 
-    /// 比較の1段。tuple・リスト・可変長タプル・辞書・集合同士は要素の型を単一化する。`in` の左辺は
-    /// 右辺の要素の型（決まった長さのタプルなら、どの要素の型とも）と単一化する。
-    fn stage_rule(&mut self, op: CmpOp, l: &Type, r: &Type, span: Span) -> Option<CmpImpl> {
+    /// 比較の1段に使えない型。クラスに関わる誤りにはヒントを付ける（class.rs の `cmp_help`）。
+    fn fail_cmp(&self, op: CmpOp, l: &Type, r: &Type, span: Span) -> Outcome {
+        let (x, y) = (self.display(l), self.display(r));
+        let mut d = Diagnostic::error(msg::op_types(cmp_symbol(op), &x, Some(&y)), span);
+        if let Some(h) = self.cmp_help(op, l, r) {
+            d = d.help(h);
+        }
+        Outcome::Fail(d)
+    }
+
+    /// 比較の1段。使えなければ None、まだ決められなければ Some(None)。tuple・リスト・可変長タプル・辞書・
+    /// 集合同士は要素の型を単一化する。`in` の左辺は右辺の要素の型（決まった長さのタプルなら、どの要素の型と
+    /// も）と単一化する。同じクラスどうしは `==`・`!=`・`is`・`is not` と、`__lt__` を書いたクラスの `<`・`>`
+    /// （判断6・7）。
+    fn stage_rule(&mut self, op: CmpOp, l: &Type, r: &Type, span: Span) -> Option<Option<CmpImpl>> {
+        let done = |c: CmpImpl| Some(Some(c));
+        if matches!(op, CmpOp::Is | CmpOp::IsNot) {
+            // `x is None` は Task 7。
+            return match (l, r) {
+                (Type::Class(a), Type::Class(b)) if a == b => done(CmpImpl::Is),
+                _ => None,
+            };
+        }
         if matches!(op, CmpOp::In | CmpOp::NotIn) {
             let negate = op == CmpOp::NotIn;
             let elems: Vec<Type> = match r {
-                Type::Str => return (*l == Type::Str).then_some(CmpImpl::StrIn { negate }),
+                Type::Str => return (*l == Type::Str).then_some(Some(CmpImpl::StrIn { negate })),
                 Type::List(e) | Type::VarTuple(e) | Type::Set(e) | Type::Iter(e) => {
                     vec![(**e).clone()]
                 }
@@ -719,10 +754,10 @@ impl Infer<'_> {
             for e in &elems {
                 self.store.unify(l, e, span).ok()?;
             }
-            return Some(CmpImpl::In { negate });
+            return done(CmpImpl::In { negate });
         }
         if let (Some(a), Some(b)) = (num(l), num(r)) {
-            return Some(if a == Num::Float || b == Num::Float {
+            return done(if a == Num::Float || b == Num::Float {
                 CmpImpl::Float
             } else if a == Num::Bool && b == Num::Bool {
                 CmpImpl::Bool
@@ -732,22 +767,45 @@ impl Infer<'_> {
         }
         let eq = matches!(op, CmpOp::Eq | CmpOp::Ne);
         match (l, r) {
-            (Type::Str, Type::Str) => Some(CmpImpl::Str),
-            (Type::None, Type::None) if eq => Some(CmpImpl::None),
-            (Type::Tuple(_), Type::Tuple(_)) => {
-                self.store.unify(l, r, span).ok()?;
-                (eq || orderable(&self.store.zonk(l))).then_some(CmpImpl::Tuple)
+            (Type::Str, Type::Str) => done(CmpImpl::Str),
+            (Type::None, Type::None) if eq => done(CmpImpl::None),
+            (Type::Class(a), Type::Class(b)) if a == b => {
+                let lt = matches!(op, CmpOp::Lt | CmpOp::Gt) && self.has_special(*a, "__lt__");
+                (eq || lt).then_some(Some(CmpImpl::Object))
             }
+            (Type::Tuple(_), Type::Tuple(_)) => self.seq_stage(op, l, r, span, CmpImpl::Tuple),
             (Type::List(_), Type::List(_)) | (Type::VarTuple(_), Type::VarTuple(_)) => {
-                self.store.unify(l, r, span).ok()?;
-                (eq || orderable(&self.store.zonk(l))).then_some(CmpImpl::Seq)
+                self.seq_stage(op, l, r, span, CmpImpl::Seq)
             }
             (Type::Dict(..), Type::Dict(..)) | (Type::Set(_), Type::Set(_)) if eq => {
                 self.store.unify(l, r, span).ok()?;
-                Some(CmpImpl::Unordered)
+                done(CmpImpl::Unordered)
             }
             _ => None,
         }
+    }
+
+    /// タプル・リスト・可変長タプルどうしの比較の1段（`stage_rule`）。要素の型を単一化する。大小の比べは、
+    /// 要素の型がすべて決まるまで待つ（後で決まる要素が、`__lt__` のないクラスかもしれない）。`<=` と `>=` は、
+    /// クラスを含むものに使えない（Python は、== でない最初の要素の `__le__` がなければ TypeError）。
+    fn seq_stage(
+        &mut self,
+        op: CmpOp,
+        l: &Type,
+        r: &Type,
+        span: Span,
+        imp: CmpImpl,
+    ) -> Option<Option<CmpImpl>> {
+        self.store.unify(l, r, span).ok()?;
+        if matches!(op, CmpOp::Eq | CmpOp::Ne) {
+            return Some(Some(imp));
+        }
+        let z = self.store.zonk(l);
+        if has_var(&z) {
+            return Some(None);
+        }
+        let le = matches!(op, CmpOp::Le | CmpOp::Ge);
+        (self.orderable(&z) && !(le && contains_class(&z))).then_some(Some(imp))
     }
 
     /// 添字。代入の左辺（`Access::Store`）は str とタプルにできない。`del`（`Access::Del`）は
@@ -867,11 +925,15 @@ impl Infer<'_> {
                 _ => self.fail_op(b.name(), a, Some(&heads[1]), span),
             },
             Builtin::Min | Builtin::Max => {
-                if orderable(&self.store.zonk(a)) {
+                let z = self.store.zonk(a);
+                if has_var(&z) {
+                    // 後で決まる要素が、`__lt__` のないクラスかもしれない。
+                    Outcome::Wait
+                } else if self.orderable(&z) {
                     let c = if b == Builtin::Min { C::Min } else { C::Max };
                     done(a.clone(), c)
                 } else {
-                    self.fail_op(b.name(), a, None, span)
+                    self.fail_order(b.name(), a, &z, span)
                 }
             }
             // 引数は繰り返すものと要素の型。bool は int として足す。
@@ -935,23 +997,6 @@ fn num(t: &Type) -> Option<Num> {
 
 pub(super) fn int_like(t: &Type) -> bool {
     matches!(t, Type::Int | Type::Bool)
-}
-
-/// 大小を比べられる型（int・float・bool・str と、それらのタプル・リスト・可変長タプル）。
-/// 決まっていない部分は通す。
-pub(super) fn orderable(t: &Type) -> bool {
-    match t {
-        // クラスは Task 5 で、__lt__ で決める。
-        Type::None
-        | Type::Dict(..)
-        | Type::Set(_)
-        | Type::Func(..)
-        | Type::Iter(_)
-        | Type::Class(_) => false,
-        Type::Tuple(items) => items.iter().all(orderable),
-        Type::List(t) | Type::VarTuple(t) => orderable(t),
-        Type::Var(_) | Type::Int | Type::Float | Type::Bool | Type::Str => true,
-    }
 }
 
 /// 添字に書いた整数リテラル（負も可）。

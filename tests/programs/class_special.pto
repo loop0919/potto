@@ -1,0 +1,146 @@
+# expect: python
+# 比べと特殊メソッド。__lt__ での並べ替え・min・max・< と >、__eq__ と __hash__、同じオブジェクトかどうかの
+# 比べ（__eq__ のないクラスと is）、+・-・* のメソッド。表示するのはフィールドの値と真偽だけ。
+
+
+class K:
+    def __init__(self, v, tag):
+        self.v = v
+        self.tag = tag
+
+    def __lt__(self, o):
+        return self.v < o.v
+
+
+def tags(ks):
+    return "".join([k.tag for k in ks])
+
+
+# 同じ大きさの要素は元の順（reverse=True でも）。
+ks = [K(3, "a"), K(1, "b"), K(3, "c"), K(2, "d"), K(1, "e")]
+print(tags(sorted(ks)), tags(sorted(ks, reverse=True)))
+ks.sort()
+print(tags(ks))
+ks.sort(reverse=True)
+print(tags(ks))
+# min と max は、同じ大きさなら最初の要素。
+ms = [K(2, "a"), K(1, "b"), K(1, "c"), K(2, "d")]
+print(min(ms).tag, max(ms).tag)
+print(min(ms[0], ms[3]).tag, max(ms[0], ms[3]).tag, max(ms[1], ms[0], ms[3]).tag)
+print(K(1, "x") < K(2, "y"), K(1, "x") > K(2, "y"), K(2, "x") > K(1, "y"), K(1, "x") < K(1, "y"))
+print(K(1, "x") < K(2, "y") < K(3, "z"), K(3, "x") > K(2, "y") > K(2, "z"))
+
+# __lt__ では同じ大きさで、== でない（同じオブジェクトでない）2つ。タプルとリストは、== でない最初の要素で決まる。
+u = K(5, "u")
+v = K(5, "v")
+print(u < v, u > v, (u, 1) < (v, 2), (u, 1) > (v, 2), (u, 1) < (u, 2), (u, 2) > (u, 1))
+print([u] < [v], [u] > [v], [u, v] < [u, K(6, "w")], [u, v] > [u], (u, 1) == (u, 1), (u, 1) == (v, 1))
+ps = [(K(2, "a"), 1), (K(1, "b"), 2), (K(2, "c"), 0), (K(1, "d"), 1)]
+ps.sort()
+print([(k.tag, n) for k, n in ps])
+print(min(ps)[0].tag, max(ps)[0].tag, sorted(ps, reverse=True)[0][0].tag)
+
+
+# __eq__ と __hash__ を書いたクラスは、辞書のキーと集合の要素にできる。
+class E:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+    def __eq__(self, o):
+        return self.x == o.x and self.y == o.y
+
+    def __hash__(self):
+        return self.x * 31 + self.y
+
+
+d = {E(1, 2): "a", E(3, 4): "b"}
+d[E(1, 2)] = "c"
+print(len(d), d[E(1, 2)], d[E(3, 4)], E(3, 4) in d, E(5, 6) in d)
+s = {E(1, 1), E(1, 1), E(2, 2)}
+s.add(E(2, 2))
+print(len(s), E(2, 2) in s, E(2, 3) not in s)
+es = [E(1, 1), E(2, 2), E(1, 1)]
+print(E(2, 2) in es, E(3, 3) in es, es.count(E(1, 1)), es.index(E(2, 2)))
+print(E(1, 1) == E(1, 1), E(1, 1) != E(1, 1), E(1, 1) != E(1, 2))
+es.remove(E(1, 1))
+print([(e.x, e.y) for e in es])
+print([E(1, 1), E(2, 2)] == [E(1, 1), E(2, 2)], [E(1, 1)] == [E(1, 2)], (E(1, 1), 1) == (E(1, 1), 1))
+print([E(1, 1)] != [E(1, 1)], {E(1, 1): 1} == {E(1, 1): 1})
+
+
+# __eq__ がいつも False でも、コンテナは同じオブジェクトを先に等しいとする（Python と同じ）。
+class N:
+    def __init__(self, v):
+        self.v = v
+
+    def __eq__(self, o):
+        return False
+
+
+a = N(1)
+print(a == a, a != a, [a].count(a), a in [a], [a].index(a), [a] == [a], (a,) == (a,))
+na = [N(1), a, N(2)]
+na.remove(a)
+print(len(na), na[0].v, na[1].v, N(1) in na, na.count(na[1]))
+
+
+# __eq__ のないクラスの == は、同じオブジェクトかどうか。辞書と集合も同じオブジェクトかどうかで引く。
+class P:
+    def __init__(self, x):
+        self.x = x
+
+
+p = P(1)
+q = P(1)
+r = p
+print(p == q, p == r, p != q, p is r, p is q, p is not q, p is not r)
+seen = {p: "p", q: "q"}
+seen[r] = "r"
+print(len(seen), seen[p], seen[q], P(1) in seen, q in seen)
+ids = {p, q, r}
+print(len(ids), p in ids, P(1) in ids)
+
+
+# +・-・*。v += w は v = v + w と同じで、v の元のオブジェクトは変わらない。
+class V:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+    def __add__(self, o):
+        return V(self.x + o.x, self.y + o.y)
+
+    def __sub__(self, o):
+        return V(self.x - o.x, self.y - o.y)
+
+    def __mul__(self, k):
+        return V(self.x * k, self.y * k)
+
+
+v1 = V(1, 2)
+w1 = V(10, 20)
+z = v1 + w1 * 2 - V(1, 1)
+print(z.x, z.y)
+old = v1
+v1 += w1
+print(v1.x, v1.y, old.x, old.y, v1 is old)
+v1 -= V(1, 1)
+v1 *= 3
+print(v1.x, v1.y, old.x, old.y)
+vs = [V(1, 1), V(2, 2)]
+first = vs[0]
+vs[0] += vs[1]
+print(vs[0].x, vs[0].y, first.x, first.y)
+
+
+class H:
+    def __init__(self):
+        self.v = V(0, 0)
+
+
+h = H()
+before = h.v
+h.v += V(1, 2)
+h.v *= 2
+print(h.v.x, h.v.y, before.x, before.y)

@@ -7,13 +7,17 @@
 //! - メソッドは関数 `f_P_m_番号(受け手, 引数...)`。受け手を先に、引数を左から評価する。
 //! - フィールドの読み出しは `(受け手)->a_x`。代入は Python と同じく値、受け手の順に評価する。
 //!   `x.f op= v` は受け手を1回だけ評価し、読み出し、v、書き込みの順（添字の `a[i] op= v` と同じ）。
-//! - この段階の `pt_eq` は、同じオブジェクトかどうか（`in`・`count` などのコンテナの `==` が使う）。`pt_repr` は
-//!   Python の object.__repr__ と同じ形（`<__main__.P object at 0x…>`。実行時エラーの文言にだけ出る）。
+//! - つなぎ（runtime/object.hpp が ADL で呼ぶ）：`pt_eq` は `__eq__`、なければ同じオブジェクトかどうか。
+//!   `pt_hash` は辞書のキーや集合の要素にできるクラスだけで、`__hash__`、なければオブジェクトの id。`pt_lt` は
+//!   `__lt__` を書いたクラスだけ。`pt_repr` は Python の object.__repr__ と同じ形（`<__main__.P object at 0x…>`。
+//!   実行時エラーの文言にだけ出る）。
+//! - 左がクラスの `+`・`-`・`*` は、そのメソッドの呼び出し `f_P___add___番号(左, 右)`。
 
 use super::Gen;
 use super::expr::Use;
 use super::names::{class_struct, ctor_name, field_name, str_lit};
 use crate::sema::checked::{ClassInfo, OpImpl};
+use crate::sema::types::Type;
 use crate::syntax::ast::*;
 
 impl<'a> Gen<'a> {
@@ -44,20 +48,58 @@ impl<'a> Gen<'a> {
     }
 
     /// 使うクラスのつなぎ（頭と本体）。ランタイムが ADL で呼ぶ（runtime/object.hpp）。
-    /// - `pt_eq`：この段階では、同じオブジェクトかどうか（`in`・`count` などのコンテナの `==` が使う）。
+    /// - `pt_eq`：`__eq__` を呼ぶ。なければ同じオブジェクトかどうか。コンテナの `==`・`in`・`count` は、同じ
+    ///   オブジェクトなら呼ばずに等しいとする（runtime/object.hpp）。
+    /// - `pt_hash`：辞書のキーや集合の要素にできるクラス（`__hash__` を書いたか、`__eq__` を書いていない）だけ。
+    ///   `__hash__` の値か、オブジェクトの id のハッシュ。
+    /// - `pt_lt`：`__lt__` を書いたクラスだけ。
     /// - `pt_repr`：Python の object.__repr__ と同じ形（`repr_hook`）。表示はできないので、実行時エラーの文言
     ///   （`a.index(x)`・`a.remove(x)` の x）にだけ出る。
+    ///
+    /// 書いた特殊メソッドを生成しないのは、使うコードから届かず、生成するコードの型にだけ出てくるクラスである
+    /// （そのオブジェクトは作られず、何も指さないハンドルだけが届く）。そのつなぎは、何も指さないハンドルを
+    /// 使ったときと同じく止まる。
     fn hooks(&self) -> Vec<(String, String)> {
+        let unset = |params: &str| format!("{params}pt::fail(pt::msg::unset_object);");
         let mut out = Vec::new();
         for (i, c) in self.checked.classes.iter().enumerate() {
             if !c.used {
                 continue;
             }
             let h = self.handle(i);
-            out.push((
-                format!("bool pt_eq(const {h}& a, const {h}& b)"),
-                "return a.same(b);".to_string(),
-            ));
+            let wrote = |name: &str| {
+                self.checked.res.classes[i]
+                    .methods
+                    .iter()
+                    .any(|(n, _)| n == name)
+            };
+            let call = |name: &str| {
+                c.specials
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, f)| self.function_name(*f))
+            };
+            let eq = match call("__eq__") {
+                Some(f) => format!("return {f}(a, b);"),
+                None if wrote("__eq__") => unset("(void)a; (void)b; "),
+                None => "return a.same(b);".to_string(),
+            };
+            out.push((format!("bool pt_eq(const {h}& a, const {h}& b)"), eq));
+            if wrote("__hash__") || !wrote("__eq__") {
+                let hash = match call("__hash__") {
+                    Some(f) => format!("return pt::hash(pt::i64{{{f}(x)}});"),
+                    None if wrote("__hash__") => unset("(void)x; "),
+                    None => "return pt::hash(static_cast<pt::i64>(x.id()));".to_string(),
+                };
+                out.push((format!("pt::u64 pt_hash(const {h}& x)"), hash));
+            }
+            if wrote("__lt__") {
+                let lt = match call("__lt__") {
+                    Some(f) => format!("return {f}(a, b);"),
+                    None => unset("(void)a; (void)b; "),
+                };
+                out.push((format!("bool pt_lt(const {h}& a, const {h}& b)"), lt));
+            }
             out.push((format!("pt::Str pt_repr(const {h}& x)"), self.repr_hook(i)));
         }
         out
@@ -224,7 +266,9 @@ impl<'a> Gen<'a> {
         (base, name): (&Expr, &Ident),
         value: &Expr,
     ) {
-        let has_call = self.calls_user(base) || self.calls_user(value);
+        let has_call = self.calls_user(base)
+            || self.calls_user(value)
+            || matches!(imp, OpImpl::ClassBinary { .. });
         let obj = self.reusable(base, has_call);
         let field = format!("({obj})->{}", field_name(&name.name));
         let ty = self.ty(target);
@@ -245,7 +289,37 @@ impl<'a> Gen<'a> {
             t
         };
         let v = self.expr(value);
-        let code = super::expr::binary_code(imp, ty, self.ty(value), cur, v);
+        let code = self.binary_op(imp, ty, self.ty(value), cur, v);
         self.line(&format!("{field} = {code};"));
+    }
+
+    /// 二項演算子の C++ の式（expr.rs の `binary_code`）。左がクラスの `+`・`-`・`*` は、そのメソッドの呼び出し。
+    /// x と y は評価済みか単純な、値を読む式。
+    pub(super) fn binary_op(
+        &self,
+        imp: &OpImpl,
+        ta: &Type,
+        tb: &Type,
+        x: String,
+        y: String,
+    ) -> String {
+        match imp {
+            OpImpl::ClassBinary { func } => format!("{}({x}, {y})", self.function_name(*func)),
+            _ => super::expr::binary_code(imp, ta, tb, x, y),
+        }
+    }
+
+    /// 型 t に、利用者の特殊メソッド（`__init__` 以外）を持つクラスがあるか（`calls_user` が使う）。
+    pub(super) fn has_specials(&self, t: &Type) -> bool {
+        match t {
+            Type::Class(c) => !self.checked.classes[*c].specials.is_empty(),
+            Type::Tuple(items) => items.iter().any(|t| self.has_specials(t)),
+            Type::List(t) | Type::Set(t) | Type::VarTuple(t) | Type::Iter(t) => {
+                self.has_specials(t)
+            }
+            Type::Dict(k, v) => self.has_specials(k) || self.has_specials(v),
+            Type::Func(ps, r) => ps.iter().any(|t| self.has_specials(t)) || self.has_specials(r),
+            Type::Var(_) | Type::Int | Type::Float | Type::Bool | Type::Str | Type::None => false,
+        }
     }
 }

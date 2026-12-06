@@ -1,0 +1,10 @@
+class K:
+    def __init__(self, v):
+        self.v = v
+
+    def __lt__(self, o):
+        return self.v < o.v
+
+
+print(K(1) < K(2))
+print(K(1) <= K(2))

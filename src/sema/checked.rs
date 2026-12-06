@@ -221,6 +221,11 @@ pub enum OpImpl {
     Construct {
         class: usize,
     },
+    /// 左がクラスの `+`・`-`・`*`（`+=` などの文の id にも入る）。`func` は、左のクラスの `__add__`・`__sub__`・
+    /// `__mul__` の `Checked::functions` の番号。引数は左、右の順（右は other の型）。
+    ClassBinary {
+        func: usize,
+    },
 }
 
 /// 集合の演算。結果の順は判断6（`|` は左の順の後に右にだけある要素、`&` と `-` は左の順、`^` は
@@ -357,6 +362,11 @@ pub enum CmpImpl {
     In {
         negate: bool,
     },
+    /// 同じクラスのオブジェクトどうしの `==`・`!=`・`<`・`>`（`pt_eq`・`pt_lt`）。`<` と `>` は、クラスに `__lt__`
+    /// があるときだけ。
+    Object,
+    /// 同じクラスのオブジェクトどうしの `is`・`is not`（同じオブジェクトか）。
+    Is,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

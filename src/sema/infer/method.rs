@@ -14,7 +14,7 @@
 //! - `extend` は引数の型の先頭が決まるまで待つ。`sort` の値（None）はすぐに決め、要素（`key=` が
 //!   あれば key の戻り値）を並べられるかだけを、その型がすべて決まるまで待つ（`Rule::Sortable`）。
 
-use super::expr::{Allow, CallArgs, int_like, orderable};
+use super::expr::{Allow, CallArgs, int_like};
 use super::iter::GenPlace;
 use super::{Impl, Infer, Outcome, Rule, has_var};
 use crate::diag::Diagnostic;
@@ -137,11 +137,10 @@ impl Infer<'_> {
         let ordered = self.store.zonk(&ordered);
         if has_var(&ordered) {
             Outcome::Wait
-        } else if orderable(&ordered) {
+        } else if self.orderable(&ordered) {
             Outcome::Done(Type::None, Impl::None)
         } else {
-            let shown = self.display(shown);
-            Outcome::Fail(Diagnostic::error(msg::op_types("sort", &shown, None), span))
+            self.fail_order("sort", shown, &ordered, span)
         }
     }
 

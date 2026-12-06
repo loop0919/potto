@@ -555,7 +555,7 @@ impl<'a> Infer<'a> {
     }
 
     /// 保留した制約を解く。`only` があれば、そのコードの制約だけを解く。
-    /// 進まなくなったら、次のうち最初に進むものを1つして、また解き直す（4 は `only` が None の
+    /// 進まなくなったら、次のうち最初に進むものを1つして、また解き直す（4 と 5 は `only` が None の
     /// ときだけ）。2 から 4 は、生成するコード（`Slot::report_unresolved`）のものだけ。
     /// 1. 解けるものをすべて解く（`solve_round`）。
     /// 2. 最後まで到達できる関数の戻り値の型を確かめる。決まっていて None でなければ誤り、
@@ -565,6 +565,7 @@ impl<'a> Infer<'a> {
     ///    `len` は str）にする。ただし、どれも決まっていない算術の演算の結果が float に決まって
     ///    いれば float にする。分解する値はタプルにする（`default_round`）。
     /// 4. 空のリテラルの要素の型を int にする（`elem_default_round`）。
+    /// 5. 使う演算のメソッドの other の型を、そのクラスにする（class.rs の `special_other_round`。判断9）。
     ///
     /// 通らないもの（Python では通る）：空のままのリストの要素の演算の結果を、本体でそれを float に
     /// する関数に渡す。`x = []` が空のままで、`f(n)` が `n + 1.5` を返すとき、
@@ -577,6 +578,7 @@ impl<'a> Infer<'a> {
             if self.fall_off_round(only)
                 || self.default_round(only)
                 || (only.is_none() && self.elem_default_round())
+                || (only.is_none() && self.special_other_round())
             {
                 continue;
             }

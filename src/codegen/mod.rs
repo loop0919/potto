@@ -302,6 +302,9 @@ impl<'a> Gen<'a> {
     /// 関数の値の呼び出し（`f(x)`）と、関数の値を渡す呼び出し（`map(f, a)`・`min(a, key=f)` など。
     /// 渡した関数を呼ぶ）も、def した関数の呼び出しと同じに数える。
     /// 中身を変えないメソッド（`a.count(x)`）は数えないが、その受け手と引数の中は見る。
+    /// 利用者の特殊メソッド（`__init__` 以外）を持つクラスを含む型の値を受け取る比べ・演算・組み込み関数・
+    /// メソッド・辞書の添字・辞書と集合を作る式も、その特殊メソッドを呼びうるので数える（`a.count(x)` も、
+    /// x がそのクラスなら数える）。
     /// 中の式は `ast::children` でたどる（無名関数の本体の中の呼び出しも数える。数えすぎるのは
     /// 安全な側の誤り）。式ごとに結果を覚える。seq は入れ子の式の段ごとに呼ぶので、覚えないと、長い式
     /// （`1+1+…+1`）で式の大きさの2乗の時間がかかる。
@@ -324,12 +327,48 @@ impl<'a> Gen<'a> {
                     let x = expr::arg_expr(a);
                     matches!(self.body.expr_types.get(&x.id), Some(Type::Func(..)))
                 });
-                user || changes || passes_func
+                user || changes || passes_func || self.passes_specials(e)
             }
+            // 左がクラスの `+`・`-`・`*` は、そのメソッドの呼び出し。
+            ExprKind::Binary(..) => {
+                matches!(self.body.ops.get(&e.id), Some(OpImpl::ClassBinary { .. }))
+                    || self.passes_specials(e)
+            }
+            ExprKind::Compare(..) | ExprKind::FString(_) => self.passes_specials(e),
+            ExprKind::Subscript(_, index) => {
+                matches!(self.body.ops.get(&e.id), Some(OpImpl::DictIndex))
+                    && self.typed_specials(index)
+            }
+            ExprKind::Dict(_)
+            | ExprKind::Set(_)
+            | ExprKind::SetComp { .. }
+            | ExprKind::DictComp { .. } => self.typed_specials(e),
             _ => false,
         };
         children(e, &mut |x| found |= self.calls_user(x));
         self.user_calls.borrow_mut().insert(e.id, found);
         found
+    }
+
+    /// e の直下の式（メソッドの呼び出しの受け手も）の型に、利用者の特殊メソッドを持つクラスがあるか。
+    fn passes_specials(&self, e: &Expr) -> bool {
+        let mut found = false;
+        children(e, &mut |x| {
+            let x = match &x.kind {
+                // メソッドの呼び出しの関数の位置（`a.count`）には型がない。受け手を見る。
+                ExprKind::Attribute(base, _) if !self.body.expr_types.contains_key(&x.id) => base,
+                _ => x,
+            };
+            found |= self.typed_specials(x);
+        });
+        found
+    }
+
+    /// 式 x の型に、利用者の特殊メソッドを持つクラスがあるか（class.rs の `has_specials`）。
+    fn typed_specials(&self, x: &Expr) -> bool {
+        self.body
+            .expr_types
+            .get(&x.id)
+            .is_some_and(|t| self.has_specials(t))
     }
 }

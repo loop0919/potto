@@ -299,7 +299,7 @@ impl<'a> Gen<'a> {
         let (ta, tb) = (self.ty(a), self.ty(b));
         let (pre, codes) = self.seq(&[(a, Use::Once), (b, Use::Once)]);
         let [x, y]: [String; 2] = codes.try_into().expect("値は2つ");
-        wrap(pre, binary_code(imp, ta, tb, x, y))
+        wrap(pre, self.binary_op(imp, ta, tb, x, y))
     }
 
     /// `and`・`or`。bool 同士なら && と ||。ほかは Python と同じく、左辺の値か右辺の値を返す。
@@ -417,6 +417,19 @@ impl<'a> Gen<'a> {
                 format!("({r}.find({l}) {sym} pt::Str::npos)")
             }
             CmpImpl::In { negate } => self.contains(l, r, re, negate),
+            // == には同じオブジェクトかの近道を入れない（`a == a` も __eq__ の結果。Python と同じ）。
+            CmpImpl::Object => match op {
+                CmpOp::Eq => format!("pt_eq({l}, {r})"),
+                CmpOp::Ne => format!("(!pt_eq({l}, {r}))"),
+                CmpOp::Lt => format!("pt_lt({l}, {r})"),
+                // Python は __gt__ がなければ、右の __lt__ を左を引数にして呼ぶ。
+                CmpOp::Gt => format!("pt_lt({r}, {l})"),
+                _ => unreachable!("オブジェクトの <= と >= は型検査が断った"),
+            },
+            CmpImpl::Is => {
+                let not = if op == CmpOp::IsNot { "!" } else { "" };
+                format!("({not}({l}).same({r}))")
+            }
         }
     }
 

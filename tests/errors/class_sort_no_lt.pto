@@ -1,0 +1,7 @@
+class P:
+    def __init__(self, v):
+        self.v = v
+
+
+ps = [P(2), P(1)]
+ps.sort()

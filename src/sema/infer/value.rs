@@ -17,7 +17,7 @@
 //! - 上の検査で何も見つからなければ、念のため、生成するコードの式の型の中の `Func`（コンテナの要素と
 //!   `Func` の戻り値）も確かめる（`a = []` の要素を、後で関数として呼んだ場合など）。
 
-use super::expr::{Allow, CallArgs, int_like, orderable};
+use super::expr::{Allow, CallArgs, int_like};
 use super::{Impl, Infer, Outcome, Rule, has_var};
 use crate::diag::{Diagnostic, Severity, has_errors};
 use crate::msg;
@@ -198,8 +198,8 @@ impl Infer<'_> {
                         if has_var(&z) {
                             return Outcome::Wait;
                         }
-                        if !orderable(&z) {
-                            return self.fail_op(b.name(), head, None, span);
+                        if !self.orderable(&z) {
+                            return self.fail_order(b.name(), head, &z, span);
                         }
                         match b {
                             Builtin::Sorted => done(Type::list(elem), C::Sorted),

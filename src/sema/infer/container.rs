@@ -110,11 +110,11 @@ impl Infer<'_> {
     /// その場で確かめる。使えなければ診断を出し、代わりに毒の型を返す（`d: dict[list[int], int] = {}`
     /// の `{}` のキーの規則が、同じ誤りに診断を重ねないように）。
     pub(super) fn hashable_ann(&mut self, t: Type, span: Span) -> Type {
-        match hashable(&t) {
+        match self.hash_ok(&t) {
             Some(true) => t,
             Some(false) => {
-                let message = msg::unhashable(&self.display(&t));
-                self.error(message, span);
+                let d = self.unhashable_diag(&t, span);
+                self.diags.push(d);
                 self.poison()
             }
             None => {
@@ -127,14 +127,42 @@ impl Infer<'_> {
     /// `Rule::Hashable`。使えない型の診断は、その型が決まった場所（なければ作った場所）に出す。
     pub(super) fn hashable_rule(&mut self, t: &Type, span: Span) -> Outcome {
         let z = self.store.zonk(t);
-        match hashable(&z) {
+        match self.hash_ok(&z) {
             Some(true) => Outcome::Done(Type::None, Impl::None),
             None => Outcome::Wait,
             Some(false) => {
-                let message = msg::unhashable(&self.display(&z));
                 let at = self.store.origin(t).unwrap_or(span);
-                Outcome::Fail(Diagnostic::error(message, at))
+                Outcome::Fail(self.unhashable_diag(&z, at))
             }
+        }
+    }
+
+    /// ハッシュできる型（int・str・bool、辞書のキーや集合の要素にできるクラス（class.rs の
+    /// `class_hashable`）と、それらのタプル・可変長タプル）なら Some(true)、できなければ Some(false)。
+    /// 決まっていない部分があって、まだわからなければ None。
+    fn hash_ok(&self, t: &Type) -> Option<bool> {
+        match t {
+            Type::Int | Type::Str | Type::Bool => Some(true),
+            Type::Class(c) => Some(self.class_hashable(*c)),
+            Type::Var(_) => None,
+            Type::VarTuple(t) => self.hash_ok(t),
+            Type::Tuple(items) => {
+                let each: Vec<Option<bool>> = items.iter().map(|t| self.hash_ok(t)).collect();
+                if each.contains(&Some(false)) {
+                    Some(false)
+                } else if each.contains(&None) {
+                    None
+                } else {
+                    Some(true)
+                }
+            }
+            Type::Float
+            | Type::None
+            | Type::List(_)
+            | Type::Dict(..)
+            | Type::Set(_)
+            | Type::Func(..)
+            | Type::Iter(_) => Some(false),
         }
     }
 
@@ -303,34 +331,5 @@ impl Infer<'_> {
                 self.unsupported("この del", t.span);
             }
         }
-    }
-}
-
-/// ハッシュできる型（int・str・bool と、それらのタプル・可変長タプル）なら Some(true)、できなければ
-/// Some(false)。決まっていない部分があって、まだわからなければ None。
-fn hashable(t: &Type) -> Option<bool> {
-    match t {
-        Type::Int | Type::Str | Type::Bool => Some(true),
-        Type::Var(_) => None,
-        Type::VarTuple(t) => hashable(t),
-        Type::Tuple(items) => {
-            let each: Vec<Option<bool>> = items.iter().map(hashable).collect();
-            if each.contains(&Some(false)) {
-                Some(false)
-            } else if each.contains(&None) {
-                None
-            } else {
-                Some(true)
-            }
-        }
-        // クラスは Task 5 で、__hash__ と __eq__ で決める。
-        Type::Float
-        | Type::None
-        | Type::List(_)
-        | Type::Dict(..)
-        | Type::Set(_)
-        | Type::Func(..)
-        | Type::Iter(_)
-        | Type::Class(_) => Some(false),
     }
 }

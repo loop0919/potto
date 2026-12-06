@@ -26,7 +26,6 @@
 //!   繰り返しの値と同じく誤りにする（文言は、置ける場所を引数とだけ言う `genexp_value`）。ほかの場所は
 //!   `unsupported("ここでのジェネレータ式")` にし、中はたどらない（1つの誤りに診断は1つ）。
 
-use super::expr::orderable;
 use super::{Impl, Infer, Outcome, Rule, has_var};
 use crate::diag::{Diagnostic, Severity};
 use crate::msg;
@@ -456,10 +455,10 @@ impl Infer<'_> {
         let elem = self.store.zonk(&args[1].0);
         if has_var(&elem) {
             Outcome::Wait
-        } else if orderable(&elem) {
+        } else if self.orderable(&elem) {
             Outcome::Done(Type::None, Impl::None)
         } else {
-            self.fail_op(b.name(), iterable, None, span)
+            self.fail_order(b.name(), iterable, &elem, span)
         }
     }
 
