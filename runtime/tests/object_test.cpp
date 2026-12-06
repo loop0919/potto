@@ -67,6 +67,30 @@ inline pt::Str pt_repr(const pt::Obj<Ring>& x) {
 }
 inline pt::Str pt_str(const pt::Obj<Ring>& x) { return pt_repr(x); }
 
+// 利用者の __repr__ が、自分を入れた入れ物を repr する。kind で、どの入れ物かを選ぶ。
+struct Back {
+  i64 kind;
+};
+static pt::List<pt::Obj<Back>> back_list;
+static pt::Dict<i64, pt::Obj<Back>> back_dict;
+static pt::Set<pt::Obj<Back>> back_set;
+static pt::VTuple<pt::Obj<Back>> back_tuple;
+inline pt::Str pt_repr(const pt::Obj<Back>& b) {
+  switch (b->kind) {
+    case 0:
+      return "L" + pt::repr(back_list);
+    case 1:
+      return "D" + pt::repr(back_dict);
+    case 2:
+      return "S" + pt::repr(back_set);
+    default:
+      return "T" + pt::repr(back_tuple);
+  }
+}
+inline pt::Str pt_str(const pt::Obj<Back>& b) { return pt_repr(b); }
+inline bool pt_eq(const pt::Obj<Back>& a, const pt::Obj<Back>& b) { return a.same(b); }
+inline pt::u64 pt_hash(const pt::Obj<Back>& b) { return pt::hash(static_cast<i64>(b.id() >> 4)); }
+
 // 壊されたときに数える。
 static int destroyed = 0;
 struct Tracker {
@@ -161,6 +185,41 @@ static void printing() {
   r->xs = pt::List<pt::Obj<Ring>>{};  // 循環を切る（参照カウントで消えるように）
 }
 
+// 利用者の __repr__ から、repr の途中の同じ入れ物に戻る。Python の Py_ReprEnter と同じく、リストは [...]、辞書は
+// {...}、集合は set(...)、タプルは (...) にする。終われば忘れる。
+static void recursive_containers() {
+  static_assert(!pt::detail::ReachesUser<pt::List<i64>>::value);
+  static_assert(!pt::detail::ReachesUser<pt::Dict<Str, std::tuple<i64, pt::List<Str>>>>::value);
+  static_assert(pt::detail::ReachesUser<pt::Dict<i64, std::tuple<i64, pt::List<pt::Obj<P>>>>>::value);
+  static_assert(pt::detail::ReachesUser<pt::Set<V>>::value);
+  static_assert(pt::detail::ReachesUser<pt::VTuple<pt::List<pt::Obj<P>>>>::value);
+  auto l = pt::Obj<Back>::make(i64{0});
+  back_list = pt::List<pt::Obj<Back>>{l};
+  CHECK(pt::to_str(back_list) == "[L[...]]");
+  back_list.append(l);
+  CHECK(pt::to_str(pt::List<pt::List<pt::Obj<Back>>>{back_list}) == "[[L[...], L[...]]]");
+  CHECK(pt::repr(l) == "L[L[...], L[...]]");
+  auto d = pt::Obj<Back>::make(i64{1});
+  back_dict.set(1, d);
+  CHECK(pt::to_str(back_dict) == "{1: D{...}}");
+  auto s = pt::Obj<Back>::make(i64{2});
+  back_set.add(s);
+  CHECK(pt::to_str(back_set) == "{Sset(...)}");
+  auto t = pt::Obj<Back>::make(i64{3});
+  back_tuple = pt::to_vtuple(pt::List<pt::Obj<Back>>{t, t});
+  CHECK(pt::to_str(back_tuple) == "(T(...), T(...))");
+  CHECK(pt::to_str(std::tuple{back_tuple, i64{1}}) == "((T(...), T(...)), 1)");
+  CHECK(pt::detail::repr_busy.empty());
+  // 循環を切る。
+  back_list = pt::List<pt::Obj<Back>>{};
+  back_dict = pt::Dict<i64, pt::Obj<Back>>{};
+  back_set = pt::Set<pt::Obj<Back>>{};
+  back_tuple = pt::VTuple<pt::Obj<Back>>{};
+  // 空の入れ物は、repr の途中かどうかを見ない（Python と同じ）。
+  CHECK(pt::to_str(back_list) == "[]" && pt::to_str(back_tuple) == "()");
+  CHECK(pt::to_str(back_dict) == "{}" && pt::to_str(back_set) == "set()");
+}
+
 static void keys_and_search() {
   auto a = pt::Obj<P>::make(1);
   pt::Dict<pt::Obj<P>, i64> d;
@@ -197,6 +256,7 @@ int main() {
   handle();
   lifetime();
   printing();
+  recursive_containers();
   keys_and_search();
   ordering();
   if (failures != 0) {

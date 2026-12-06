@@ -190,6 +190,8 @@ class List {
     for (i64 k = 1; k < n; ++k)
       for (std::size_t j = 0; j < m; ++j) v().push_back(v()[j]);
   }
+  // 指しているリストの番号（同じリストなら同じ）。repr の途中かどうか（pt::ReprGuard）を覚えるのに使う。
+  u64 id() const noexcept { return static_cast<u64>(reinterpret_cast<std::uintptr_t>(box_)); }
 
  private:
   detail::ListBox<T>* box_;
@@ -251,6 +253,8 @@ class VTuple {
   friend VTuple operator+(const VTuple& a, const VTuple& b) { return VTuple(a.l_ + b.l_); }
   friend bool operator==(const VTuple& a, const VTuple& b) { return a.l_ == b.l_; }
   friend auto operator<=>(const VTuple& a, const VTuple& b) { return a.l_ <=> b.l_; }
+  // 指しているタプルの番号（List::id）。
+  u64 id() const noexcept { return l_.id(); }
 
  private:
   explicit VTuple(List<T> l) : l_(std::move(l)) {}

@@ -43,6 +43,23 @@ Str repr(const T& x) {
   }
 }
 
+namespace detail {
+// 型 T の値の repr が、利用者のクラスの repr（利用者の __repr__ も）を呼びうるか。呼ばない入れ物は、repr の途中で
+// 同じ入れ物に戻ることがないので、repr の途中かどうかを覚えない（速さのため）。
+template <class T>
+struct ReachesUser : std::bool_constant<UserClass<T>> {};
+template <class T>
+struct ReachesUser<List<T>> : ReachesUser<T> {};
+template <class T>
+struct ReachesUser<VTuple<T>> : ReachesUser<T> {};
+template <class T>
+struct ReachesUser<Set<T>> : ReachesUser<T> {};
+template <class K, class V>
+struct ReachesUser<Dict<K, V>> : std::bool_constant<ReachesUser<K>::value || ReachesUser<V>::value> {};
+template <class... T>
+struct ReachesUser<std::tuple<T...>> : std::bool_constant<(ReachesUser<T>::value || ...)> {};
+}  // namespace detail
+
 // タプルの要素は repr で表示する。(1, 'a', 2.0)、要素が1つなら (1,)、空なら ()。
 template <class... T>
 Str to_str(const std::tuple<T...>& t) {
@@ -58,9 +75,9 @@ Str to_str(const std::tuple<T...>& t) {
   return s;
 }
 
-// [1, 'a']。要素は repr で表示する。
+namespace detail {
 template <class T>
-Str to_str(const List<T>& a) {
+Str list_repr(const List<T>& a) {
   Str s = "[";
   for (i64 i = 0; i < a.len(); ++i) {
     if (i != 0) s += ", ";
@@ -69,9 +86,8 @@ Str to_str(const List<T>& a) {
   s += ']';
   return s;
 }
-// (1, 2)、要素が1つなら (1,)、空なら ()。
 template <class T>
-Str to_str(const VTuple<T>& a) {
+Str vtuple_repr(const VTuple<T>& a) {
   Str s = "(";
   for (i64 i = 0; i < a.len(); ++i) {
     if (i != 0) s += ", ";
@@ -81,10 +97,9 @@ Str to_str(const VTuple<T>& a) {
   s += ')';
   return s;
 }
-
-// {'a': 1}、空なら {}。キーと値は repr で表示する。
 template <class K, class V>
-Str to_str(const Dict<K, V>& d) {
+Str dict_repr(const Dict<K, V>& d) {
+  if (d.len() == 0) return "{}";
   Str s = "{";
   auto it = pt::dict_items(d);
   std::tuple<K, V> kv;
@@ -99,9 +114,8 @@ Str to_str(const Dict<K, V>& d) {
   s += '}';
   return s;
 }
-// {1, 2}、空なら set()。
 template <class T>
-Str to_str(const Set<T>& st) {
+Str set_repr(const Set<T>& st) {
   if (st.len() == 0) return "set()";
   Str s = "{";
   auto it = pt::iter(st);
@@ -114,6 +128,65 @@ Str to_str(const Set<T>& st) {
   }
   s += '}';
   return s;
+}
+}  // namespace detail
+
+// 要素の repr が利用者のクラスの repr を呼びうる入れ物（detail::ReachesUser）は、Python の Py_ReprEnter と同じく、
+// repr の途中の同じ入れ物（同じ id）を [...]・(...)・{...}・set(...) にする（利用者の __repr__ が、自分を入れた
+// モジュールの変数のリストを repr しても止まる）。Python と同じく、リストとタプルは空かどうかを先に、辞書と集合は
+// 後に見る。repr の間は、入れ物のハンドルのコピーを持つ（利用者のコードが変数に別の入れ物を入れても消えない）。
+// 長さの決まったタプル（std::tuple）は値で、同じタプルかどうかがわからないので、覚えない。
+
+// [1, 'a']。要素は repr で表示する。
+template <class T>
+Str to_str(const List<T>& a) {
+  if constexpr (detail::ReachesUser<T>::value) {
+    if (a.len() == 0) return "[]";
+    const List<T> keep = a;
+    ReprGuard guard(keep.id());
+    if (guard.busy()) return "[...]";
+    return detail::list_repr(keep);
+  } else {
+    return detail::list_repr(a);
+  }
+}
+// (1, 2)、要素が1つなら (1,)、空なら ()。
+template <class T>
+Str to_str(const VTuple<T>& a) {
+  if constexpr (detail::ReachesUser<T>::value) {
+    if (a.len() == 0) return "()";
+    const VTuple<T> keep = a;
+    ReprGuard guard(keep.id());
+    if (guard.busy()) return "(...)";
+    return detail::vtuple_repr(keep);
+  } else {
+    return detail::vtuple_repr(a);
+  }
+}
+
+// {'a': 1}、空なら {}。キーと値は repr で表示する。
+template <class K, class V>
+Str to_str(const Dict<K, V>& d) {
+  if constexpr (detail::ReachesUser<K>::value || detail::ReachesUser<V>::value) {
+    const Dict<K, V> keep = d;
+    ReprGuard guard(keep.id());
+    if (guard.busy()) return "{...}";
+    return detail::dict_repr(keep);
+  } else {
+    return detail::dict_repr(d);
+  }
+}
+// {1, 2}、空なら set()。
+template <class T>
+Str to_str(const Set<T>& st) {
+  if constexpr (detail::ReachesUser<T>::value) {
+    const Set<T> keep = st;
+    ReprGuard guard(keep.table().id());
+    if (guard.busy()) return "set(...)";
+    return detail::set_repr(keep);
+  } else {
+    return detail::set_repr(st);
+  }
 }
 
 // bool(x)。

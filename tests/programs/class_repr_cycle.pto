@@ -1,0 +1,91 @@
+# expect: python
+# 利用者の __repr__ が、自分を入れたリスト・辞書・集合・タプルを repr する。Python と同じく、repr の途中の同じ
+# 入れ物は [...]・{...}・set(...)・(...) になる。
+
+
+class R:
+    def __init__(self, v):
+        self.v = v
+
+    def __repr__(self):
+        return "R" + str(self.v) + str(rs)
+
+
+rs = [R(1)]
+print(rs)
+rs.append(R(2))
+print(rs, [rs])
+print(str(rs), len(str(rs)))
+
+
+class D:
+    def __repr__(self):
+        return "D" + str(d)
+
+
+d = {1: D()}
+print(d)
+
+
+class K:
+    def __repr__(self):
+        return "K" + str(dk)
+
+    def __hash__(self):
+        return 1
+
+
+dk = {K(): 1}
+print(dk)
+
+
+class S:
+    def __repr__(self):
+        return "S" + str(st)
+
+    def __hash__(self):
+        return 2
+
+
+st = {S()}
+print(st)
+
+
+class T:
+    def __repr__(self):
+        return "T" + str(tl)
+
+
+tl = [(T(), 1)]
+print(tl)
+
+
+class U:
+    def __repr__(self):
+        return "U" + str(vt)
+
+
+vt = tuple([U(), U()])
+print(vt)
+print([vt], (vt, vt))
+
+
+class M:
+    def __repr__(self):
+        return "M" + str(outer)
+
+
+inner = [M()]
+outer = [inner, inner]
+print(outer)
+print(inner)
+
+
+class W:
+    def __repr__(self):
+        return "W" + str(ww)
+
+
+ww = {1: [W()], 2: [W(), W()]}
+print(ww)
+print(ww[2])

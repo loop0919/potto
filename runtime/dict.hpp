@@ -164,6 +164,8 @@ class Dict {
   }
   // 同じ辞書を指しているか。
   bool same_as(const Dict& o) const { return box_ == o.box_; }
+  // 指している辞書の番号（同じ辞書なら同じ）。repr の途中かどうか（pt::ReprGuard）を覚えるのに使う。
+  u64 id() const noexcept { return static_cast<u64>(reinterpret_cast<std::uintptr_t>(box_)); }
   // 順によらない比較。
   friend bool operator==(const Dict& x, const Dict& y) {
     if (x.len() != y.len()) return false;
