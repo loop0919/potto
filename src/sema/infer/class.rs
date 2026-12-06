@@ -22,16 +22,22 @@
 //! - 比べ（判断6・7。expr.rs の `stage_rule`）：同じクラスどうしの `==`・`!=`（`__eq__`、なければ同じオブジェクト
 //!   か）と `is`・`is not`。`<` と `>` は `__lt__` を書いたクラスだけ（`orderable`。並べ替え・sorted・min・max
 //!   も）。`<=` と `>=` は、クラスとクラスを含むタプル・リストに使えない。
-//! - 辞書のキーと集合の要素（container.rs の `hash_ok`）：`__hash__` を書いたクラスか、`__eq__` を書いていない
-//!   クラス（同じオブジェクトかどうかで引く）。
+//! - 辞書のキーと集合の要素（container.rs の `hash_ok`）：`__hash__` を書いたクラスか、dataclass でなく `__eq__` も
+//!   書いていないクラス（同じオブジェクトかどうかで引く）。
 //! - 左がクラスの `+`・`-`・`*`（判断9。`class_binary`）は、そのメソッドを呼ぶ。右は other の型と単一化する。
 //!   使う演算のメソッドの other の型が最後まで決まらなければ、そのクラスにする（`special_other_round`）。
-//! - この段階では、クラスを含む型は表示できない（`check_print_places`）。
+//! - dataclass（判断2・3・17。`__init__` を書いていないもの）を作る呼び出しは、フィールドを順に引数にする
+//!   （`dataclass_args`）。名前つき引数はフィールドの名前。クラスの直下の既定値は def の既定値と同じく型注釈と
+//!   同じ型の定数だけで、呼び出しの位置で埋める。既定値のないフィールドは、既定値のあるフィールドより前に書く。
+//!   `==` は同じオブジェクトか、フィールドを順に比べる（生成の `pt_eq`）。
+//! - 表示（`check_print_places`）：表示の位置（`print` の引数と `*x` の要素、`str(x)`、f 文字列の `{x}`）のクラスは
+//!   `__str__` か `__repr__` を書いたものか dataclass。リストやタプルや辞書や集合の中と dataclass のフィールドは
+//!   repr で表示するので、`__repr__` を書いたものか dataclass。
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::expr::{Allow, CallArgs};
-use super::func::{Callee, DefInfo, keyword_span};
+use super::func::{Callee, DefInfo, DefaultValue, keyword_span};
 use super::method::MethodArgs;
 use super::{Impl, Infer, Outcome, Rule, has_var};
 use crate::diag::Diagnostic;
@@ -51,6 +57,8 @@ const ALWAYS_USED: &[&str] = &[
 pub(super) struct ClassType {
     /// フィールドの名前と型と、作った位置（`ClassRes::fields` の順）。
     pub(super) fields: Vec<(String, Type, Span)>,
+    /// フィールドごとの既定値（`__init__` を書いていない dataclass の、クラスの直下の値。ほかは None）。
+    defaults: Vec<Option<DefaultValue>>,
     /// 型を付けたメソッドの名前と def 文の id（書いた順。同じ名前の最初の def だけ）。
     pub(super) methods: Vec<(String, NodeId)>,
     /// 名前解決が断ったメソッドの名前（書けないデコレータ、self の引数がない）。
@@ -121,26 +129,57 @@ impl<'a> Infer<'a> {
             return Vec::new();
         };
         let me = Type::Class(index);
+        // 既定値を引数にするのは、`__init__` を書いていない dataclass だけ（`__init__ のある @dataclass` は、
+        // 名前解決が断った）。
+        let dataclass = self.res.classes[index].dataclass && !self.has_special(index, "__init__");
         let mut fields = Vec::new();
+        let mut defaults = Vec::new();
+        let mut after_default = false;
         for f in self.res.classes[index].fields.clone() {
             let t = self.store.fresh();
-            // クラスの直下の型注釈。
-            let ann = f.ann.and_then(|id| {
-                c.body.stmts.iter().find_map(|b| match &b.kind {
-                    StmtKind::AnnAssign { ann, .. } if b.id == id => Some(ann),
-                    _ => None,
-                })
-            });
-            if let Some(ann) = ann {
-                match self.ann_type(ann) {
-                    // 新しい型変数との単一化は失敗しない。
-                    Some(a) => {
-                        let _ = self.store.unify(&t, &a, super::stmt::type_expr_span(ann));
+            let mut default = None;
+            if f.ann.is_some() {
+                // クラスの直下の型注釈（同じ名前を何度書いてもよい）と、最後に書いた値（Python と同じく、それが
+                // 既定値になる）。
+                let mut last = None;
+                for b in &c.body.stmts {
+                    let StmtKind::AnnAssign { target, ann, value } = &b.kind else {
+                        continue;
+                    };
+                    if !matches!(&target.kind, ExprKind::Name(n) if *n == f.name) {
+                        continue;
                     }
-                    None => self.mark_poison(&t),
+                    let at = super::stmt::type_expr_span(ann);
+                    let a = self.ann_type(ann);
+                    match &a {
+                        Some(a) => {
+                            if let Err(err) = self.store.unify(&t, a, at) {
+                                let origin = self.store.origin(&t);
+                                self.mismatch(&err.left, &err.right, at, origin);
+                            }
+                        }
+                        None => self.mark_poison(&t),
+                    }
+                    if let Some(v) = value {
+                        last = Some((v, a.map(|a| (a, at))));
+                    }
+                }
+                if dataclass {
+                    match last {
+                        // 既定値は def の既定値と同じく、型注釈と同じ型の定数だけ（型は型注釈で決まっている）。
+                        Some((v, a)) => {
+                            default = Some(self.default_value(v, a.as_ref()));
+                            after_default = true;
+                        }
+                        None if after_default => {
+                            self.error(msg::dataclass_default_order(&f.name), f.span);
+                        }
+                        None => {}
+                    }
                 }
             }
             fields.push((f.name, t, f.span));
+            defaults.push(default);
         }
         let mut methods = Vec::new();
         let mut bad_methods = HashSet::new();
@@ -187,6 +226,7 @@ impl<'a> Infer<'a> {
         }
         self.classes[index] = Some(ClassType {
             fields,
+            defaults,
             methods,
             bad_methods,
         });
@@ -349,22 +389,27 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// class 文。メソッドの既定値の式の型を記録し、本体を検査する（func.rs の `def_stmt`）。
+    /// class 文。dataclass のフィールドの既定値とメソッドの既定値の式の型を記録し、メソッドの本体を検査する
+    /// （func.rs の `def_stmt`）。
     pub(super) fn class_stmt(&mut self, s: &Stmt, c: &ClassDef) {
-        if !self.class_of_stmt.contains_key(&s.id) {
+        let Some(&index) = self.class_of_stmt.get(&s.id) else {
             // 名前解決が断った class 文（ここでの class）。
             return;
-        }
+        };
+        let has_defaults = self.class(index).defaults.iter().any(Option::is_some);
         for b in &c.body.stmts {
-            if let StmtKind::Def(f) = &b.kind {
-                self.def_stmt(b.id, f);
+            match &b.kind {
+                StmtKind::AnnAssign { value: Some(v), .. } if has_defaults => self.default_expr(v),
+                StmtKind::Def(f) => self.def_stmt(b.id, f),
+                _ => {}
             }
         }
     }
 
     // ---- 作る呼び出し ----
 
-    /// クラスの名前の呼び出し `P(...)`。`__init__` があれば、その self の後の引数に当てる。
+    /// クラスの名前の呼び出し `P(...)`。`__init__` があれば、その self の後の引数に当てる。`__init__` のない
+    /// dataclass は、フィールドを順に引数にする（`dataclass_args`）。
     pub(super) fn construct(&mut self, e: &Expr, stmt: NodeId, args: &[Arg]) -> Type {
         let Some(&c) = self.class_of_stmt.get(&stmt) else {
             return self.poison();
@@ -374,12 +419,12 @@ impl<'a> Infer<'a> {
             // 名前解決が `__init__` を断った。
             return self.poison();
         }
-        if self.res.classes[c].dataclass && !self.class(c).fields.is_empty() {
-            // dataclass の引数と既定値は、まだ作れない（作れば、フィールドは既定値でなく 0 などになる）。
-            // フィールドの型には、unresolved を重ねない。
-            let fields: Vec<Type> = self.class(c).fields.iter().map(|f| f.1.clone()).collect();
-            fields.iter().for_each(|t| self.mark_poison(t));
-            return self.unsupported("dataclass の作成", e.span);
+        if self.res.classes[c].dataclass && self.class(c).method("__init__").is_none() {
+            if !self.dataclass_args(c, e.span, args) {
+                return self.poison();
+            }
+            self.put_op(e.id, OpImpl::Construct { class: c });
+            return Type::Class(c);
         }
         // 引数には、関数の値を置ける（value.rs）。
         for a in args {
@@ -433,6 +478,39 @@ impl<'a> Infer<'a> {
         }
         self.put_op(e.id, OpImpl::Construct { class: c });
         Type::Class(c)
+    }
+
+    /// `__init__` のない dataclass c を作る呼び出しの引数を、def の呼び出しと同じ規則（位置、フィールドの名前の
+    /// 名前つき引数、既定値の順）でフィールドに当てる。誤りがあれば診断を出して false。フィールドには関数の
+    /// 値を入れられないので、引数に関数の値は置けない。
+    fn dataclass_args(&mut self, c: usize, span: Span, args: &[Arg]) -> bool {
+        let name = self.res.classes[c].name.clone();
+        let class = self.class(c);
+        let field_names: Vec<String> = class.fields.iter().map(|f| f.0.clone()).collect();
+        let params: Vec<Type> = class.fields.iter().map(|f| f.1.clone()).collect();
+        let defaults = class.defaults.clone();
+        let names: Vec<&str> = field_names.iter().map(String::as_str).collect();
+        let Some(CallArgs { pos, kw, bad }) = self.call_args(&name, args, &names, Allow::Plain)
+        else {
+            self.bad_call(&params);
+            return false;
+        };
+        if bad {
+            self.bad_call(&params);
+            return false;
+        }
+        let callee = Callee {
+            name: &name,
+            names: &names,
+            params: &params,
+            defaults: &defaults,
+        };
+        let kw_span = |k: &str| keyword_span(args, k);
+        if !self.place_args(&callee, pos, kw, span, &kw_span) {
+            self.bad_call(&params);
+            return false;
+        }
+        true
     }
 
     // ---- フィールドとメソッド ----
@@ -787,7 +865,8 @@ impl<'a> Infer<'a> {
         self.print_places.push((t.clone(), span));
     }
 
-    /// 表示する値の型にクラスがあれば not_printable を出す（この段階では、クラスは表示できない）。
+    /// 表示する値の型に、表示できないクラスがあれば not_printable を出す（1つの位置に1つ）。ヒントは、そのクラスが
+    /// 表示の位置にあれば printable_help、リストやタプルの中か dataclass のフィールドにあれば repr_help。
     /// 型がすべて決まった後、unresolved の前に呼ぶ。
     pub(super) fn check_print_places(&mut self) {
         for (t, span) in std::mem::take(&mut self.print_places) {
@@ -795,14 +874,54 @@ impl<'a> Infer<'a> {
                 continue;
             }
             let z = self.store.zonk(&t);
-            if contains_class(&z) {
-                let ty = self.display(&z);
-                let d =
-                    Diagnostic::error(msg::not_printable(&ty), span).help(msg::printable_help());
-                self.diags.push(d);
+            if let Some((c, shown)) = self.unprintable(&z, true, &mut HashSet::new()) {
+                let help = if shown {
+                    msg::printable_help()
+                } else {
+                    msg::repr_help()
+                };
+                let ty = self.display(&Type::Class(c));
+                self.diags
+                    .push(Diagnostic::error(msg::not_printable(&ty), span).help(help));
                 self.mark_poison(&t);
             }
         }
+    }
+
+    /// 型 t の値を表示できなければ、表示できないクラスと、それが表示の位置（str で表示する）にあるか。
+    /// shown は t が表示の位置にあるか（そうでなければ repr で表示する）。
+    /// - 表示の位置のクラスは `__str__` で、なければ repr で表示する。
+    /// - repr は `__repr__`、なければ dataclass の `P(x=…)`（フィールドを repr で表示する）。どちらもなければ
+    ///   表示できない。
+    ///
+    /// seen は、フィールドを調べた dataclass（自分を含む dataclass で止まるように）。
+    fn unprintable(
+        &self,
+        t: &Type,
+        shown: bool,
+        seen: &mut HashSet<usize>,
+    ) -> Option<(usize, bool)> {
+        // repr で表示する、中の値の型。
+        let inner: Vec<Type> = match t {
+            &Type::Class(c) => {
+                if (shown && self.has_special(c, "__str__")) || self.has_special(c, "__repr__") {
+                    return None;
+                }
+                if !self.res.classes[c].dataclass {
+                    return Some((c, shown));
+                }
+                if !seen.insert(c) {
+                    return None;
+                }
+                let fields = self.classes[c].as_ref().map_or(&[][..], |k| &k.fields[..]);
+                fields.iter().map(|f| self.store.zonk(&f.1)).collect()
+            }
+            Type::Tuple(items) => items.clone(),
+            Type::List(t) | Type::Set(t) | Type::VarTuple(t) => vec![(**t).clone()],
+            Type::Dict(k, v) => vec![(**k).clone(), (**v).clone()],
+            _ => return None,
+        };
+        inner.iter().find_map(|t| self.unprintable(t, false, seen))
     }
 
     // ---- 終わり ----
@@ -1086,11 +1205,7 @@ mod tests {
             errs(&format!("{e}E(1)\n")),
             vec!["E の引数の数が合いません（0 個のところに 1 個）"]
         );
-        // dataclass は Task 6 まで作れない（既定値を入れられない）。
-        assert_eq!(
-            errs("@dataclass\nclass D:\n  x: int = 5\nd = D()\n"),
-            vec![msg::unsupported("dataclass の作成")]
-        );
+        has_types("@dataclass\nclass D:\n  x: int = 5\nd = D()\n", &["d: D"]);
     }
 
     #[test]
@@ -1220,7 +1335,7 @@ mod tests {
     fn printing_and_comparing_objects() {
         let shown = |t: &str| msg::not_printable(t);
         assert_eq!(errs(&format!("{P}print(P(1))\n")), vec![shown("P")]);
-        assert_eq!(errs(&format!("{P}print([P(1)])\n")), vec![shown("list[P]")]);
+        assert_eq!(errs(&format!("{P}print([P(1)])\n")), vec![shown("P")]);
         assert_eq!(errs(&format!("{P}s = str(P(1))\n")), vec![shown("P")]);
         assert_eq!(errs(&format!("{P}s = f\"{{P(1)}}\"\n")), vec![shown("P")]);
         assert_eq!(errs(&format!("{P}print(*[P(1)])\n")), vec![shown("P")]);
@@ -1230,6 +1345,8 @@ mod tests {
         );
         let (_, _, _, ds) = run(&format!("{P}print(P(1))\n"));
         assert_eq!(ds[0].help.as_deref(), Some(msg::printable_help().as_str()));
+        let (_, _, _, ds) = run(&format!("{P}print([P(1)])\n"));
+        assert_eq!(ds[0].help.as_deref(), Some(msg::repr_help().as_str()));
         // __eq__ も __hash__ もないクラスは、同じオブジェクトかどうかで比べ、引く。
         assert_eq!(
             errs(&format!(
@@ -1474,6 +1591,209 @@ mod tests {
             .map(|(_, f)| *f)
             .expect("__add__ を使う");
         assert!(ops.contains(&&OpImpl::ClassBinary { func: add }));
+    }
+
+    // ---- dataclass と表示（Task 6） ----
+
+    const S: &str = "@dataclass\nclass S:\n  total: int\n  size: int = 1\n";
+    const R: &str =
+        "class R:\n  def __init__(self):\n    self.v = 1\n  def __str__(self):\n    return \"r\"\n";
+
+    #[test]
+    fn dataclasses_and_printing() {
+        has_types(
+            &format!("{S}a = S(3)\nb = S(size=2, total=1)\nc = a == b\n"),
+            &["a: S", "b: S", "c: bool"],
+        );
+        assert_eq!(
+            errs(&format!("{S}S()\n")),
+            vec!["S の引数の数が合いません（1 個のところに 0 個）"]
+        ); // 計画1の def と同じ数え方
+        assert_eq!(
+            errs(&format!("{S}S(1, 2, 3)\n")),
+            vec!["S の引数の数が合いません（2 個のところに 3 個）"]
+        );
+        assert_eq!(
+            errs(&format!("{S}d = {{S(1): 0}}\n")),
+            vec!["S は辞書のキーや集合の要素にできません"]
+        );
+        assert_eq!(
+            errs("@dataclass\nclass T:\n  a: int = 0\n  b: int\n"),
+            vec![msg::dataclass_default_order("b")]
+        );
+        assert_eq!(
+            errs("@dataclass\nclass T:\n  a: list[int] = []\n"),
+            vec![msg::default_not_const()]
+        );
+        assert_eq!(
+            errs(&format!(
+                "{S}print(S(1), [S(2)], (S(3), 1), f\"{{S(4)}}\")\n"
+            )),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errs(&format!("{R}print(R(), str(R()), f\"{{R()}}\")\n")),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errs(&format!("{R}print([R()])\n")),
+            vec!["R は表示できません"]
+        );
+        assert_eq!(
+            errs("class N:\n  def __init__(self):\n    self.v = 1\nprint(N())\n"),
+            vec!["N は表示できません"]
+        );
+        assert_eq!(
+            errs(&format!("{R}@dataclass\nclass W:\n  r: R\nprint(W(R()))\n")),
+            vec!["R は表示できません"]
+        );
+        assert_eq!(
+            errs(&format!("{S}print(f\"{{S(1):>5}}\")\n")),
+            vec![msg::bad_format_spec(">5", "S")]
+        );
+    }
+
+    #[test]
+    fn dataclass_construction() {
+        assert_eq!(
+            errs(&format!("{S}S(1, tot=2)\n")),
+            vec!["S に tot という引数はありません"]
+        );
+        assert_eq!(
+            errs(&format!("{S}S(\"a\")\n")),
+            vec!["型が合いません：int と str"]
+        );
+        // 引数の中の作る呼び出しも検査する（型が決まりませんを重ねない）。
+        let q = "class Q:\n  def __init__(self, v):\n    self.v = v\n";
+        assert_eq!(
+            errs(&format!("{q}{S}S(Q(1))\n")),
+            vec!["型が合いません：int と Q"]
+        );
+        assert_eq!(
+            errs(&format!(
+                "{q}@dataclass\nclass D:\n  q: Q\nd = D(Q(1))\nprint(d.q.v)\n"
+            )),
+            Vec::<String>::new()
+        );
+        // 既定値は型注釈と同じ型の定数（def の既定値と同じ）。
+        assert_eq!(
+            errs("@dataclass\nclass T:\n  a: float = 1\n"),
+            vec!["型が合いません：float と int"]
+        );
+        has_types(
+            "@dataclass\nclass T:\n  a: tuple[int, str] = (1, \"x\")\n  b: bool = False\nt = T()\n",
+            &["t: T"],
+        );
+        // @dataclass のないフィールドだけのクラスも dataclass（判断3）。
+        assert_eq!(
+            errs("class T:\n  a: int = 0\n  b: int\n  c: int\n"),
+            vec![
+                msg::dataclass_default_order("b"),
+                msg::dataclass_default_order("c")
+            ]
+        );
+        has_types(
+            "class T:\n  a: int\n  b: str = \"\"\nt = T(1)\nu = T(b=\"x\", a=2)\n",
+            &["t: T", "u: T"],
+        );
+        // フィールドのない dataclass。
+        has_types(
+            "@dataclass\nclass E:\n  pass\ne = E()\nb = e == E()\n",
+            &["e: E", "b: bool"],
+        );
+        // 同じフィールドの型注釈は何度書いてもよいが、型はどれとも合うこと（既定値は最後に書いた値）。
+        assert_eq!(
+            errs("@dataclass\nclass T:\n  a: int = 1\n  a: str\n"),
+            vec!["型が合いません：int と str"]
+        );
+        assert_eq!(
+            errs("@dataclass\nclass T:\n  a: list[int] = []\n  a: list[int] = []\n  b: int = 0\n"),
+            vec![msg::default_not_const()]
+        );
+    }
+
+    #[test]
+    fn dataclass_equality_and_hashing() {
+        // __hash__ を書いた dataclass だけを、辞書のキーや集合の要素にできる。
+        let h = "@dataclass\nclass H:\n  a: int\n  def __hash__(self):\n    return self.a\n";
+        assert_eq!(
+            errs(&format!("{h}d = {{H(1): 0}}\nprint(H(1) in d, {{H(2)}})\n")),
+            Vec::<String>::new()
+        );
+        let (_, _, _, ds) = run(&format!("{S}s = {{S(1)}}\n"));
+        assert_eq!(ds[0].help.as_deref(), Some(msg::class_hash_help().as_str()));
+        // @dataclass のないフィールドだけのクラスも同じ（判断3）。
+        assert_eq!(
+            errs("class T:\n  a: int\ns = {T(1)}\n"),
+            vec!["T は辞書のキーや集合の要素にできません"]
+        );
+        // __eq__ を書いた dataclass は、その __eq__ を使う。
+        let c = checked(&format!(
+            "{S}  def __eq__(self, o):\n    return True\nprint(S(1) == S(2), S(1) in [S(2)])\n"
+        ));
+        assert!(c.classes[0].specials.iter().any(|(n, _)| n == "__eq__"));
+    }
+
+    #[test]
+    fn printing_rules() {
+        let help = |src: &str| run(src).3.first().and_then(|d| d.help.clone());
+        let e = "class E:\n  def __init__(self):\n    self.v = 1\n  def __repr__(self):\n    return \"e\"\n";
+        let n = "class N:\n  def __init__(self):\n    self.v = 1\n";
+        // __repr__ だけのクラスは、どこでも表示できる。
+        assert_eq!(
+            errs(&format!(
+                "{e}print(E(), [E()], (E(), 1), {{1: E()}}, str(E()), f\"{{E()}}\")\n"
+            )),
+            Vec::<String>::new()
+        );
+        // print(*a) の要素は、表示の位置。
+        assert_eq!(errs(&format!("{R}print(*[R()])\n")), Vec::<String>::new());
+        assert_eq!(
+            errs(&format!("{n}print(*[N()])\n")),
+            vec![msg::not_printable("N")]
+        );
+        assert_eq!(
+            help(&format!("{n}print(*[N()])\n")),
+            Some(msg::printable_help())
+        );
+        // リストやタプルや辞書の中は repr。ヒントは repr_help。
+        assert_eq!(help(&format!("{R}print([R()])\n")), Some(msg::repr_help()));
+        assert_eq!(
+            errs(&format!("{R}print({{1: (R(), 2)}})\n")),
+            vec![msg::not_printable("R")]
+        );
+        // dataclass のフィールドも repr。__repr__ を書いた dataclass はフィールドを見ない。
+        let w = format!("{R}@dataclass\nclass W:\n  r: R\n");
+        assert_eq!(help(&format!("{w}print(W(R()))\n")), Some(msg::repr_help()));
+        assert_eq!(
+            errs(&format!(
+                "{w}  def __repr__(self):\n    return \"w\"\nprint(W(R()), [W(R())])\n"
+            )),
+            Vec::<String>::new()
+        );
+        // __str__ だけを書いた dataclass は、表示の位置では __str__、リストの中ではフィールドを repr で表示する。
+        let v =
+            format!("{R}@dataclass\nclass V:\n  r: R\n  def __str__(self):\n    return \"v\"\n");
+        assert_eq!(errs(&format!("{v}print(V(R()))\n")), Vec::<String>::new());
+        assert_eq!(
+            errs(&format!("{v}print([V(R())])\n")),
+            vec![msg::not_printable("R")]
+        );
+        // 自分を含む dataclass も、検査は終わる。
+        assert_eq!(
+            errs("@dataclass\nclass L:\n  v: int\n  xs: list[L]\nprint(L(1, []))\n"),
+            Vec::<String>::new()
+        );
+        // 1つの表示の位置には、診断を1つだけ出す。
+        assert_eq!(
+            errs(&format!("{n}{R}print((N(), [R()]))\n")),
+            vec![msg::not_printable("N")]
+        );
+        // map(str, a) の要素は、表示の位置。
+        assert_eq!(
+            errs(&format!("{R}print(list(map(str, [R()])))\n")),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

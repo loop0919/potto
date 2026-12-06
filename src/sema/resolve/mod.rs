@@ -100,11 +100,12 @@ impl ClassRes {
         self.methods.iter().any(|(n, _)| n == name)
     }
 
-    /// オブジェクトを辞書のキーや集合の要素にできるか：`__hash__` を書いたか、`__eq__` を書いていない
-    /// （同じオブジェクトかどうかで引く）か。型検査と生成の両方がこれを読む。型検査はクラスの表を作る
+    /// オブジェクトを辞書のキーや集合の要素にできるか：`__hash__` を書いたか、dataclass でなく `__eq__` も
+    /// 書いていない（同じオブジェクトかどうかで引く）か。dataclass は `__hash__` を書いたときだけ（Python の
+    /// `@dataclass` は `__hash__` を None にする）。型検査と生成の両方がこれを読む。型検査はクラスの表を作る
     /// 途中でも型注釈を読むので、表ではなくこちらを見る。
     pub fn hashable(&self) -> bool {
-        self.wrote("__hash__") || !self.wrote("__eq__")
+        self.wrote("__hash__") || (!self.dataclass && !self.wrote("__eq__"))
     }
 }
 

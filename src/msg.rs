@@ -273,12 +273,21 @@ pub fn field_in_init_help(name: &str) -> String {
 pub fn no_attribute(ty: &str, name: &str) -> String {
     format!("{ty} に {name} というフィールドやメソッドはありません")
 }
-/// ty は表示できないクラスの名前。ヒントは、表示の位置なら `printable_help`。
+/// dataclass の、既定値のあるフィールドより後にある、既定値のないフィールド name。
+pub fn dataclass_default_order(name: &str) -> String {
+    format!("既定値のないフィールド {name} は、既定値のあるフィールドより前に書きます")
+}
+/// ty は表示できないクラスの名前。ヒントは、表示の位置なら `printable_help`、リストやタプルの中と dataclass の
+/// フィールドなら `repr_help`。
 pub fn not_printable(ty: &str) -> String {
     format!("{ty} は表示できません")
 }
 pub fn printable_help() -> String {
     "表示するクラスには、__str__ か __repr__ を書きます".to_string()
+}
+pub fn repr_help() -> String {
+    "リストやタプルの中や dataclass のフィールドとして表示するクラスには、__repr__ が要ります"
+        .to_string()
 }
 /// クラスを含む型の `unhashable` のヒント。
 pub fn class_hash_help() -> String {

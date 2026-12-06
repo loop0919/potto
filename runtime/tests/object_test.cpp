@@ -55,6 +55,18 @@ struct Node {
   i64 x;
 };
 
+// 自分を含みうる dataclass（生成したコードが書く pt_repr と同じ形）。
+struct Ring {
+  i64 v;
+  pt::List<pt::Obj<Ring>> xs;
+};
+inline pt::Str pt_repr(const pt::Obj<Ring>& x) {
+  pt::ReprGuard guard(x.id());
+  if (guard.busy()) return "...";
+  return "Ring(v=" + pt::repr(x->v) + ", xs=" + pt::repr(x->xs) + ")";
+}
+inline pt::Str pt_str(const pt::Obj<Ring>& x) { return pt_repr(x); }
+
 // 壊されたときに数える。
 static int destroyed = 0;
 struct Tracker {
@@ -139,6 +151,14 @@ static void printing() {
   CHECK(pt::object_repr("P", 0x7f3a00c0) == "<__main__.P object at 0x7f3a00c0>");
   CHECK(pt::object_repr("名前", 0) == "<__main__.名前 object at 0x0>");
   CHECK(pt::object_repr("P", a.id()).ends_with(">") && a.id() != 0);
+  // repr の途中の同じオブジェクトは ...（Python の reprlib.recursive_repr と同じ）。終われば忘れる。
+  auto r = pt::Obj<Ring>::make(1, pt::List<pt::Obj<Ring>>{});
+  r->xs.append(r);
+  auto s = pt::Obj<Ring>::make(2, pt::List<pt::Obj<Ring>>{r, r});
+  CHECK(pt::repr(r) == "Ring(v=1, xs=[...])");
+  CHECK(pt::to_str(s) == "Ring(v=2, xs=[Ring(v=1, xs=[...]), Ring(v=1, xs=[...])])");
+  CHECK(pt::repr(r) == "Ring(v=1, xs=[...])");
+  r->xs = pt::List<pt::Obj<Ring>>{};  // 循環を切る（参照カウントで消えるように）
 }
 
 static void keys_and_search() {

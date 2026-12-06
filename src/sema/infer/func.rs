@@ -177,8 +177,8 @@ impl<'a> Infer<'a> {
         self.ann_type(ann).map(|t| (t, type_expr_span(ann)))
     }
 
-    /// 既定値は定数だけ。型注釈があれば、その型と同じであること。
-    fn default_value(&mut self, d: &Expr, ann: Option<&(Type, Span)>) -> DefaultValue {
+    /// 既定値は定数だけ。型注釈があれば、その型と同じであること（dataclass のフィールドの既定値も）。
+    pub(super) fn default_value(&mut self, d: &Expr, ann: Option<&(Type, Span)>) -> DefaultValue {
         let Some(t) = const_type(d) else {
             self.error(msg::default_not_const(), d.span);
             return DefaultValue::Bad;
@@ -209,11 +209,16 @@ impl<'a> Infer<'a> {
     /// def の既定値の式（定数）の型を、今のコードに記録する。
     pub(super) fn default_exprs(&mut self, f: &FuncDef) {
         for p in &f.params {
-            if let Some(d) = &p.default
-                && const_type(d).is_some()
-            {
-                self.expr(d);
+            if let Some(d) = &p.default {
+                self.default_expr(d);
             }
+        }
+    }
+
+    /// 既定値の式 d が定数なら、その型を今のコードに記録する（定数でなければ `default_value` が診断を出した）。
+    pub(super) fn default_expr(&mut self, d: &Expr) {
+        if const_type(d).is_some() {
+            self.expr(d);
         }
     }
 

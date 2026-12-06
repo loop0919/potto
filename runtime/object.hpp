@@ -92,6 +92,30 @@ inline Str object_repr(std::string_view name, u64 id) {
   return s;
 }
 
+namespace detail {
+// repr の途中のオブジェクトの id（ReprGuard）。
+inline std::vector<u64> repr_busy;
+}  // namespace detail
+
+// dataclass の repr（生成したコードの pt_repr）の間、そのオブジェクトを repr の途中として覚える。Python の
+// reprlib.recursive_repr と同じく、途中のオブジェクトの repr は "..." にする（自分を含むオブジェクトも表示できる）。
+class ReprGuard {
+ public:
+  explicit ReprGuard(u64 id) : busy_(std::ranges::find(detail::repr_busy, id) != detail::repr_busy.end()) {
+    if (!busy_) detail::repr_busy.push_back(id);
+  }
+  ~ReprGuard() {
+    if (!busy_) detail::repr_busy.pop_back();
+  }
+  ReprGuard(const ReprGuard&) = delete;
+  ReprGuard& operator=(const ReprGuard&) = delete;
+  // 同じオブジェクトの repr の途中か。
+  bool busy() const noexcept { return busy_; }
+
+ private:
+  bool busy_;
+};
+
 // 生成したコードが、クラスごとにグローバル名前空間に pt_str・pt_repr・pt_eq・pt_hash・pt_lt を書く。
 // 下の関数は、それを ADL で呼ぶ（インスタンス化のときに見つかればよい）。
 template <UserClass T>

@@ -1,20 +1,24 @@
 //! クラスの生成。使うクラス（`ClassInfo::used`）ごとに、フィールドを持つ構造体 `struct c_P { 型 a_x{}; ... };`
-//! と、オブジェクトを作る関数 `k_P(引数...)`、`==` と repr のつなぎ `pt_eq`・`pt_repr` を書く。オブジェクトは
-//! `pt::Obj<c_P>`（参照カウントで共有するハンドル）で、代入と引数はハンドルのコピー（同じオブジェクトを指す）。
+//! と、オブジェクトを作る関数 `k_P(引数...)`、特殊メソッドへのつなぎ（`pt_eq`・`pt_str`・`pt_repr` など）を
+//! 書く。オブジェクトは `pt::Obj<c_P>`（参照カウントで共有するハンドル）で、代入と引数はハンドルのコピー（同じ
+//! オブジェクトを指す）。
 //!
 //! - 作る関数は `auto self = pt::Obj<c_P>::make();` の後、`__init__` があればそれを呼び、`self` を返す。
 //!   呼び出しの位置の引数は、def の呼び出しと同じく、書いた順に評価してから並べ替え、既定値で埋める。
 //! - メソッドは関数 `f_P_m_番号(受け手, 引数...)`。受け手を先に、引数を左から評価する。
 //! - フィールドの読み出しは `(受け手)->a_x`。代入は Python と同じく値、受け手の順に評価する。
 //!   `x.f op= v` は受け手を1回だけ評価し、読み出し、v、書き込みの順（添字の `a[i] op= v` と同じ）。
-//! - つなぎ（runtime/object.hpp が ADL で呼ぶ）：`pt_eq` は `__eq__`、なければ同じオブジェクトかどうか。
-//!   `pt_hash` は辞書のキーや集合の要素にできるクラスだけで、`__hash__`、なければオブジェクトの id。`pt_lt` は
-//!   `__lt__` を書いたクラスだけ。`pt_repr` は Python の object.__repr__ と同じ形（`<__main__.P object at 0x…>`。
-//!   実行時エラーの文言にだけ出る）。
+//! - `__init__` のない dataclass の作る関数は、フィールドを順に引数にし、そのままフィールドに入れる。呼び出しの
+//!   位置の引数は def の呼び出しと同じく並べ、クラスの直下の既定値で埋める。
+//! - つなぎ（runtime/object.hpp が ADL で呼ぶ）：`pt_eq` は `__eq__`、なければ dataclass はフィールドを順に比べ、
+//!   ほかは同じオブジェクトかどうか。`pt_hash` は辞書のキーや集合の要素にできるクラスだけで、`__hash__`、なければ
+//!   オブジェクトの id。`pt_lt` は `__lt__` を書いたクラスだけ。`pt_repr` は `__repr__`、なければ dataclass の
+//!   `P(x=…, y=…)`、ほかは Python の object.__repr__ と同じ形（`<__main__.P object at 0x…>`。表示できないので、
+//!   実行時エラーの文言にだけ出る）。`pt_str` は `__str__`、なければ `pt_repr`。
 //! - 左がクラスの `+`・`-`・`*` は、そのメソッドの呼び出し `f_P___add___番号(左, 右)`。
 
 use super::Gen;
-use super::expr::Use;
+use super::expr::{ParamSlot, Use, param_slots};
 use super::names::{class_struct, ctor_name, field_name, str_lit};
 use crate::sema::checked::{ClassInfo, OpImpl};
 use crate::sema::types::Type;
@@ -48,13 +52,16 @@ impl<'a> Gen<'a> {
     }
 
     /// 使うクラスのつなぎ（頭と本体）。ランタイムが ADL で呼ぶ（runtime/object.hpp）。
-    /// - `pt_eq`：`__eq__` を呼ぶ。なければ同じオブジェクトかどうか。コンテナの `==`・`in`・`count` は、同じ
-    ///   オブジェクトなら呼ばずに等しいとする（runtime/object.hpp）。
-    /// - `pt_hash`：辞書のキーや集合の要素にできるクラス（`__hash__` を書いたか、`__eq__` を書いていない）だけ。
-    ///   `__hash__` の値か、オブジェクトの id のハッシュ。
+    /// - `pt_eq`：`__eq__` を呼ぶ。なければ、dataclass は同じオブジェクトか、フィールドを順に比べる（判断17。
+    ///   `dataclass_eq`）。ほかは同じオブジェクトかどうか。コンテナの `==`・`in`・`count` は、同じオブジェクトなら
+    ///   呼ばずに等しいとする（runtime/object.hpp）。
+    /// - `pt_hash`：辞書のキーや集合の要素にできるクラス（`ClassRes::hashable`）だけ。`__hash__` の値か、
+    ///   オブジェクトの id のハッシュ。
     /// - `pt_lt`：`__lt__` を書いたクラスだけ。
-    /// - `pt_repr`：Python の object.__repr__ と同じ形（`repr_hook`）。表示はできないので、実行時エラーの文言
-    ///   （`a.index(x)`・`a.remove(x)` の x）にだけ出る。
+    /// - `pt_str`：`__str__` を呼ぶ。なければ `pt_repr`（Python の object.__str__ と同じ）。
+    /// - `pt_repr`：`__repr__` を呼ぶ。なければ dataclass の `P(x=…)`、ほかは Python の object.__repr__ と同じ形
+    ///   （`repr_hook`）。表示できないクラスの repr は、実行時エラーの文言（`a.index(x)`・`a.remove(x)` の x）に
+    ///   だけ出る。
     ///
     /// 書いた特殊メソッドを生成しないのは、使うコードから届かず、生成するコードの型にだけ出てくるクラスである
     /// （そのオブジェクトは作られず、何も指さないハンドルだけが届く）。そのつなぎは、何も指さないハンドルを
@@ -78,6 +85,7 @@ impl<'a> Gen<'a> {
             let eq = match call("__eq__") {
                 Some(f) => format!("return {f}(a, b);"),
                 None if wrote("__eq__") => unset("(void)a; (void)b; "),
+                None if c.dataclass => dataclass_eq(c),
                 None => "return a.same(b);".to_string(),
             };
             out.push((format!("bool pt_eq(const {h}& a, const {h}& b)"), eq));
@@ -97,15 +105,20 @@ impl<'a> Gen<'a> {
                 };
                 out.push((format!("bool pt_lt(const {h}& a, const {h}& b)"), lt));
             }
-            out.push((format!("pt::Str pt_repr(const {h}& x)"), self.repr_hook(i)));
+            let str_body = match call("__str__") {
+                Some(f) => format!("return {f}(x);"),
+                None if wrote("__str__") => unset("(void)x; "),
+                None => "return pt_repr(x);".to_string(),
+            };
+            out.push((format!("pt::Str pt_str(const {h}& x)"), str_body));
+            let repr = match call("__repr__") {
+                Some(f) => format!("return {f}(x);"),
+                None if wrote("__repr__") => unset("(void)x; "),
+                None => repr_hook(c),
+            };
+            out.push((format!("pt::Str pt_repr(const {h}& x)"), repr));
         }
         out
-    }
-
-    /// クラスの `pt_repr` の本体（引数は x）。`__repr__` のないクラスの既定の形。
-    fn repr_hook(&self, class: usize) -> String {
-        let name = &self.checked.classes[class].name;
-        format!("return pt::object_repr({}, x.id());", str_lit(name))
     }
 
     /// つなぎの宣言。
@@ -141,17 +154,19 @@ impl<'a> Gen<'a> {
             .collect()
     }
 
-    /// 作る関数の頭。引数は `__init__` の self の後の引数。
+    /// 作る関数の頭。引数は `__init__` の self の後の引数か、`__init__` のない dataclass のフィールド。
     fn ctor_head(&self, class: usize) -> String {
         let c = &self.checked.classes[class];
-        let params: Vec<String> = match c.init {
-            Some(init) => self.checked.functions[init].params[1..]
-                .iter()
-                .enumerate()
-                .map(|(k, t)| format!("{} p_{k}", self.param(t)))
-                .collect(),
+        let types: Vec<&Type> = match c.init {
+            Some(init) => self.checked.functions[init].params[1..].iter().collect(),
+            None if c.dataclass => c.fields.iter().map(|(_, t)| t).collect(),
             None => Vec::new(),
         };
+        let params: Vec<String> = types
+            .iter()
+            .enumerate()
+            .map(|(k, t)| format!("{} p_{k}", self.param(t)))
+            .collect();
         format!(
             "{} {}({})",
             self.handle(class),
@@ -184,6 +199,13 @@ impl<'a> Gen<'a> {
                     self.function_name(init),
                     args.join(", ")
                 ));
+            } else if c.dataclass {
+                for (k, (name, _)) in c.fields.iter().enumerate() {
+                    out.push_str(&format!(
+                        "  self->{} = std::move(p_{k});\n",
+                        field_name(name)
+                    ));
+                }
             }
             out.push_str("  return self;\n}\n\n");
         }
@@ -201,10 +223,45 @@ impl<'a> Gen<'a> {
             Some(init) => {
                 let func = &checked.functions[init];
                 let f = self.defs[&func.def];
-                self.call_def(name, None, &f.params[1..], &func.params[1..], args)
+                let ps = param_slots(&f.params[1..]);
+                self.call_def(name, None, &ps, &func.params[1..], args)
+            }
+            None if c.dataclass => {
+                let ps = self.field_slots(class);
+                let types: Vec<Type> = c.fields.iter().map(|(_, t)| t.clone()).collect();
+                self.call_def(name, None, &ps, &types, args)
             }
             None => format!("{name}()"),
         }
+    }
+
+    /// `__init__` のない dataclass の、フィールドの名前と既定値（クラスの直下の、その名前の型注釈の最後の値。
+    /// 型検査の `collect_class` と同じ）。
+    fn field_slots(&self, class: usize) -> Vec<ParamSlot<'a>> {
+        let res = &self.checked.res.classes[class];
+        let body = self
+            .module
+            .body
+            .iter()
+            .find_map(|s| match &s.kind {
+                StmtKind::Class(c) if s.id == res.stmt => Some(&c.body.stmts),
+                _ => None,
+            })
+            .expect("使うクラスの class 文はモジュールの直下にある");
+        res.fields
+            .iter()
+            .map(|f| {
+                let default = body.iter().rev().find_map(|b| match &b.kind {
+                    StmtKind::AnnAssign {
+                        target,
+                        value: Some(v),
+                        ..
+                    } if matches!(&target.kind, ExprKind::Name(n) if *n == f.name) => Some(v),
+                    _ => None,
+                });
+                (f.name.as_str(), default)
+            })
+            .collect()
     }
 
     /// メソッドの呼び出し `受け手.m(...)`（e）。受け手、引数の順に評価する。
@@ -217,7 +274,7 @@ impl<'a> Gen<'a> {
         self.call_def(
             name,
             Some(recv),
-            &f.params[1..],
+            &param_slots(&f.params[1..]),
             &function.params[1..],
             args,
         )
@@ -306,17 +363,84 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// 型 t に、利用者の特殊メソッド（`__init__` 以外）を持つクラスがあるか（`calls_user` が使う）。
+    /// 型 t に、利用者の特殊メソッド（`__init__` 以外）を持つクラスがあるか（`calls_user` が使う）。dataclass の
+    /// `==` と repr はフィールドの `==` と repr を呼ぶので、フィールドの型も見る。
     pub(super) fn has_specials(&self, t: &Type) -> bool {
+        self.specials_in(t, &mut Vec::new())
+    }
+
+    /// `has_specials`。seen は、フィールドを見た dataclass（自分を含む dataclass で止まるように）。
+    fn specials_in(&self, t: &Type, seen: &mut Vec<usize>) -> bool {
         match t {
-            Type::Class(c) => !self.checked.classes[*c].specials.is_empty(),
-            Type::Tuple(items) => items.iter().any(|t| self.has_specials(t)),
-            Type::List(t) | Type::Set(t) | Type::VarTuple(t) | Type::Iter(t) => {
-                self.has_specials(t)
+            Type::Class(c) => {
+                let info = &self.checked.classes[*c];
+                if !info.specials.is_empty() {
+                    return true;
+                }
+                if !info.dataclass || seen.contains(c) {
+                    return false;
+                }
+                seen.push(*c);
+                info.fields.iter().any(|(_, t)| self.specials_in(t, seen))
             }
-            Type::Dict(k, v) => self.has_specials(k) || self.has_specials(v),
-            Type::Func(ps, r) => ps.iter().any(|t| self.has_specials(t)) || self.has_specials(r),
+            Type::Tuple(items) => items.iter().any(|t| self.specials_in(t, seen)),
+            Type::List(t) | Type::Set(t) | Type::VarTuple(t) | Type::Iter(t) => {
+                self.specials_in(t, seen)
+            }
+            Type::Dict(k, v) => self.specials_in(k, seen) || self.specials_in(v, seen),
+            Type::Func(ps, r) => {
+                ps.iter().any(|t| self.specials_in(t, seen)) || self.specials_in(r, seen)
+            }
             Type::Var(_) | Type::Int | Type::Float | Type::Bool | Type::Str | Type::None => false,
         }
     }
+}
+
+/// `__eq__` のない dataclass の `pt_eq` の本体（引数は a と b）。Python 3.13 からの dataclass と同じく、同じ
+/// オブジェクトなら等しく、そうでなければフィールドを順に、利用者のコードの `==` と同じく比べる（クラスは
+/// `pt_eq`。同じオブジェクトの近道は、そのクラスの `pt_eq` が決める）。フィールドがなければ等しい。
+fn dataclass_eq(c: &ClassInfo) -> String {
+    if c.fields.is_empty() {
+        return "(void)a; (void)b; return true;".to_string();
+    }
+    let terms: Vec<String> = c
+        .fields
+        .iter()
+        .map(|(name, t)| {
+            let f = field_name(name);
+            match t {
+                Type::Class(_) => format!("pt_eq(a->{f}, b->{f})"),
+                _ => format!("a->{f} == b->{f}"),
+            }
+        })
+        .collect();
+    format!("return a.same(b) || ({});", terms.join(" && "))
+}
+
+/// `__repr__` のないクラスの `pt_repr` の本体（引数は x）。dataclass は Python と同じく
+/// `P(x=1, y='a')`（フィールドの値は repr）。自分を含む dataclass の repr の途中の同じオブジェクトは、Python の
+/// reprlib.recursive_repr と同じく `...` にする（`pt::ReprGuard`）。ほかのクラスは Python の object.__repr__ と
+/// 同じ形。
+fn repr_hook(c: &ClassInfo) -> String {
+    if !c.dataclass {
+        return format!("return pt::object_repr({}, x.id());", str_lit(&c.name));
+    }
+    if c.fields.is_empty() {
+        return format!("(void)x; return {};", str_lit(&format!("{}()", c.name)));
+    }
+    let mut body = format!(
+        "pt::ReprGuard guard(x.id()); if (guard.busy()) return {}; pt::Str s = {}; ",
+        str_lit("..."),
+        str_lit(&format!("{}(", c.name))
+    );
+    for (k, (name, _)) in c.fields.iter().enumerate() {
+        let sep = if k == 0 { "" } else { ", " };
+        body.push_str(&format!(
+            "s += {}; s += pt::repr(x->{}); ",
+            str_lit(&format!("{sep}{name}=")),
+            field_name(name)
+        ));
+    }
+    body.push_str("s += ')'; return s;");
+    body
 }

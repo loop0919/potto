@@ -152,6 +152,7 @@ pub const KNOWN_MODULES: &[&str] = &[
     "sys",
     "math",
     "collections",
+    "dataclasses",
     "heapq",
     "itertools",
     "bisect",

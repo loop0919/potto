@@ -1,0 +1,146 @@
+# expect: python
+# dataclass。位置・名前つき・既定値での作り方、== と !=、表示（リスト・タプル・辞書の中、入れ子、str と float の
+# フィールド）、メソッド、__repr__・__eq__・__hash__ を書いた dataclass、フィールドの書き換えの共有、フィールドの
+# ない dataclass。
+from dataclasses import dataclass
+
+
+@dataclass
+class Point:
+    x: int
+    y: int = 0
+
+
+@dataclass
+class Item:
+    name: str
+    price: float
+    at: Point
+
+
+@dataclass
+class Opts:
+    label: str = "it's"
+    on: bool = False
+    span: tuple[int, int] = (0, -1)
+    rate: float = 0.5
+
+
+@dataclass
+class Poly:
+    pts: list[Point]
+
+
+@dataclass
+class Counter:
+    n: int = 0
+
+    def bump(self, k: int = 1) -> int:
+        self.n += k
+        return self.n
+
+
+@dataclass
+class Money:
+    yen: int
+
+    def __repr__(self):
+        return f"{self.yen}円"
+
+
+@dataclass
+class Loose:
+    v: int
+    tag: str
+
+    def __eq__(self, o):
+        return self.v == o.v
+
+
+@dataclass
+class Key:
+    a: int
+    b: int
+
+    def __hash__(self):
+        return self.a * 31 + self.b
+
+
+@dataclass
+class Real:
+    v: float
+
+
+@dataclass
+class Empty:
+    pass
+
+
+# 同じフィールドを2回書くと、既定値は後に書いた値（フィールドの順は最初に書いた位置）。
+@dataclass
+class Twice:
+    a: int = 1
+    b: int = 2
+    a: int = 3
+
+
+# 作り方：位置、名前つき、既定値。
+s = Point(1, 2)
+t = Point(3)
+u = Point(y=5, x=4)
+print(s, t, u)
+print(Opts(), Opts("a\"b", True), Opts(span=(2, 3), rate=1e20))
+
+# == と != は、同じオブジェクトか、フィールドを順に比べる。
+print(s == Point(1, 2), s != Point(1, 2), s == t, s != t, s == s)
+print(Point(2) in [s, t, Point(2, 0)], [s, t, Point(1, 2)].count(s), [t, s].index(Point(1, 2)))
+print([s, t] == [Point(1, 2), Point(3)], (s, 1) == (Point(1, 2), 1))
+
+# リスト・タプル・辞書の中と、入れ子の dataclass。str は引用符つき、float は 1.0 の形。
+print([s, t])
+print((s, 1))
+print({1: s})
+print({"p": [s], "q": []})
+it = Item("apple", 1.0, Point(1))
+print(it)
+print(Item("it's", 0.1 + 0.2, s), Poly([s, Point(0)]), Poly([]))
+print(str(t), f"<{t}>", str([t]))
+
+# メソッドのある dataclass。
+c = Counter()
+c.bump()
+c.bump(3)
+print(c, c.n, c.bump(k=2), c)
+
+# __repr__ を書いた dataclass は、それで表示する。
+m = Money(100)
+print(m, [m, Money(5)], str(m), f"{m}", Point(1) == Point(1))
+
+# __eq__ を書いた dataclass は、それで比べる。
+print(Loose(1, "a") == Loose(1, "b"), Loose(1, "a") != Loose(2, "a"), Loose(1, "x") in [Loose(1, "y")])
+
+# __hash__ を書いた dataclass は、辞書のキーと集合の要素にできる（== はフィールドで比べる）。
+d = {Key(1, 2): "x"}
+d[Key(2, 1)] = "y"
+d[Key(1, 2)] = "z"
+print(d, d[Key(1, 2)], Key(1, 2) in d, Key(3, 3) in d)
+print(len({Key(1, 2), Key(1, 2), Key(2, 1)}))
+
+# NaN のフィールド：同じオブジェクトなら等しく、そうでなければフィールドの == で比べる（Python 3.13 から）。
+r = Real(float("nan"))
+print(r == r, r == Real(r.v), Real(1.5) == Real(1.5), r)
+
+# フィールドの書き換えは、同じオブジェクトを指すどこからでも見える。
+p = Point(1)
+q = p
+q.x = 10
+items = [p, p]
+items[0].y = 7
+holder = Item("h", 2.0, p)
+p.x += 1
+print(p, q, items, holder)
+print(p == holder.at, p == Point(11, 7))
+
+# フィールドのない dataclass。
+print(Empty(), Empty() == Empty(), [Empty(), Empty()])
+print(Twice(), Twice(b=5))

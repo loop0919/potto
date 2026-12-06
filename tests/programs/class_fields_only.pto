@@ -1,0 +1,19 @@
+# @dataclass のない、フィールドだけのクラスは dataclass として扱う（判断3）。Python と違って、すべてのフィールドに
+# 既定値のあるクラスの S() == S() も True になるので、期待する出力は @dataclass を足した Python で作る。
+
+
+class P:
+    x: int
+    y: int
+
+
+class S:
+    total: int = 0
+    size: int = 1
+
+
+p = P(1, 2)
+q = P(1, 2)
+print(p == q, p != P(2, 1), p == p, p)
+print([p, q], (p, P(y=3, x=4)))
+print(S() == S(), S(), S(5), S(size=3))

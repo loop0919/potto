@@ -302,3 +302,36 @@ fn special_method_hooks() {
         assert!(cpp.contains(want), "{want} がない：\n{cpp}");
     }
 }
+
+#[test]
+fn dataclass_hooks() {
+    let s = "@dataclass\nclass S:\n  total: int\n  e: E\n  size: int = 1\n";
+    let e = "class E:\n  def __init__(self):\n    self.v = 0\n  def __eq__(self, o):\n    return True\n  def __repr__(self):\n    return \"e\"\n";
+    let cpp = build(&format!(
+        "{e}{s}print(S(1, E()) == S(e=E(), total=2, size=3), S(1, E()))\n"
+    ));
+    for want in [
+        // フィールドを引数にして、そのまま入れる。既定値は呼び出しの位置で埋める。
+        "pt::Obj<c_S> k_S(pt::i64 p_0, pt::Obj<c_E> p_1, pt::i64 p_2)",
+        "self->a_size = std::move(p_2);",
+        "k_S(INT64_C(1), k_E(), INT64_C(1))",
+        // 同じオブジェクトか、フィールドを順に比べる。クラスのフィールドは、利用者のコードの == と同じく pt_eq。
+        "{ return a.same(b) || (a->a_total == b->a_total && pt_eq(a->a_e, b->a_e) && a->a_size == b->a_size); }",
+        "pt::Str pt_repr(const pt::Obj<c_S>& x) { pt::ReprGuard guard(x.id());",
+        "pt::Str pt_str(const pt::Obj<c_S>& x) { return pt_repr(x); }",
+        "pt::Str pt_str(const pt::Obj<c_E>& x) { return pt_repr(x); }",
+        "pt::Str pt_repr(const pt::Obj<c_E>& x) { return f_E___repr___",
+    ] {
+        assert!(cpp.contains(want), "{want} がない：\n{cpp}");
+    }
+    // __hash__ を書いていない dataclass は、辞書のキーや集合の要素にできないので、pt_hash を書かない。
+    assert!(!cpp.contains("pt_hash(const pt::Obj<c_S>&"), "{cpp}");
+    // フィールドのない dataclass。
+    let cpp = build("@dataclass\nclass Z:\n  pass\nprint(Z() == Z(), Z())\n");
+    for want in [
+        "bool pt_eq(const pt::Obj<c_Z>& a, const pt::Obj<c_Z>& b) { (void)a; (void)b; return true; }",
+        "pt::Str pt_repr(const pt::Obj<c_Z>& x) { (void)x; return pt::Str(\"Z()\", 3); }",
+    ] {
+        assert!(cpp.contains(want), "{want} がない：\n{cpp}");
+    }
+}

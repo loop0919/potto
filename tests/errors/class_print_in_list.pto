@@ -1,0 +1,11 @@
+class R:
+    def __init__(self, v):
+        self.v = v
+
+    def __str__(self):
+        return f"R{self.v}"
+
+
+r = R(1)
+print(r)
+print([r])

@@ -1,0 +1,8 @@
+class N:
+    def __init__(self, v):
+        self.v = v
+
+
+n = N(1)
+print(n.v)
+print(n)

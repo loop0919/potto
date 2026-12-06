@@ -1,0 +1,56 @@
+# expect: python
+# クラスの表示。print・str・f 文字列は __str__、なければ __repr__。リストやタプルや辞書の中は __repr__。
+
+
+class R:
+    def __init__(self, v):
+        self.v = v
+
+    def __str__(self):
+        return f"R{self.v}"
+
+
+class E:
+    def __init__(self, v):
+        self.v = v
+
+    def __repr__(self):
+        return f"E({self.v})"
+
+
+class B:
+    def __init__(self, v):
+        self.v = v
+
+    def __str__(self):
+        return "b" + str(self.v)
+
+    def __repr__(self):
+        return f"B<{self.v}>"
+
+
+# __str__ だけのクラス。
+r = R(1)
+print(r)
+print(str(r), str(r) + "!", f"[{r}]", f"{r}{R(2)}", len(str(r)))
+
+# __repr__ だけのクラス。
+e = E(2)
+print(e)
+print([e], (e, 1), {e: 3}, str(e), f"{e}", [[e], []])
+
+# 両方あるクラス。
+b = B(3)
+print(b)
+print([b], (b,), {1: b}, str(b), f"{b}", str([b]))
+
+# print(*objs) と、map(str, ...)。
+objs = [B(4), B(5)]
+print(*objs)
+print(*objs, sep=", ")
+print(*[E(6)], *objs, r, sep="|")
+print(list(map(str, objs)), " ".join([str(x) for x in objs]))
+
+# 表示の後の書き換えは、次の表示に出る。
+objs[0].v = 40
+print(*objs, objs)

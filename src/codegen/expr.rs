@@ -700,7 +700,7 @@ impl<'a> Gen<'a> {
         self.call_def(
             func_name(&f.name.name, index),
             None,
-            &f.params,
+            &param_slots(&f.params),
             &func.params,
             args,
         )
@@ -712,17 +712,17 @@ impl<'a> Gen<'a> {
         let (params, _) = &body.nested[&def];
         let f = self.defs[&def];
         let name = self.nested_ref(def);
-        self.call_def(name, None, &f.params, params, args)
+        self.call_def(name, None, &param_slots(&f.params), params, args)
     }
 
-    /// def（C++ の名前は name、引数は ps、その型は params）の呼び出し。引数を書いた順に評価し、位置引数・
-    /// 名前つき引数・既定値の順に埋める。メソッドは、受け手 recv を最初に評価して最初の引数にする（ps と
-    /// params は self の後の引数）。
+    /// def（C++ の名前は name、引数の名前と既定値は ps、その型は params）の呼び出し。引数を書いた順に評価し、
+    /// 位置引数・名前つき引数・既定値の順に埋める。メソッドは、受け手 recv を最初に評価して最初の引数にする
+    /// （ps と params は self の後の引数）。dataclass を作る呼び出しでは、ps はフィールドの名前と既定値。
     pub(super) fn call_def(
         &mut self,
         name: String,
         recv: Option<&Expr>,
-        ps: &[Param],
+        ps: &[ParamSlot],
         params: &[Type],
         args: &[Arg],
     ) -> String {
@@ -736,7 +736,7 @@ impl<'a> Gen<'a> {
             let i = match a {
                 Arg::Keyword(k, _) => ps
                     .iter()
-                    .position(|p| p.name.name == k.name)
+                    .position(|(p, _)| *p == k.name)
                     .expect("名前つき引数の名前は型検査で確かめた"),
                 _ => {
                     next += 1;
@@ -749,16 +749,23 @@ impl<'a> Gen<'a> {
             .into_iter()
             .chain(slots.into_iter().zip(ps).zip(params).map(|((slot, p), t)| {
                 slot.unwrap_or_else(|| {
-                    let d = p
-                        .default
-                        .as_ref()
-                        .expect("既定値のない引数は型検査で確かめた");
+                    let d = p.1.expect("既定値のない引数は型検査で確かめた");
                     const_value(d, t)
                 })
             }))
             .collect();
         wrap(pre, format!("{name}({})", values.join(", ")))
     }
+}
+
+/// 呼び出し先の引数の名前と既定値（def の引数か、dataclass のフィールド）。
+pub(super) type ParamSlot<'e> = (&'e str, Option<&'e Expr>);
+
+/// def の引数の名前と既定値。
+pub(super) fn param_slots(ps: &[Param]) -> Vec<ParamSlot<'_>> {
+    ps.iter()
+        .map(|p| (p.name.name.as_str(), p.default.as_ref()))
+        .collect()
 }
 
 /// 二項演算子の C++ の式。x と y は評価済みか単純な、値を読む式。ta と tb はその型。

@@ -1,0 +1,4 @@
+dataclass_default_order.pto:7:5: エラー: 既定値のないフィールド b は、既定値のあるフィールドより前に書きます
+  |
+7 |     b: int
+  |     ^

@@ -182,6 +182,10 @@ template <class T>
 void put(const Set<T>& s) {
   put(pt::to_str(s));
 }
+template <UserClass T>
+void put(const T& x) {
+  put(pt::to_str(x));
+}
 }  // namespace detail
 
 // print(*args, sep=sep, end=end)。各引数は str() で表示する。
