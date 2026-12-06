@@ -80,7 +80,8 @@ pub fn cxx() -> String {
         .unwrap_or_else(|| "g++".to_string())
 }
 
-/// potto.hpp 以外の部品を順につなぐ。`#pragma once` と `#include "..."` の行は除く。
+/// potto.hpp 以外の部品を順につなぐ。`#pragma once` と `#include "..."` の行は除き、コメントを消す
+/// （`strip_comments`。提出の長さを AtCoder の上限から遠ざける）。
 pub fn runtime_amalgamated() -> String {
     let mut out = String::new();
     for (name, text) in RUNTIME_FILES {
@@ -96,7 +97,62 @@ pub fn runtime_amalgamated() -> String {
             out.push('\n');
         }
     }
+    strip_comments(&out)
+}
+
+/// C++ から `//` のコメントを消す。コメントだけの行は行ごと、行末のコメントは前の空白ごと消し、
+/// 元の空行は残す。文字列 "…" と文字 '…' の中は消さない。ランタイムが使わない書き方（`/* */`、
+/// 前置きのある文字列や文字 `R"(…)"` `u8'a'`、桁区切り `1'000`、行末の `\`）は、消し方を誤らない
+/// ように止める（ランタイムは埋め込みなので、テストの `runtime_has_no_comments` で見つかる）。
+fn strip_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        assert!(
+            !line.trim_end().ends_with('\\'),
+            "ランタイムの行末に \\ があります: {line}"
+        );
+        let code = code_part(line).trim_end();
+        if code.is_empty() && !line.trim().is_empty() {
+            continue;
+        }
+        out.push_str(code);
+        out.push('\n');
+    }
     out
+}
+
+/// 行のうち、`//` のコメントより前の部分。
+fn code_part(line: &str) -> &str {
+    let b = line.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        match quote {
+            Some(_) if c == b'\\' => i += 1,
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == b'"' || c == b'\'' => {
+                let prefixed = i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+                assert!(
+                    !prefixed,
+                    "ランタイムに前置きのある文字列か桁区切りがあります: {line}"
+                );
+                quote = Some(c);
+            }
+            None if line[i..].starts_with("//") => return &line[..i],
+            None => assert!(
+                !line[i..].starts_with("/*"),
+                "ランタイムに /* */ のコメントがあります: {line}"
+            ),
+        }
+        i += 1;
+    }
+    assert!(
+        quote.is_none(),
+        "ランタイムに閉じていない文字列があります: {line}"
+    );
+    line
 }
 
 /// プログラム部分の C++ と警告。エラーがあれば、エラーを含む診断すべて。
@@ -333,6 +389,57 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// 提出用のランタイムにはコメントを入れない（提出の長さを減らす）。元の空行は残す。
+    #[test]
+    fn runtime_has_no_comments() {
+        let rt = runtime_amalgamated();
+        let left: Vec<&str> = rt.lines().filter(|l| l.contains("//")).collect();
+        assert!(
+            left.iter().all(|l| l.contains("\"//") || l.contains("://")),
+            "コメントが残っている: {left:?}"
+        );
+        assert!(rt.lines().any(|l| l.is_empty()));
+    }
+
+    /// コメントだけの行は行ごと、行末のコメントは前の空白ごと消す。文字列と文字の中の // は残す。
+    #[test]
+    fn strip_comments_keeps_code_and_literals() {
+        let src = "\
+// 先頭のコメント
+#pragma GCC optimize(\"fp-contract=off\")
+int a = 1;  // 行末のコメント
+
+    // 字下げしたコメント
+const char* u = \"https://x // y\";
+char q = '\"'; char e = '\\''; char s = '/';
+f(\"a\\\"// b\", '/') + 3; // \"閉じない
+";
+        let expected = "\
+#pragma GCC optimize(\"fp-contract=off\")
+int a = 1;
+
+const char* u = \"https://x // y\";
+char q = '\"'; char e = '\\''; char s = '/';
+f(\"a\\\"// b\", '/') + 3;
+";
+        assert_eq!(strip_comments(src), expected);
+    }
+
+    /// ランタイムが使わない書き方は、消し方を誤らないように止める。
+    #[test]
+    fn strip_comments_rejects_unsupported() {
+        for src in [
+            "a /* b */ c\n",
+            "auto r = R\"(x // y)\";\n",
+            "int n = 1'000;\n",
+            "#define X 1 \\\n",
+            "auto s = \"閉じない;\n",
+        ] {
+            let r = std::panic::catch_unwind(|| strip_comments(src));
+            assert!(r.is_err(), "止まらなかった: {src:?}");
         }
     }
 
