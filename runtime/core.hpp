@@ -48,6 +48,7 @@ inline constexpr std::string_view negative_float_pow = "負の数を小数で累
 inline constexpr std::string_view float_overflow = "小数があふれました";
 inline constexpr std::string_view out_of_memory = "メモリが足りません";
 inline constexpr std::string_view func_unset = "関数を入れる前の変数を呼びました";
+inline constexpr std::string_view unset_object = "オブジェクトを入れる前の変数を使いました";
 
 inline constexpr std::string_view pop_empty = "空のリストから取り出せません";
 // a.sort(key=) の key が、並べているリストを変えた（Python の ValueError: list modified during sort）。

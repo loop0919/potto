@@ -30,6 +30,7 @@ pub const RUNTIME_FILES: &[(&str, &str)] = &[
     ("int.hpp", include_str!("../runtime/int.hpp")),
     ("float.hpp", include_str!("../runtime/float.hpp")),
     ("str.hpp", include_str!("../runtime/str.hpp")),
+    ("object.hpp", include_str!("../runtime/object.hpp")),
     ("list.hpp", include_str!("../runtime/list.hpp")),
     ("dict.hpp", include_str!("../runtime/dict.hpp")),
     ("iter.hpp", include_str!("../runtime/iter.hpp")),

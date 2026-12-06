@@ -6,6 +6,7 @@
 #include "int.hpp"
 #include "float.hpp"
 #include "str.hpp"
+#include "object.hpp"
 #include "list.hpp"
 #include "dict.hpp"
 #include "iter.hpp"

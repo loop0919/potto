@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: CC0-1.0
+// オブジェクトのハンドル（pt::Obj）と特殊メソッドへのつなぎの単体テスト。tests/runtime.rs が runtime_test.cpp と同じ組み合わせで動かす。
+#include "potto.hpp"
+
+using pt::i64;
+using pt::Str;
+
+static int failures = 0;
+
+#define CHECK(e)                                                                           \
+  do {                                                                                     \
+    if (!(e)) {                                                                            \
+      std::fprintf(stderr, "object_test.cpp:%d: CHECK(%s) が失敗しました\n", __LINE__, #e); \
+      ++failures;                                                                          \
+    }                                                                                      \
+  } while (0)
+
+// 生成したコードが書くものと同じ形のつなぎ。
+struct P {
+  i64 x;
+};
+inline pt::Str pt_str(const pt::Obj<P>& p) { return "P(" + pt::to_str(p->x) + ")"; }
+inline pt::Str pt_repr(const pt::Obj<P>& p) { return pt_str(p); }
+inline bool pt_eq(const pt::Obj<P>& a, const pt::Obj<P>& b) { return a->x == b->x; }
+inline pt::u64 pt_hash(const pt::Obj<P>& p) { return pt::hash(p->x); }
+inline bool pt_lt(const pt::Obj<P>& a, const pt::Obj<P>& b) { return a->x < b->x; }
+
+// pt_eq がいつも false のクラス。
+struct Q {
+  i64 x;
+};
+inline pt::Str pt_str(const pt::Obj<Q>&) { return "Q"; }
+inline pt::Str pt_repr(const pt::Obj<Q>&) { return "Q"; }
+inline bool pt_eq(const pt::Obj<Q>&, const pt::Obj<Q>&) { return false; }
+inline pt::u64 pt_hash(const pt::Obj<Q>& q) { return pt::hash(q->x); }
+inline bool pt_lt(const pt::Obj<Q>&, const pt::Obj<Q>&) { return false; }
+
+struct V : pt::ValueObj {
+  i64 x;
+};
+inline pt::Str pt_str(const V& v) { return "V(" + pt::to_str(v.x) + ")"; }
+inline pt::Str pt_repr(const V& v) { return pt_str(v); }
+inline bool pt_eq(const V& a, const V& b) { return a.x == b.x; }
+inline pt::u64 pt_hash(const V& v) { return pt::hash(v.x); }
+inline bool pt_lt(const V& a, const V& b) { return a.x < b.x; }
+
+static V mkv(i64 x) {
+  V v;
+  v.x = x;
+  return v;
+}
+
+static void handle() {
+  auto a = pt::Obj<P>::make(1);
+  auto b = a;
+  b->x = 5;
+  CHECK(a->x == 5 && a.same(b) && a.id() == b.id());
+  auto c = pt::Obj<P>::make(2);
+  CHECK(!a.same(c) && a.id() != c.id());
+  pt::Obj<P> e;
+  CHECK(e.same(pt::Obj<P>{}));
+  e = a;
+  CHECK(e.same(a));
+  e = std::move(c);
+  CHECK(e->x == 2);
+  CHECK(pt::truthy(a));
+}
+
+static void printing() {
+  auto a = pt::Obj<P>::make(5);
+  auto c = pt::Obj<P>::make(2);
+  CHECK(pt::to_str(pt::List<pt::Obj<P>>{a, c}) == "[P(5), P(2)]");
+  CHECK(pt::to_str(a) == "P(5)");
+  CHECK(pt::repr(a) == "P(5)");
+  CHECK(pt::repr(std::tuple{a, i64{1}}) == "(P(5), 1)");
+  auto v = mkv(3);
+  CHECK(pt::to_str(v) == "V(3)" && pt::repr(v) == "V(3)");
+  CHECK(pt::truthy(v));
+}
+
+static void keys_and_search() {
+  auto a = pt::Obj<P>::make(1);
+  pt::Dict<pt::Obj<P>, i64> d;
+  d.set(a, 7);
+  CHECK(d.get(a) == 7);
+  CHECK(d.get(pt::Obj<P>::make(1)) == 7);  // 別のオブジェクトでも pt_eq が等しければ引ける
+  auto q = pt::Obj<Q>::make(1);
+  CHECK(pt::List<pt::Obj<Q>>{q}.count(q) == 1);
+  CHECK(pt::List<pt::Obj<Q>>{q}.index(q) == 0);
+  CHECK(pt::List<pt::Obj<Q>>{pt::Obj<Q>::make(1)}.count(q) == 0);
+  pt::Dict<V, i64> dv;
+  dv.set(mkv(4), 9);
+  CHECK(dv.get(mkv(4)) == 9);
+  CHECK(mkv(1) == mkv(1) && !(mkv(1) == mkv(2)));
+}
+
+static void ordering() {
+  pt::List<pt::Obj<P>> xs{pt::Obj<P>::make(2), pt::Obj<P>::make(1), pt::Obj<P>::make(2), pt::Obj<P>::make(1)};
+  auto first1 = xs.get(1);
+  auto first2 = xs.get(0);
+  xs.sort(false);
+  CHECK(xs.get(0).same(first1) && xs.get(2).same(first2));  // 同じ x は元の順
+  auto u = pt::Obj<Q>::make(1);
+  auto w = pt::Obj<Q>::make(2);
+  // pt_lt も pt_eq も偽の2つは、タプルの比べで次の要素へ進まない（Python と同じ）。
+  CHECK(!(std::tuple{u, i64{1}} < std::tuple{w, i64{2}}));
+  CHECK((std::tuple{u, i64{1}} < std::tuple{u, i64{2}}));
+  CHECK(pt::Obj<P>::make(1) < pt::Obj<P>::make(2));
+  CHECK(pt::Obj<P>::make(2) > pt::Obj<P>::make(1));
+  CHECK(mkv(1) < mkv(2));
+}
+
+int main() {
+  handle();
+  printing();
+  keys_and_search();
+  ordering();
+  if (failures != 0) {
+    std::fprintf(stderr, "%d 件の CHECK が失敗しました\n", failures);
+    return 1;
+  }
+  return 0;
+}

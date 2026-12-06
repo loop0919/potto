@@ -25,6 +25,10 @@ static void show(const T& x) {
   pt::print(" ", "\n", x);
 }
 
+struct UnsetP {
+  i64 x;
+};
+
 static int body() {
   pt::file_name = "c.pto";
   POTTO_LINE(3);
@@ -153,6 +157,9 @@ static int body() {
     show(pt::repr(pt::input_line()));
     show(pt::repr(pt::input_line()));
     show(pt::repr(pt::input_line()));
+  } else if (w == "unset_object") {
+    pt::Obj<UnsetP> p;
+    show(p->x);
   } else if (w == "nonblocking_input") {
     // ノンブロッキングの標準入力でも、入力の終わりと取り違えずに待つ。
     ::fcntl(0, F_SETFL, ::fcntl(0, F_GETFL) | O_NONBLOCK);

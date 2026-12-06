@@ -161,6 +161,16 @@ unit_tests!(
     containers_ubsan_unchecked
 );
 
+unit_tests!(
+    "object_test",
+    object_checked_o0,
+    object_unchecked_o0,
+    object_checked_o2,
+    object_unchecked_o2,
+    object_ubsan_checked,
+    object_ubsan_unchecked
+);
+
 #[test]
 fn overflow_message() {
     let exe = compile("overflow_message", "O0", true);
@@ -442,6 +452,13 @@ const CASES: &[(&str, &str, Want, Want)] = &[
     ("exit_wrap", "", Exit(3, ""), Exit(3, "")),
     // C++ の例外（メモリの確保の失敗など）は、異常終了ではなく実行時エラーにする。
     ("repeat_huge", "", Fail(NO_MEMORY, ""), Fail(NO_MEMORY, "")),
+    // 何も指さない変数のフィールドは、検査を外した build では読めない（未定義動作）ので動かさない。
+    (
+        "unset_object",
+        "",
+        Fail("オブジェクトを入れる前の変数を使いました", ""),
+        Skip,
+    ),
     (
         "throw_bad_alloc",
         "",
