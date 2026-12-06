@@ -294,11 +294,50 @@ print(\"\u{202E}a\")  # \u{202E} の向き
 fn build_output_fits_atcoder() {
     let dir = TempDir::new("build-fits");
     let source = "\
+from dataclasses import dataclass
+
 a = [3, 1, 2]
 d = {\"x\": 10}
 s = {5, 6, 5}
 sq = [x * x for x in a]
 print(sorted(a, key=v => -v), d[\"x\"], len(s), sq, f\"{2 / 3:.3f}\")
+
+
+class UnionFind:
+    def __init__(self, n):
+        self.parent = list(range(n))
+
+    def find(self, x):
+        if self.parent[x] == x:
+            return x
+        self.parent[x] = self.find(self.parent[x])
+        return self.parent[x]
+
+    def union(self, a, b):
+        self.parent[self.find(a)] = self.find(b)
+
+
+@dataclass
+class P:
+    x: int
+    y: int
+
+
+class S:
+    def __init__(self, total, size):
+        self.total = total
+        self.size = size
+
+
+def merge(a, b):
+    return S(a.total + b.total, a.size + b.size)
+
+
+uf = UnionFind(4)
+uf.union(0, 1)
+p = P(1, 2)
+m = merge(S(1, 1), S(2, 1))
+print(uf.find(0) == uf.find(1), p, m.total, m.size)
 ";
     dir.write("main.pto", source);
     let out = output(
@@ -325,7 +364,10 @@ print(sorted(a, key=v => -v), d[\"x\"], len(s), sq, f\"{2 / 3:.3f}\")
     let run = output(&mut Command::new(&exe), b"");
     assert_code(&run, 0);
     // python3 で `=>` を lambda に直して出した結果。
-    assert_eq!(text(&run.stdout), "[3, 2, 1] 10 2 [9, 1, 4] 0.667\n");
+    assert_eq!(
+        text(&run.stdout),
+        "[3, 2, 1] 10 2 [9, 1, 4] 0.667\nTrue P(x=1, y=2) 3 2\n"
+    );
 }
 
 #[test]
