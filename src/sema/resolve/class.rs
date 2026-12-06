@@ -61,6 +61,7 @@ impl<'a> Resolver<'a> {
         self.res.refs.insert(c.name.id, Ref::Class(s.id));
         let decorated = self.class_decorators(c);
         self.class_bases(c);
+        self.private_names(c);
         let has_init = c
             .body
             .stmts
@@ -156,6 +157,25 @@ impl<'a> Resolver<'a> {
             }
         }
         decorated
+    }
+
+    /// クラスの本体（メソッドの中の入れ子の def・無名関数・内包表記も）の、`__x` の形の名前（`__` で
+    /// 始まり `__` で終わらない）。Python はクラスの中でこの名前を `_A__x` に変える（名前、属性、
+    /// メソッド、引数、名前つき引数）ので、まだ書けない。名前ごとに1つ、最初の位置に出す。
+    fn private_names(&mut self, c: &ClassDef) {
+        let mut found: Vec<(String, Span)> = Vec::new();
+        private_in_stmts(&c.body.stmts, &mut |name, at| {
+            if is_private(name) {
+                found.push((name.to_string(), at));
+            }
+        });
+        found.sort_by_key(|(_, at)| at.start);
+        let mut seen = HashSet::new();
+        for (name, at) in found {
+            if seen.insert(name) {
+                self.error(msg::unsupported("__ で始まる名前"), at);
+            }
+        }
     }
 
     /// 基底は `object` だけを書ける（`class A(object)`）。基底の式は名前解決しない。
@@ -262,6 +282,69 @@ fn is_dataclass(e: &Expr) -> bool {
 /// `__名前__` の形の名前か。
 fn is_dunder(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
+}
+
+/// Python がクラスの中で名前を変える `__x` の形（`__` で始まり、`__` で終わらない）か。
+fn is_private(name: &str) -> bool {
+    name.starts_with("__") && !name.ends_with("__")
+}
+
+/// 文の並びの中の名前（名前の式、属性の名前、無名関数の引数、名前つき引数、def の名前と引数、
+/// global・nonlocal・`input:` の名前）を f に渡す。if・while・for の本体と def の中（デコレータ、既定値、
+/// 本体）にも入る。class の中と、import のモジュールの名前と、型注釈は見ない。
+fn private_in_stmts(ss: &[Stmt], f: &mut dyn FnMut(&str, Span)) {
+    each_stmt_expr_in(ss, &mut |e| private_in_expr(e, f));
+    let mut stmts = Vec::new();
+    flat_stmts(ss, &mut stmts);
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Def(d) => {
+                f(&d.name.name, d.name.span);
+                for e in &d.decorators {
+                    private_in_expr(e, f);
+                }
+                for p in &d.params {
+                    f(&p.name.name, p.name.span);
+                    if let Some(e) = &p.default {
+                        private_in_expr(e, f);
+                    }
+                }
+                private_in_stmts(&d.body.stmts, f);
+            }
+            StmtKind::Global(names) | StmtKind::Nonlocal(names) => {
+                for n in names {
+                    f(&n.name, n.span);
+                }
+            }
+            StmtKind::Input(decls) => {
+                for n in decls.iter().flat_map(|d| &d.names) {
+                    f(&n.name, n.span);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 式の中の名前（名前の式、属性の名前、無名関数の引数、名前つき引数）を f に渡す。
+fn private_in_expr(e: &Expr, f: &mut dyn FnMut(&str, Span)) {
+    each_expr(e, &mut |x| match &x.kind {
+        ExprKind::Name(n) => f(n, x.span),
+        ExprKind::Attribute(_, a) => f(&a.name, a.span),
+        ExprKind::Lambda { params, .. } => {
+            for p in params {
+                f(&p.name, p.span);
+            }
+        }
+        ExprKind::Call { args, .. } => {
+            for a in args {
+                if let Arg::Keyword(k, _) = a {
+                    f(&k.name, k.span);
+                }
+            }
+        }
+        _ => {}
+    });
 }
 
 /// 代入先が名前だけ（名前のタプル・リストと `*` も）か。
@@ -997,7 +1080,7 @@ mod tests {
             ]
         );
         ok(
-            "class A:\n  def __init__(self, a, b=1):\n    self.a = a\n  def __eq__(self, o):\n    return True\n  def __hash__(self):\n    return 0\n  def __lt__(self, o):\n    return True\n  def __str__(self):\n    return ''\n  def __repr__(self):\n    return ''\n  def __add__(self, o):\n    return self\n  def __sub__(self, o):\n    return self\n  def __mul__(self, o):\n    return self\n  def __private(self):\n    return 0\n",
+            "class A:\n  def __init__(self, a, b=1):\n    self.a = a\n  def __eq__(self, o):\n    return True\n  def __hash__(self):\n    return 0\n  def __lt__(self, o):\n    return True\n  def __str__(self):\n    return ''\n  def __repr__(self):\n    return ''\n  def __add__(self, o):\n    return self\n  def __sub__(self, o):\n    return self\n  def __mul__(self, o):\n    return self\n",
         );
         assert_eq!(
             errs_at("class A:\n  def f(self):\n    pass\n  def f(self):\n    pass\n"),
@@ -1007,6 +1090,55 @@ mod tests {
             errs("class A:\n  def __init__():\n    pass\n"),
             vec![msg::method_without_self("__init__")]
         );
+    }
+
+    #[test]
+    fn private_names() {
+        // Python がクラスの中で名前を変える `__x`（`__` で終わらないもの）は書けない。名前ごとに1つ、
+        // 最初の位置に出す。
+        let private = |at: &str| format!("{}@{at}", msg::unsupported("__ で始まる名前"));
+        // メソッドの名前（呼び出しも同じ名前）。
+        assert_eq!(
+            errs_at(
+                "class A:\n  def __private(self):\n    return 0\n  def g(self):\n    return self.__private()\n"
+            ),
+            vec![private("2:7")]
+        );
+        // __init__ の self.__n。
+        assert_eq!(
+            errs_at("class A:\n  def __init__(self):\n    self.__n = 1\n    print(self.__n)\n"),
+            vec![private("3:10")]
+        );
+        // メソッドの中の名前（モジュールの __k があっても）。
+        assert_eq!(
+            errs_at("__k = 5\nclass A:\n  def f(self):\n    return __k\n"),
+            vec![private("4:12")]
+        );
+        // 引数と、呼び出しの名前つき引数。
+        assert_eq!(
+            errs_at(
+                "def g(a, b=0):\n  return a\nclass A:\n  def f(self, __a):\n    return g(__a, __b=1)\n"
+            ),
+            vec![private("4:15"), private("5:19")]
+        );
+        // 入れ子の def、無名関数、内包表記、global の名前と、クラスの直下のフィールド。
+        assert_eq!(
+            errs_at(
+                "__h = 0\nclass A:\n  __f: int\n  def f(self):\n    def __g():\n      global __h\n    k = __x => __x\n    return [__y for __y in range(3)]\n"
+            ),
+            vec![
+                private("3:3"),
+                private("5:9"),
+                private("6:14"),
+                private("7:9"),
+                private("8:13"),
+            ]
+        );
+        // `__` で終わる名前と `_x` は書ける。クラスの外は変わらない。
+        ok(
+            "class A:\n  def __init__(self):\n    self.__x__ = 1\n    self._a = 2\n    __ = 3\n    ___ = 4\n  def __eq__(self, o):\n    return True\n",
+        );
+        ok("__k = 1\ndef f(__a):\n  return __a + __k\nprint(f(__a=2))\n");
     }
 
     #[test]
