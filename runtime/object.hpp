@@ -28,20 +28,19 @@ class Obj {
     if (box_ != nullptr) ++box_->rc;
   }
   Obj(Obj&& o) noexcept : box_(o.box_) { o.box_ = nullptr; }
+  // 代入元が、手放すオブジェクトの中にあっても読めるように、先に新しい指し先を確保してから手放す（cur = cur->next）。
   Obj& operator=(const Obj& o) noexcept {
-    if (this != &o) {
-      if (o.box_ != nullptr) ++o.box_->rc;
-      release();
-      box_ = o.box_;
-    }
+    auto* nb = o.box_;
+    if (nb != nullptr) ++nb->rc;
+    release();
+    box_ = nb;
     return *this;
   }
   Obj& operator=(Obj&& o) noexcept {
-    if (this != &o) {
-      release();
-      box_ = o.box_;
-      o.box_ = nullptr;
-    }
+    auto* nb = o.box_;
+    o.box_ = nullptr;
+    release();
+    box_ = nb;
     return *this;
   }
   ~Obj() { release(); }

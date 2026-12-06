@@ -50,6 +50,65 @@ static V mkv(i64 x) {
   return v;
 }
 
+struct Node {
+  pt::Obj<Node> next;
+  i64 x;
+};
+
+// 壊されたときに数える。
+static int destroyed = 0;
+struct Tracker {
+  Tracker() = default;
+  Tracker(const Tracker&) = delete;
+  ~Tracker() { ++destroyed; }
+};
+struct T1 {
+  Tracker t;
+};
+struct Chain {
+  Tracker t;
+  pt::Obj<T1> inner;
+};
+
+static void lifetime() {
+  destroyed = 0;
+  {
+    auto a = pt::Obj<T1>::make();
+    auto b = a;
+    auto c = std::move(b);
+    a = a;
+    auto& ar = a;
+    a = std::move(ar);
+    auto d = c;
+    CHECK(destroyed == 0);
+    a = pt::Obj<T1>{};
+    c = pt::Obj<T1>{};
+    CHECK(destroyed == 0);
+  }
+  CHECK(destroyed == 1);
+  destroyed = 0;
+  {
+    auto c = pt::Obj<Chain>::make();
+    c->inner = pt::Obj<T1>::make();
+    CHECK(destroyed == 0);
+  }
+  CHECK(destroyed == 2);  // Chain と、それだけが持つ T1
+  // 代入元が手放すオブジェクトの中にある（cur = cur->next）。
+  auto n1 = pt::Obj<Node>::make(pt::Obj<Node>{}, i64{1});
+  auto n2 = pt::Obj<Node>::make(n1, i64{2});
+  n1 = pt::Obj<Node>{};
+  n2 = n2->next;  // コピー
+  CHECK(n2->x == 1);
+  auto m2 = pt::Obj<Node>::make(pt::Obj<Node>::make(pt::Obj<Node>{}, i64{1}), i64{2});
+  m2 = std::move(m2->next);  // ムーブ
+  CHECK(m2->x == 1);
+  auto s = pt::Obj<Node>::make(pt::Obj<Node>{}, i64{3});
+  auto& r = s;
+  s = r;
+  s = std::move(r);
+  CHECK(s->x == 3);
+}
+
 static void handle() {
   auto a = pt::Obj<P>::make(1);
   auto b = a;
@@ -112,6 +171,7 @@ static void ordering() {
 
 int main() {
   handle();
+  lifetime();
   printing();
   keys_and_search();
   ordering();
