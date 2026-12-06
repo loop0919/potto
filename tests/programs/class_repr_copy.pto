@@ -165,3 +165,46 @@ class W:
 w = W(U(Y(1), 2), 3)
 print(w)
 print(w)
+
+
+# 集合の repr：Python と同じく、要素をすべて取り出してから repr する（__repr__ が足した要素は出さない）。
+class SK:
+    def __init__(self, v):
+        self.v = v
+
+    def __repr__(self):
+        if self.v < 3:
+            st.add(SK(self.v + 10))
+        return "K" + str(self.v)
+
+    def __hash__(self):
+        return self.v
+
+    def __eq__(self, o):
+        return self.v == o.v
+
+
+st = {SK(1), SK(2)}
+print(st)
+print(len(st))
+
+
+# 辞書の repr：Python と同じく、__repr__ が足したキーも、入れた順に続けて出す。消したキーは出さない。
+class DV:
+    def __init__(self, v):
+        self.v = v
+
+    def __repr__(self):
+        if self.v < 3:
+            dv[self.v + 10] = DV(self.v + 10)
+        if self.v == 11:
+            dv.pop(2)
+        return "D" + str(self.v)
+
+
+dv = {1: DV(1), 2: DV(2)}
+print(dv)
+print(len(dv))
+dv = {1: DV(5), 2: DV(1), 3: DV(6)}
+print(dv)
+print(len(dv))

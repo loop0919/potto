@@ -166,6 +166,20 @@ class Dict {
   bool same_as(const Dict& o) const { return box_ == o.box_; }
   // 指している辞書の番号（同じ辞書なら同じ）。repr の途中かどうか（pt::ReprGuard）を覚えるのに使う。
   u64 id() const noexcept { return static_cast<u64>(reinterpret_cast<std::uintptr_t>(box_)); }
+  // 入れた順の pos 番目から先で、生きている最初の要素のキーと値を k と v にコピーし、pos をその次にする。なければ
+  // false。繰り返しと違い、キーの増減を確かめない（print.hpp の辞書の repr が、Python と同じく、利用者の __repr__ が
+  // 辞書を変えても続けるため）。毎回いまの大きさと比べるので、詰め直しで entries が縮んでも安全である。
+  bool entry_from(std::size_t& pos, K& k, V& v) const {
+    const auto& es = b().entries;
+    while (pos < es.size()) {
+      const auto& e = es[pos++];
+      if (!e.live) continue;
+      k = e.k;
+      v = e.v;
+      return true;
+    }
+    return false;
+  }
   // 順によらない比較。
   friend bool operator==(const Dict& x, const Dict& y) {
     if (x.len() != y.len()) return false;

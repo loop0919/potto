@@ -117,23 +117,40 @@ Str vtuple_repr(const VTuple<T>& a) {
   s += ')';
   return s;
 }
+// キーと値の repr が利用者のクラスの repr を呼びうる辞書は、Python の dict の repr と同じく、利用者の __repr__ が
+// 辞書のキーを増減しても止めずに、入れた順の次の要素へ進む（Dict::entry_from。キーと値は取り出したコピー）。
 template <class K, class V>
 Str dict_repr(const Dict<K, V>& d) {
   if (d.len() == 0) return "{}";
   Str s = "{";
-  auto it = pt::dict_items(d);
-  std::tuple<K, V> kv;
   bool first = true;
-  while (it.next(kv)) {
-    if (!first) s += ", ";
-    first = false;
-    s += pt::repr(std::get<0>(kv));
-    s += ": ";
-    s += pt::repr(std::get<1>(kv));
+  if constexpr (ReachesUser<K>::value || ReachesUser<V>::value) {
+    std::size_t pos = 0;
+    K k{};
+    V v{};
+    while (d.entry_from(pos, k, v)) {
+      if (!first) s += ", ";
+      first = false;
+      s += pt::repr(k);
+      s += ": ";
+      s += pt::repr(v);
+    }
+  } else {
+    auto it = pt::dict_items(d);
+    std::tuple<K, V> kv;
+    while (it.next(kv)) {
+      if (!first) s += ", ";
+      first = false;
+      s += pt::repr(std::get<0>(kv));
+      s += ": ";
+      s += pt::repr(std::get<1>(kv));
+    }
   }
   s += '}';
   return s;
 }
+// 要素の repr が利用者のクラスの repr を呼びうる集合は、Python の set の repr と同じく、要素をすべて取り出してから
+// repr する（利用者の __repr__ が集合を変えても、表示する要素は変わらない）。
 template <class T>
 Str set_repr(const Set<T>& st) {
   if (st.len() == 0) return "set()";
@@ -141,10 +158,21 @@ Str set_repr(const Set<T>& st) {
   auto it = pt::iter(st);
   T x;
   bool first = true;
-  while (it.next(x)) {
-    if (!first) s += ", ";
-    first = false;
-    s += pt::repr(x);
+  if constexpr (ReachesUser<T>::value) {
+    std::vector<T> xs;
+    xs.reserve(static_cast<std::size_t>(st.len()));
+    while (it.next(x)) xs.push_back(x);
+    for (const T& y : xs) {
+      if (!first) s += ", ";
+      first = false;
+      s += pt::repr(y);
+    }
+  } else {
+    while (it.next(x)) {
+      if (!first) s += ", ";
+      first = false;
+      s += pt::repr(x);
+    }
   }
   s += '}';
   return s;
