@@ -64,6 +64,9 @@ pub(super) struct ClassType {
     pub(super) methods: Vec<(String, NodeId)>,
     /// 名前解決が断ったメソッドの名前（書けないデコレータ、self の引数がない）。
     bad_methods: HashSet<String>,
+    /// `__init__` の外で作るフィールドとして、名前解決が診断を出した名前（`ClassRes::outside_fields`）。
+    /// この名前の読み書きと呼び出しには、診断を重ねない。
+    outside_fields: HashSet<String>,
 }
 
 impl ClassType {
@@ -230,6 +233,11 @@ impl<'a> Infer<'a> {
             defaults,
             methods,
             bad_methods,
+            outside_fields: self.res.classes[index]
+                .outside_fields
+                .iter()
+                .cloned()
+                .collect(),
         });
         order
     }
@@ -601,7 +609,7 @@ impl<'a> Infer<'a> {
                 let class = self.class(c);
                 if let Some(t) = class.field(name) {
                     Outcome::Done(t.clone(), Impl::None)
-                } else if class.bad_methods.contains(name) {
+                } else if class.bad_methods.contains(name) || class.outside_fields.contains(name) {
                     Outcome::Silent
                 } else if class.method(name).is_some() {
                     self.unsupported_outcome("メソッドを値として使うこと", span)
@@ -637,7 +645,7 @@ impl<'a> Infer<'a> {
                             Outcome::Fail(d)
                         }
                     }
-                } else if class.bad_methods.contains(name) {
+                } else if class.bad_methods.contains(name) || class.outside_fields.contains(name) {
                     Outcome::Silent
                 } else if class.method(name).is_some() {
                     let d = Diagnostic::error(msg::field_method_clash(name), span);
@@ -668,7 +676,7 @@ impl<'a> Infer<'a> {
         }
         let class = self.class(c);
         let Some(id) = class.method(name) else {
-            if class.bad_methods.contains(name) {
+            if class.bad_methods.contains(name) || class.outside_fields.contains(name) {
                 return Outcome::Silent;
             }
             if class.field(name).is_some() {
@@ -1820,6 +1828,24 @@ mod tests {
             "class S:\n  def __init__(self):\n    self.v = 1\n  def m():\n    return 1\ns = S()\ns.m()\n",
         );
         assert_eq!(ds.len(), 1, "{ds:?}");
+    }
+
+    #[test]
+    fn fields_outside_init_stay_quiet() {
+        // __init__ の外で作るフィールドは、名前解決が field_outside_init を出す。そのフィールドの読み書きと
+        // 呼び出しには、診断を重ねない（1つの誤りに診断は1つ）。
+        let ds = errs(
+            "class A:\n  def __init__(self):\n    self.x = 1\n  def g(self):\n    self.y = 2\n    self.y += 1\n    return self.y\na = A()\nprint(a.g(), a.y)\na.y = 5\na.y()\n",
+        );
+        assert_eq!(ds, vec![msg::field_outside_init("y")]);
+        // ほかのクラスの同じ名前は、そのまま誤りにする。
+        let ds = errs(
+            "class A:\n  def __init__(self):\n    self.x = 1\n  def g(self):\n    self.y = 2\nclass B:\n  def __init__(self):\n    self.x = 1\nprint(B().y)\n",
+        );
+        assert_eq!(
+            ds,
+            vec![msg::field_outside_init("y"), msg::no_attribute("B", "y")]
+        );
     }
 
     #[test]

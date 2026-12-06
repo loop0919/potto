@@ -73,6 +73,7 @@ impl<'a> Resolver<'a> {
             dataclass: false,
             fields: Vec::new(),
             methods: Vec::new(),
+            outside_fields: Vec::new(),
         };
         let mut pending = PendingClass {
             index,
@@ -261,8 +262,9 @@ impl<'a> Resolver<'a> {
         for p in std::mem::take(&mut self.pending_classes) {
             let fields = init_fields(&self.res, &p);
             self.res.classes[p.index].fields = fields;
-            let diags = check_class(&self.res, &p);
+            let (diags, outside) = check_class(&self.res, &p);
             self.diags.extend(diags);
+            self.res.classes[p.index].outside_fields = outside;
         }
     }
 }
@@ -457,8 +459,8 @@ fn init_fields(res: &Resolution, p: &PendingClass) -> Vec<FieldRes> {
 }
 
 /// メソッドと同じ名前のフィールド、self への代入、`__init__` の外で作るフィールド、`__init__` の文の
-/// 並び（`InitFlow`）を確かめる。
-fn check_class(res: &Resolution, p: &PendingClass) -> Vec<Diagnostic> {
+/// 並び（`InitFlow`）を確かめる。返すのは、診断と、field_outside_init を出した名前。
+fn check_class(res: &Resolution, p: &PendingClass) -> (Vec<Diagnostic>, Vec<String>) {
     let class = &res.classes[p.index];
     let fields: Vec<&str> = class.fields.iter().map(|f| f.name.as_str()).collect();
     let methods: HashSet<&str> = class.methods.iter().map(|(n, _)| n.as_str()).collect();
@@ -470,6 +472,7 @@ fn check_class(res: &Resolution, p: &PendingClass) -> Vec<Diagnostic> {
     }
     // 診断を出した、フィールドでない名前（名前ごとに1つ）。
     let mut outside = HashSet::new();
+    let mut outside_fields = Vec::new();
     for &f in &p.methods {
         let Some(t) = receiver(res, f) else { continue };
         let mut own = Vec::new();
@@ -503,6 +506,7 @@ fn check_class(res: &Resolution, p: &PendingClass) -> Vec<Diagnostic> {
                     let m = if methods.contains(x.name.as_str()) {
                         msg::field_method_clash(&x.name)
                     } else {
+                        outside_fields.push(x.name.clone());
                         msg::field_outside_init(&x.name)
                     };
                     diags.push(Diagnostic::error(m, e.span));
@@ -530,7 +534,7 @@ fn check_class(res: &Resolution, p: &PendingClass) -> Vec<Diagnostic> {
         }
         diags.append(&mut flow.diags);
     }
-    diags
+    (diags, outside_fields)
 }
 
 /// `__init__` の検査（判断4）。型を使わず、文の並びをたどって、値の入ったフィールドの集まり（`fields`

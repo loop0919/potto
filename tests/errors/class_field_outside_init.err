@@ -1,0 +1,4 @@
+class_field_outside_init.pto:6:9: エラー: フィールド y は、__init__ の中の self.y = ... か、クラスの直下の型注釈で作ります
+  |
+6 |         self.y = 2
+  |         ^^^^^^

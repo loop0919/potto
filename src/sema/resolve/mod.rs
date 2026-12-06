@@ -92,6 +92,9 @@ pub struct ClassRes {
     pub fields: Vec<FieldRes>,
     /// メソッドの名前と def 文の id（書いた順）。
     pub methods: Vec<(String, NodeId)>,
+    /// `__init__` の外で作るフィールドとして診断（field_outside_init）を出した名前。型推論は、この名前の
+    /// 読み書きと呼び出しに診断を重ねない。
+    pub outside_fields: Vec<String>,
 }
 
 impl ClassRes {
