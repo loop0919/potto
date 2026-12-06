@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::{Cx, Gone, Names, Owner, Ref, Resolver, Temp, VarId, VarKind};
+use super::{Cx, Gone, Names, Owner, Ref, Resolver, Temp, VarId, VarKind, Visible};
 use crate::msg;
 use crate::source::Span;
 use crate::syntax::ast::*;
@@ -184,12 +184,27 @@ impl<'a> Resolver<'a> {
         Outer::Module
     }
 
-    /// name が def の名前（モジュール直下の def、この関数の入れ子の def、外側の関数から見える入れ子の
-    /// def）か。そこへの代入は、定義し直しのエラーにする。
+    /// name が def かクラスの名前（モジュール直下の def とクラス、この関数の入れ子の def、外側の関数から
+    /// 見える入れ子の def）か。そこへの代入は、定義し直しのエラー（`redefined`）にする。
     pub(super) fn func_named(&self, name: &str) -> bool {
         self.def_names.contains_key(name)
-            || self.cx.nested_names.contains_key(name)
-            || matches!(self.outer_lookup(name), Outer::Func(_))
+            || self.class_names.contains_key(name)
+            || self.nested_func_named(name)
+    }
+
+    /// name が、この関数の入れ子の def か、外側の関数から見える入れ子の def の名前か。
+    fn nested_func_named(&self, name: &str) -> bool {
+        self.cx.nested_names.contains_key(name) || matches!(self.outer_lookup(name), Outer::Func(_))
+    }
+
+    /// `func_named` の名前への代入に出す文言。入れ子の def は、同じ名前のモジュール直下のクラスより
+    /// 近いので、関数の文言にする。
+    pub(super) fn redefined(&self, name: &str) -> String {
+        if self.class_names.contains_key(name) && !self.nested_func_named(name) {
+            msg::redefined_class(name)
+        } else {
+            msg::redefined_func(name)
+        }
     }
 
     /// Python が文法エラーにする global・nonlocal の書き方を確かめ（R43・R45）、誤りのあった名前を
@@ -303,13 +318,15 @@ impl<'a> Resolver<'a> {
     /// 後でたどる（`nested_bodies`）。
     pub(super) fn nested_def(&mut self, id: NodeId, f: &'a FuncDef, parent: NodeId) {
         let name = &f.name.name;
-        if self.visible(name).is_some() {
-            self.error(msg::redefined_func(name), f.name.span);
-        } else {
-            self.res.refs.insert(f.name.id, Ref::Func(id));
-            self.cur_scope()
-                .funcs
-                .insert(name.clone(), (id, f.name.span));
+        match self.visible(name) {
+            Some(Visible::Class(_)) => self.error(msg::redefined_class(name), f.name.span),
+            Some(_) => self.error(msg::redefined_func(name), f.name.span),
+            None => {
+                self.res.refs.insert(f.name.id, Ref::Func(id));
+                self.cur_scope()
+                    .funcs
+                    .insert(name.clone(), (id, f.name.span));
+            }
         }
         self.nested.insert(id, (parent, name.clone()));
         for p in &f.params {

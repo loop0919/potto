@@ -97,10 +97,10 @@ impl Infer<'_> {
     }
 
     /// 名前の参照がない（名前解決がエラーを出した）ときは毒にする。def と組み込み関数の名前は
-    /// 関数の値（value.rs）。
+    /// 関数の値（value.rs）。クラスの名前も、今は毒にする（class 文に診断を出した）。
     fn name(&mut self, e: &Expr) -> Type {
         match self.res.refs.get(&e.id).copied() {
-            None => self.poison(),
+            None | Some(Ref::Class(_)) => self.poison(),
             Some(Ref::Var(v)) => {
                 self.note_func_expr(e);
                 self.var_type(v)
@@ -239,8 +239,9 @@ impl Infer<'_> {
     fn call(&mut self, e: &Expr, func: &Expr, args: &[Arg]) -> Type {
         match &func.kind {
             ExprKind::Name(name) => match self.res.refs.get(&func.id).copied() {
-                // 名前解決がエラーを出した。引数もたどらない。
-                None => self.poison(),
+                // 名前解決がエラーを出した。引数もたどらない。クラスを作る呼び出しも、今は同じ
+                // （class 文に診断を出した）。
+                None | Some(Ref::Class(_)) => self.poison(),
                 Some(Ref::Builtin(b)) => self.builtin_call(e, b, name, args),
                 Some(Ref::Func(def)) => self.infer_user_call(e, func, def, args),
                 Some(Ref::Module(_)) => self.unsupported("このメソッド", func.span),

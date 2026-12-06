@@ -7,6 +7,7 @@
 //! 外側のコードで入れ子の def を使う位置では、その def が読み書きする外側の関数の変数に、もう値が
 //! 入っていること（`nested_checks`）。入れ子の def と nonlocal の解決は nested.rs。
 
+mod class;
 mod nested;
 
 use std::collections::{HashMap, HashSet};
@@ -16,6 +17,7 @@ use crate::msg;
 use crate::sema::builtins::{Builtin, KNOWN_MODULES, LibModule, builtin_by_name};
 use crate::source::{SourceFile, Span};
 use crate::syntax::ast::*;
+use class::PendingClass;
 use nested::{Frame, Outer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -43,20 +45,23 @@ pub struct VarInfo {
     pub owner: Owner,
 }
 
-/// `Func` は def 文の id。モジュール直下の def と入れ子の def のどちらも指す。
+/// `Func` は def 文の id。モジュール直下の def と入れ子の def のどちらも指す。`Class` は class 文の
+/// id（モジュール直下のクラスだけ）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ref {
     Var(VarId),
     Func(NodeId),
     Builtin(Builtin),
     Module(LibModule),
+    Class(NodeId),
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Resolution {
     /// VarId の番号順。
     pub vars: Vec<VarInfo>,
-    /// Name 式の id と、def の名前・Param・InputDecl・global・nonlocal・無名関数の引数の Ident の id。
+    /// Name 式の id と、def と class の名前・Param・InputDecl・global・nonlocal・無名関数の引数の Ident
+    /// の id。
     pub refs: HashMap<NodeId, Ref>,
     /// そこで変数を新しく作る代入先（Name 式・Ident）の id。
     pub declares: HashSet<NodeId>,
@@ -70,11 +75,38 @@ pub struct Resolution {
     /// def 文より後で作るもの。文は、変数が属するブロックの最初の文。これらの変数は `declares` にも
     /// `hoisted` にも入らない（もとの代入は宣言なしの代入になる）。
     pub predeclared: HashMap<NodeId, Vec<VarId>>,
+    /// モジュール直下のクラス（class 文の順）。Type::Class の番号はこの番号。
+    pub classes: Vec<ClassRes>,
+    /// メソッドの def 文の id → classes の番号。
+    pub method_class: HashMap<NodeId, usize>,
+}
+
+/// モジュール直下のクラス（class.rs）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassRes {
+    pub stmt: NodeId,
+    pub name: String,
+    /// @dataclass を付けたか、__init__ がなくクラスの直下にフィールドがある。
+    pub dataclass: bool,
+    /// クラスの直下の注釈の順、その後 __init__ で初めて代入した順。
+    pub fields: Vec<FieldRes>,
+    /// メソッドの名前と def 文の id（書いた順）。
+    pub methods: Vec<(String, NodeId)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldRes {
+    pub name: String,
+    /// クラスの直下の注釈の文の id。__init__ でだけ作るフィールドは None。
+    pub ann: Option<NodeId>,
+    /// 作った位置（注釈の名前か、最初の self.x の x）。
+    pub span: Span,
 }
 
 /// `src` は local_before_assign の行番号を求めるのに使う。
-/// モジュール直下を上から順にたどり、def の本体は最後にたどる（def より下で作る
+/// モジュール直下を上から順にたどり、def とメソッドの本体は最後にたどる（def より下で作る
 /// モジュールの変数も見えるように）。入れ子の def の本体は、外側の関数の本体の後にたどる。
+/// クラスのフィールドと `__init__` の検査は、すべての本体をたどった後（class.rs）。
 /// 診断は位置の順に並べて返す。
 pub fn resolve(module: &Module, src: &SourceFile) -> (Resolution, Vec<Diagnostic>) {
     let mut r = Resolver::new(src);
@@ -86,8 +118,15 @@ pub fn resolve(module: &Module, src: &SourceFile) -> (Resolution, Vec<Diagnostic
         .assigned
         .into_iter()
         .map(|(name, _)| name)
-        .filter(|name| !r.def_names.contains_key(name))
+        .filter(|name| !r.def_names.contains_key(name) && !r.class_names.contains_key(name))
         .collect();
+    // モジュールの for・while・if の中の class は書けない（`class_stmt`）。その名前は、class 文より
+    // 前で使っても何も言わない。
+    for (name, _) in names.classes {
+        if !r.class_names.contains_key(&name) {
+            r.cx.poison.insert(name);
+        }
+    }
     let top = r.new_scope(ScopeKind::Top, module.body.first());
     r.cx.scopes.push(top);
     r.stmts(&module.body);
@@ -103,6 +142,7 @@ pub fn resolve(module: &Module, src: &SourceFile) -> (Resolution, Vec<Diagnostic
     for (id, f) in std::mem::take(&mut r.pending_defs) {
         r.def_body(id, f, Vec::new());
     }
+    r.class_checks();
     r.finish()
 }
 
@@ -197,6 +237,8 @@ enum Visible {
     Var(Temp),
     /// 入れ子の def の名前か、`global f` と書いたモジュール直下の def の名前。
     Func(NodeId),
+    /// `global C` と書いたモジュール直下のクラスの名前。
+    Class(NodeId),
     /// `global x` と書いたが、モジュールに x がない（エラーは global 文で出した）。
     Missing,
 }
@@ -214,6 +256,8 @@ struct Resolver<'a> {
     /// if の外へ出した変数 → その if 文。さらに外の if へ出すときに付け替える。
     hoisted_at: HashMap<Temp, NodeId>,
     def_names: HashMap<String, NodeId>,
+    /// モジュール直下のクラスの名前 → class 文の id と、名前の位置。
+    class_names: HashMap<String, (NodeId, Span)>,
     module_top: HashMap<String, Temp>,
     module_gone: HashMap<String, Gone>,
     module_poison: HashSet<String>,
@@ -222,9 +266,12 @@ struct Resolver<'a> {
     /// そのうちモジュール直下の変数にならなかったものの、名前 → ブロックの種類と最初に作った場所。
     /// def からは見えない（同じ名前のモジュール直下の変数があっても、それを指すことにしない）。
     module_block: HashMap<String, (&'static str, Span)>,
+    /// 後でたどる def の本体（モジュール直下の def とメソッド）。
     pending_defs: Vec<(NodeId, &'a FuncDef)>,
+    /// すべての本体をたどった後で確かめるクラス（class.rs）。
+    pending_classes: Vec<PendingClass<'a>>,
     module_globals: Vec<&'a Ident>,
-    /// モジュールのどこかで代入する名前（def の名前を除く）。
+    /// モジュールのどこかで代入する名前（def とクラスの名前を除く）。
     module_assigned: HashSet<String>,
     /// たどっている無名関数の深さ。
     lambda_depth: usize,
@@ -257,12 +304,14 @@ impl<'a> Resolver<'a> {
             declared_by: HashMap::new(),
             hoisted_at: HashMap::new(),
             def_names: HashMap::new(),
+            class_names: HashMap::new(),
             module_top: HashMap::new(),
             module_gone: HashMap::new(),
             module_poison: HashSet::new(),
             module_block_made: Vec::new(),
             module_block: HashMap::new(),
             pending_defs: Vec::new(),
+            pending_classes: Vec::new(),
             module_globals: Vec::new(),
             module_assigned: HashSet::new(),
             lambda_depth: 0,
@@ -281,15 +330,27 @@ impl<'a> Resolver<'a> {
         self.diags.push(Diagnostic::error(message, span));
     }
 
+    /// モジュール直下の def とクラスの名前を集める。同じ名前を2回定義すれば、後の方に、前の方の
+    /// 種類（関数かクラスか）で定義し直しのエラーを出す。
     fn collect_defs(&mut self, body: &[Stmt]) {
         for s in body {
-            if let StmtKind::Def(f) = &s.kind {
-                if self.def_names.contains_key(&f.name.name) {
-                    self.error(msg::redefined_func(&f.name.name), f.name.span);
-                } else {
-                    self.def_names.insert(f.name.name.clone(), s.id);
+            let name = match &s.kind {
+                StmtKind::Def(f) => {
+                    self.res.funcs.push(s.id);
+                    &f.name
                 }
-                self.res.funcs.push(s.id);
+                StmtKind::Class(c) => &c.name,
+                _ => continue,
+            };
+            if self.def_names.contains_key(&name.name) {
+                self.error(msg::redefined_func(&name.name), name.span);
+            } else if self.class_names.contains_key(&name.name) {
+                self.error(msg::redefined_class(&name.name), name.span);
+            } else if let StmtKind::Class(_) = s.kind {
+                self.class_names
+                    .insert(name.name.clone(), (s.id, name.span));
+            } else {
+                self.def_names.insert(name.name.clone(), s.id);
             }
         }
     }
@@ -463,9 +524,10 @@ impl<'a> Resolver<'a> {
                 if self.cx.globals.contains(name) {
                     return Some(match self.module_top.get(name) {
                         Some(&t) => Visible::Var(t),
-                        None => match self.def_names.get(name) {
-                            Some(&d) => Visible::Func(d),
-                            None => Visible::Missing,
+                        None => match (self.def_names.get(name), self.class_names.get(name)) {
+                            (Some(&d), _) => Visible::Func(d),
+                            (None, Some(&(c, _))) => Visible::Class(c),
+                            (None, None) => Visible::Missing,
                         },
                     });
                 }
@@ -493,6 +555,7 @@ impl<'a> Resolver<'a> {
                 self.note_func(d, span);
                 Some(Ref::Func(d))
             }
+            Some(Visible::Class(c)) => Some(Ref::Class(c)),
             Some(Visible::Missing) => None,
             None => self.read_outside(name, span),
         };
@@ -585,6 +648,16 @@ impl<'a> Resolver<'a> {
         if let Some(&d) = self.def_names.get(name) {
             return Some(Ref::Func(d));
         }
+        if let Some(&(c, at)) = self.class_names.get(name) {
+            // モジュールのコードで class 文より前に使った（Python では NameError）。def の本体からは、
+            // def の名前と同じく、どこでも使える。
+            if self.cx.owner == Owner::Module && span.start < at.start {
+                let (line, _) = self.src.line_col(at.start as usize);
+                self.error(msg::used_before_def(name, line), span);
+                return None;
+            }
+            return Some(Ref::Class(c));
+        }
         if let Some(b) = builtin_by_name(name) {
             return Some(Ref::Builtin(b));
         }
@@ -636,8 +709,9 @@ impl<'a> Resolver<'a> {
                 self.res.refs.insert(node, Ref::Var(VarId(t)));
             }
             Some(Visible::Func(_)) => self.error(msg::redefined_func(name), span),
+            Some(Visible::Class(_)) => self.error(msg::redefined_class(name), span),
             Some(Visible::Missing) => {}
-            None if self.func_named(name) => self.error(msg::redefined_func(name), span),
+            None if self.func_named(name) => self.error(self.redefined(name), span),
             None if self.cx.poison.contains(name) => {}
             None => self.declare(name, node, span),
         }
@@ -655,11 +729,12 @@ impl<'a> Resolver<'a> {
                 return;
             }
             Some(Visible::Func(_)) => return self.error(msg::redefined_func(name), span),
+            Some(Visible::Class(_)) => return self.error(msg::redefined_class(name), span),
             Some(Visible::Missing) => return,
             None => {}
         }
         if self.func_named(name) {
-            return self.error(msg::redefined_func(name), span);
+            return self.error(self.redefined(name), span);
         }
         if self.cx.poison.contains(name) {
             return;
@@ -683,12 +758,15 @@ impl<'a> Resolver<'a> {
         };
         if let Some((kind, made)) = block
             && !self.def_names.contains_key(&n.name)
+            && !self.class_names.contains_key(&n.name)
         {
             self.report_gone(&n.name, Gone::Block(kind, made), n.span);
         } else if let Some(&t) = self.module_top.get(&n.name) {
             self.res.refs.insert(n.id, Ref::Var(VarId(t)));
         } else if let Some(&d) = self.def_names.get(&n.name) {
             self.res.refs.insert(n.id, Ref::Func(d));
+        } else if let Some(&(c, _)) = self.class_names.get(&n.name) {
+            self.res.refs.insert(n.id, Ref::Class(c));
         } else {
             self.error(msg::undefined(&n.name), n.span);
         }
@@ -750,15 +828,7 @@ impl<'a> Resolver<'a> {
                 }
             }
             StmtKind::Def(f) => self.def_stmt(s.id, f),
-            StmtKind::Class(c) => {
-                // 位置は `class` の語。デコレータがあるときは、その後ろの名前の位置で代える。
-                let span = if c.decorators.is_empty() {
-                    Span::new(s.span.start as usize, s.span.start as usize + "class".len())
-                } else {
-                    c.name.span
-                };
-                self.error(msg::unsupported("class"), span);
-            }
+            StmtKind::Class(c) => self.class_stmt(s, c),
             StmtKind::Global(names) => {
                 if self.cx.owner == Owner::Module {
                     self.module_globals.extend(names);
@@ -986,6 +1056,9 @@ impl<'a> Resolver<'a> {
         }
         cx.globals = names.globals.difference(&bad).cloned().collect();
         cx.poison = bad;
+        // def の中の class は書けない（`class_stmt`）。その名前は、class 文より前で使っても何も言わない。
+        cx.poison
+            .extend(names.classes.iter().map(|(name, _)| name.clone()));
         self.cx = cx;
         let top = self.new_scope(ScopeKind::Top, f.body.stmts.first());
         self.cx.scopes.push(top);
@@ -1165,10 +1238,12 @@ struct Names<'a> {
     nonlocals: Vec<&'a Ident>,
     /// def 文の名前と、その位置（出現順）。
     defs: Vec<(String, Span)>,
+    /// class 文の名前と、その位置（出現順）。
+    classes: Vec<(String, Span)>,
 }
 
-/// 本体で代入される名前、global・nonlocal と書いた名前、def 文の名前を集める。深いブロックの中も
-/// 見る。def 文の中（入れ子の def の本体）は見ない。
+/// 本体で代入される名前、global・nonlocal と書いた名前、def 文と class 文の名前を集める。深いブロックの
+/// 中も見る。def 文と class 文の中（入れ子の def の本体とクラスの本体）は見ない。
 fn collect_names<'a>(stmts: &'a [Stmt], out: &mut Names<'a>) {
     for s in stmts {
         match &s.kind {
@@ -1210,6 +1285,7 @@ fn collect_names<'a>(stmts: &'a [Stmt], out: &mut Names<'a>) {
             }
             StmtKind::Nonlocal(names) => out.nonlocals.extend(names),
             StmtKind::Def(f) => out.defs.push((f.name.name.clone(), f.name.span)),
+            StmtKind::Class(c) => out.classes.push((c.name.name.clone(), c.name.span)),
             _ => {}
         }
     }
@@ -1476,6 +1552,7 @@ mod tests {
                     Ref::Func(_) => "func".to_string(),
                     Ref::Builtin(_) => "builtin".to_string(),
                     Ref::Module(_) => "module".to_string(),
+                    Ref::Class(_) => "class".to_string(),
                 };
                 let star = if res.declares.contains(&o.id) {
                     "*"
@@ -1944,6 +2021,99 @@ mod tests {
         assert_eq!(
             errs("import numpy.linalg\nfrom collections import deque\nimport math, heapq\n"),
             vec!["numpy は使えません"]
+        );
+    }
+
+    #[test]
+    fn classes() {
+        let s = show("class P:\n  def __init__(self, a):\n    self.a = a\np = P(1)\n");
+        assert!(
+            s.contains("P@1:7=class") && s.contains("P@4:5=class"),
+            "{s}"
+        );
+        assert!(s.contains("a@3:14=p") && s.contains("self@3:5=p"), "{s}"); // self も a も引数
+        let ok = |s: &str| assert_eq!(errs(s), Vec::<String>::new(), "{s}");
+        ok("class A(object):\n  pass\n");
+        ok("class A():\n  '''doc'''\n  x: int\n");
+        ok(
+            "class U:\n  def __init__(self, n):\n    self.p = [-1] * n\n    if n > 0:\n      self.k = 1\n    else:\n      self.k = 2\n    self.s = self.k\n",
+        );
+        assert_eq!(
+            errs("class A(B):\n  pass\n"),
+            vec![msg::unsupported("継承")]
+        );
+        assert_eq!(
+            errs("class A:\n  x = 0\n"),
+            vec![msg::unsupported("クラス変数")]
+        );
+        assert_eq!(
+            errs("class A:\n  @staticmethod\n  def f(): pass\n"),
+            vec![msg::unsupported("@staticmethod")]
+        );
+        assert_eq!(
+            errs("@dataclass(order=True)\nclass A:\n  x: int\n"),
+            vec![msg::unsupported("引数のある @dataclass")]
+        );
+        assert_eq!(
+            errs("def f():\n  class A:\n    pass\n"),
+            vec![msg::unsupported("ここでの class")]
+        );
+        assert_eq!(
+            errs("class A:\n  def __len__(self): return 0\n"),
+            vec![msg::unsupported("__len__")]
+        );
+        assert_eq!(
+            errs("class A:\n  def __lt__(self): return True\n"),
+            vec![msg::special_arity("__lt__", 2)]
+        );
+        assert_eq!(
+            errs("class A:\n  def f(): return 1\n"),
+            vec![msg::method_without_self("f")]
+        );
+        ok("class A:\n  x: int = 0\n"); // @dataclass がなくても dataclass（判断3）
+        assert_eq!(
+            errs("class A:\n  def __init__(self):\n    self.f = 1\n  def f(self): pass\n"),
+            vec![msg::field_method_clash("f")]
+        );
+        assert_eq!(
+            errs(
+                "class A:\n  def __init__(self):\n    self.x = 1\n  def g(self):\n    self.y = 2\n"
+            ),
+            vec![msg::field_outside_init("y")]
+        );
+        assert_eq!(
+            errs("class A:\n  def __init__(self, c):\n    if c:\n      self.x = 1\n"),
+            vec![msg::field_unset("x")]
+        );
+        assert_eq!(
+            errs("class A:\n  def __init__(self):\n    for i in range(3):\n      self.x = i\n"),
+            vec![msg::field_unset("x")]
+        );
+        assert_eq!(
+            errs("class A:\n  def __init__(self):\n    self.x = self.x + 1\n"),
+            vec![msg::field_before_set("x")]
+        );
+        assert_eq!(
+            errs(
+                "class A:\n  def __init__(self):\n    self.g()\n    self.x = 1\n  def g(self): pass\n"
+            ),
+            vec![msg::self_before_fields()]
+        );
+        assert_eq!(
+            errs("class A:\n  def __init__(self):\n    self.x = 1\n    return 2\n"),
+            vec![msg::init_return_value()]
+        );
+        assert_eq!(
+            errs("class A:\n  def f(self):\n    self = 1\n"),
+            vec![msg::unsupported("self への代入")]
+        );
+        assert_eq!(
+            errs("A = 1\nclass A:\n  pass\n"),
+            vec![msg::redefined_class("A")]
+        );
+        assert_eq!(
+            errs("x = A()\nclass A:\n  pass\n"),
+            vec![msg::used_before_def("A", 2)]
         );
     }
 }

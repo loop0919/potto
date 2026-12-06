@@ -797,6 +797,20 @@ fn unsupported_constructs() {
 }
 
 #[test]
+fn classes_are_not_typed_yet() {
+    // 名前解決が受け付けた class 文に、`class` の語の位置で出す。クラスの名前は毒で、診断を重ねない。
+    let (_, _, _, ds) = run("class A:\n  pass\nx = A()\nprint(x)\nA\n");
+    let msgs: Vec<&str> = ds.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(msgs, vec![msg::unsupported("class")]);
+    assert_eq!(ds[0].primary_span(), Span::new(0, 5));
+    // 名前解決が断った class 文には重ねない。
+    assert_eq!(
+        errs("def f():\n  class A:\n    pass\n"),
+        vec![msg::unsupported("ここでの class")]
+    );
+}
+
+#[test]
 fn undefined_names_do_not_cascade() {
     assert_eq!(
         errs("y = z + 1\nprint(y)\n"),

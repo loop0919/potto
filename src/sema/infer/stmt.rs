@@ -78,9 +78,19 @@ impl Infer<'_> {
             StmtKind::Input(decls) => self.input(decls),
             // 既定値の型を記録し、本体を1回だけ検査する（func.rs）。
             StmtKind::Def(f) => self.def_stmt(s.id, f),
-            // class 文は名前解決が断る。型推論には届かない。
-            StmtKind::Class(_)
-            | StmtKind::Break
+            // クラスの型はまだない。名前解決が受け付けたクラスに、まだ対応していないと出す（位置は
+            // `class` の語。デコレータがあるときは名前）。名前解決が断った class 文には重ねない。
+            StmtKind::Class(c) => {
+                if self.res.classes.iter().any(|k| k.stmt == s.id) {
+                    let span = if c.decorators.is_empty() {
+                        Span::new(s.span.start as usize, s.span.start as usize + "class".len())
+                    } else {
+                        c.name.span
+                    };
+                    self.error(msg::unsupported("class"), span);
+                }
+            }
+            StmtKind::Break
             | StmtKind::Continue
             | StmtKind::Pass
             | StmtKind::Global(_)

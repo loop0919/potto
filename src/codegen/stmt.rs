@@ -174,7 +174,7 @@ impl<'a> Gen<'a> {
                 }
             }
             StmtKind::Def(f) => self.nested_def(s.id, f),
-            // class 文は名前解決が断るので、生成には届かない。
+            // class 文は名前解決か型推論が断るので、生成には届かない。
             StmtKind::Class(_)
             | StmtKind::Global(_)
             | StmtKind::Nonlocal(_)

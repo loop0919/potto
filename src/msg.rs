@@ -157,6 +157,9 @@ pub fn unknown_kw(func: &str, kw: &str) -> String {
 pub fn redefined_func(name: &str) -> String {
     format!("{name} はすでに関数として定義されています")
 }
+pub fn redefined_class(name: &str) -> String {
+    format!("{name} はすでにクラスとして定義されています")
+}
 pub fn mixed_minmax() -> String {
     "min と max には int と float を混ぜて渡せません".to_string()
 }
@@ -232,6 +235,39 @@ pub fn return_outside() -> String {
 }
 pub fn inclusive_misplaced() -> String {
     "= を付けられるのは range の始まりと終わりだけです".to_string()
+}
+/// `__init__` の外（ほかのメソッドか、`__init__` の中の入れ子の def）で、フィールドでない `self.name` に
+/// 代入した。
+pub fn field_outside_init(name: &str) -> String {
+    format!(
+        "フィールド {name} は、__init__ の中の self.{name} = ... か、クラスの直下の型注釈で作ります"
+    )
+}
+pub fn field_unset(name: &str) -> String {
+    format!("__init__ が self.{name} に値を入れずに終わる道があります")
+}
+pub fn field_before_set(name: &str) -> String {
+    format!("self.{name} に値を入れる前に読んでいます")
+}
+pub fn self_before_fields() -> String {
+    "__init__ ですべてのフィールドに値を入れる前に、self を使っています".to_string()
+}
+pub fn init_return_value() -> String {
+    "__init__ では値を返せません".to_string()
+}
+pub fn method_without_self(name: &str) -> String {
+    format!("メソッド {name} に self の引数がありません")
+}
+/// 特殊メソッド name の引数の数が n でない。
+pub fn special_arity(name: &str, n: usize) -> String {
+    format!("{name} は self を含めて {n} 個の引数で書きます")
+}
+pub fn field_method_clash(name: &str) -> String {
+    format!("{name} はメソッドの名前なので、フィールドの名前にできません")
+}
+/// `__init__` のあるクラスの直下の、値のある型注釈（`unsupported("クラス変数")`）のヒント。
+pub fn field_in_init_help(name: &str) -> String {
+    format!("インスタンスのフィールドは、__init__ の中で self.{name} = ... と書きます")
 }
 /// potto がパニックした（potto の不具合）。2行目に、パニックの文言と起きた場所。
 pub fn internal_panic(message: &str, location: Option<&str>) -> String {
