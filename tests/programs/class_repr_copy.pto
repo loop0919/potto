@@ -1,0 +1,167 @@
+# expect: python
+# 利用者の __repr__・__str__ が、表示している値（リストの要素、変数、フィールド）を消したり入れ替えたりしても、
+# Python と同じく、表示を始めたときの値を表示する。
+from dataclasses import dataclass
+
+
+# str(a[0])：要素の __repr__ が a に何度も足す（リストの領域が取り直される）。
+class R:
+    def __init__(self, v):
+        self.v = v
+
+    def __repr__(self):
+        for i in range(100):
+            a.append((R(i), i))
+        return "R" + str(self.v)
+
+
+a = [(R(1), 7)]
+print(str(a[0]))
+print(len(a))
+print(f"{a[1]}!", len(a))
+
+
+class G:
+    def __init__(self, v):
+        self.v = v
+
+    def __repr__(self):
+        for i in range(100):
+            hs.append(H(G(i), i))
+        return "G" + str(self.v)
+
+
+@dataclass
+class H:
+    g: G
+    n: int
+
+
+hs = [H(G(3), 9)]
+print(str(hs[0]))
+print(len(hs))
+
+
+# print(a)：要素の __repr__ がリストを空にする。Python と同じく、残りの要素は表示しない。
+class C:
+    def __init__(self, v):
+        self.v = v
+
+    def __repr__(self):
+        cs.clear()
+        return "C" + str(self.v)
+
+
+@dataclass
+class B:
+    c: C
+    n: int
+
+
+cs = [B(C(1), 5), B(C(2), 6)]
+print(cs)
+print(len(cs))
+cs = [B(C(3), 7)]
+print([cs], len(cs))
+
+
+class T:
+    def __init__(self, v):
+        self.v = v
+
+    def __repr__(self):
+        ts.clear()
+        return "T" + str(self.v)
+
+
+ts = [(T(6), 3), (T(7), 4)]
+print(ts)
+print(len(ts))
+
+
+# f"{g}"：__str__ が g に別のオブジェクトを入れる。表示は、入れ替える前のオブジェクトの __str__ の結果。
+class P:
+    def __init__(self, v):
+        self.v = v
+
+    def __str__(self):
+        global g
+        g = P(self.v + 1)
+        return "P" + str(self.v)
+
+
+g = P(1)
+print(f"{g}")
+print(f"{g} {g}")
+print(f"[{g}]", str(g))
+
+
+# f 文字列の dataclass：フィールドの __repr__ が、表示しているモジュールの変数に別のオブジェクトを入れる。
+class Q:
+    def __init__(self, v):
+        self.v = v
+
+    def __repr__(self):
+        global h
+        h = K(Q(self.v + 10), self.v + 10)
+        return "Q" + str(self.v)
+
+
+@dataclass
+class K:
+    q: Q
+    n: int
+
+
+h = K(Q(1), 2)
+print(f"{h}")
+print(f"{h}")
+
+
+# dataclass の repr：フィールドの __repr__ が、持ち主のフィールドを入れ替える。
+class X:
+    def __init__(self, v):
+        self.v = v
+
+    def __repr__(self):
+        d.a = X(self.v + 100)
+        return "X" + str(self.v)
+
+
+@dataclass
+class D:
+    a: X
+    b: int
+
+
+d = D(X(1), 2)
+print(d)
+print(d)
+print(str(d), f"{d}")
+
+
+# 入れ子の dataclass：内側の dataclass のフィールドの __repr__ が、外側のフィールドを入れ替える。
+class Y:
+    def __init__(self, v):
+        self.v = v
+
+    def __repr__(self):
+        w.a = U(Y(self.v + 100), 9)
+        return "Y" + str(self.v)
+
+
+@dataclass
+class U:
+    y: Y
+    c: int
+
+
+@dataclass
+class W:
+    a: U
+    b: int
+
+
+w = W(U(Y(1), 2), 3)
+print(w)
+print(w)

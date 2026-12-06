@@ -190,7 +190,10 @@ impl<'a> Gen<'a> {
             let repr = match call("__repr__") {
                 Some(f) => format!("return {f}(x);"),
                 None if wrote("__repr__") => unset("(void)x; "),
-                None => repr_hook(c),
+                None => {
+                    let runs_user = c.fields.iter().any(|(_, t)| self.has_specials(t));
+                    repr_hook(c, h, runs_user)
+                }
             };
             out.push((format!("pt::Str pt_repr(const {h}& x)"), repr));
         }
@@ -508,7 +511,12 @@ fn dataclass_eq(c: &ClassInfo) -> String {
 /// 同じ形。値の構造体の生成する repr は、利用者の `__repr__` を呼ばず（sema/value_class.rs）、repr の途中に戻らない
 /// ので、repr の途中かどうかを覚えない。値の構造体には id がないので、object.__repr__ の形からアドレスを除く
 /// （`<__main__.P object>`。実行時エラーの文言にだけ出る）。
-fn repr_hook(c: &ClassInfo) -> String {
+///
+/// `h` はクラスの C++ の型。`runs_user` は、フィールドの repr が利用者のコードを動かしうるか（フィールドの型の
+/// `has_specials`）。動かしうるハンドルの dataclass は、x のコピー `o` を持ってから読む（x はリストの要素や
+/// ほかのオブジェクトのフィールドの参照でありうる。利用者のコードがそれを消しても、Python と同じく、repr している
+/// オブジェクトは残り、後のフィールドもそのオブジェクトから読む）。
+fn repr_hook(c: &ClassInfo, h: &str, runs_user: bool) -> String {
     if !c.dataclass && c.value {
         let text = format!("<__main__.{} object>", c.name);
         return format!("(void)x; return {};", str_lit(&text));
@@ -519,11 +527,18 @@ fn repr_hook(c: &ClassInfo) -> String {
     if c.fields.is_empty() {
         return format!("(void)x; return {};", str_lit(&format!("{}()", c.name)));
     }
+    let keep = runs_user && !c.value;
+    let o = if keep { "o" } else { "x" };
     let mut body = if c.value {
         format!("pt::Str s = {}; ", str_lit(&format!("{}(", c.name)))
     } else {
+        let copy = if keep {
+            format!("const {h} o = x; ")
+        } else {
+            String::new()
+        };
         format!(
-            "pt::ReprGuard guard(x.id()); if (guard.busy()) return {}; pt::Str s = {}; ",
+            "{copy}pt::ReprGuard guard({o}.id()); if (guard.busy()) return {}; pt::Str s = {}; ",
             str_lit("..."),
             str_lit(&format!("{}(", c.name))
         )
@@ -531,7 +546,7 @@ fn repr_hook(c: &ClassInfo) -> String {
     for (k, (name, _)) in c.fields.iter().enumerate() {
         let sep = if k == 0 { "" } else { ", " };
         body.push_str(&format!(
-            "s += {}; s += pt::repr(x->{}); ",
+            "s += {}; s += pt::repr({o}->{}); ",
             str_lit(&format!("{sep}{name}=")),
             field_name(name)
         ));

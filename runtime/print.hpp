@@ -58,11 +58,9 @@ template <class K, class V>
 struct ReachesUser<Dict<K, V>> : std::bool_constant<ReachesUser<K>::value || ReachesUser<V>::value> {};
 template <class... T>
 struct ReachesUser<std::tuple<T...>> : std::bool_constant<(ReachesUser<T>::value || ...)> {};
-}  // namespace detail
 
-// タプルの要素は repr で表示する。(1, 'a', 2.0)、要素が1つなら (1,)、空なら ()。
 template <class... T>
-Str to_str(const std::tuple<T...>& t) {
+Str tuple_repr(const std::tuple<T...>& t) {
   Str s = "(";
   std::apply(
       [&s](const auto&... xs) {
@@ -74,18 +72,40 @@ Str to_str(const std::tuple<T...>& t) {
   s += ')';
   return s;
 }
+}  // namespace detail
+
+// タプルの要素は repr で表示する。(1, 'a', 2.0)、要素が1つなら (1,)、空なら ()。要素の repr が利用者のクラスの
+// repr を呼びうるタプルは、利用者のコードが動く前にコピーして持つ（参照のままだと、利用者のコードがリストの要素や
+// フィールドのタプルを消しうる）。
+template <class... T>
+Str to_str(const std::tuple<T...>& t) {
+  if constexpr (detail::ReachesUser<std::tuple<T...>>::value) {
+    const std::tuple<T...> keep = t;
+    return detail::tuple_repr(keep);
+  } else {
+    return detail::tuple_repr(t);
+  }
+}
 
 namespace detail {
+// 要素の repr が利用者のクラスの repr を呼びうるリストは、要素をコピーしてから repr する（利用者のコードがリストを
+// 変えると、要素の参照は消えうる）。Python と同じく、毎回いまの長さと比べる。
 template <class T>
 Str list_repr(const List<T>& a) {
   Str s = "[";
   for (i64 i = 0; i < a.len(); ++i) {
     if (i != 0) s += ", ";
-    s += pt::repr(a.get(i));
+    if constexpr (ReachesUser<T>::value) {
+      const T x = a.get(i);
+      s += pt::repr(x);
+    } else {
+      s += pt::repr(a.get(i));
+    }
   }
   s += ']';
   return s;
 }
+// タプル（tuple[T, ...]）は作った後に変わらないので、repr の間に持つハンドルのコピー（to_str の keep）が要素を守る。
 template <class T>
 Str vtuple_repr(const VTuple<T>& a) {
   Str s = "(";
@@ -135,6 +155,8 @@ Str set_repr(const Set<T>& st) {
 // repr の途中の同じ入れ物（同じ id）を [...]・(...)・{...}・set(...) にする（利用者の __repr__ が、自分を入れた
 // モジュールの変数のリストを repr しても止まる）。Python と同じく、リストとタプルは空かどうかを先に、辞書と集合は
 // 後に見る。repr の間は、入れ物のハンドルのコピーを持つ（利用者のコードが変数に別の入れ物を入れても消えない）。
+// 要素も、利用者のコードが動く前にコピーを持つ（リストは list_repr、辞書と集合は取り出した値。利用者のコードが
+// 入れ物を変えても、repr している要素は消えない）。
 // 長さの決まったタプル（std::tuple）は値で、同じタプルかどうかがわからないので、覚えない。
 
 // [1, 'a']。要素は repr で表示する。

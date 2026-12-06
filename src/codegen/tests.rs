@@ -350,7 +350,9 @@ fn dataclass_hooks() {
         "k_S(INT64_C(1), k_E(), INT64_C(1))",
         // 同じオブジェクトか、フィールドを順に比べる。クラスのフィールドは、利用者のコードの == と同じく pt_eq。
         "{ return a.same(b) || (a->a_total == b->a_total && pt_eq(a->a_e, b->a_e) && a->a_size == b->a_size); }",
-        "pt::Str pt_repr(const pt::Obj<c_S>& x) { pt::ReprGuard guard(x.id());",
+        // フィールドの repr が利用者の __repr__ を呼ぶので、x（リストの要素などの参照でありうる）のコピーを持つ。
+        "pt::Str pt_repr(const pt::Obj<c_S>& x) { const pt::Obj<c_S> o = x; pt::ReprGuard guard(o.id());",
+        "s += pt::repr(o->a_e);",
         "pt::Str pt_str(const pt::Obj<c_S>& x) { return pt_repr(x); }",
         "pt::Str pt_str(const c_E& x) { return pt_repr(x); }",
         "pt::Str pt_repr(const c_E& x) { return f_E___repr___",
@@ -359,6 +361,16 @@ fn dataclass_hooks() {
     }
     // __hash__ を書いていない dataclass は、辞書のキーや集合の要素にできないので、pt_hash を書かない。
     assert!(!cpp.contains("pt_hash(const pt::Obj<c_S>&"), "{cpp}");
+    // フィールドの repr が利用者のコードに届かないハンドルの dataclass は、コピーを持たない（今までと同じ）。
+    let cpp = build(
+        "@dataclass\nclass C:\n  n: int\n  xs: list[int]\nc = C(1, [2])\nc.n = 3\nprint(c)\n",
+    );
+    assert!(!is_value(&cpp, "C"), "{cpp}");
+    assert!(
+        cpp.contains("pt::Str pt_repr(const pt::Obj<c_C>& x) { pt::ReprGuard guard(x.id()); if (guard.busy()) return pt::Str(\"...\", 3); pt::Str s = pt::Str(\"C(\", 2); s += pt::Str(\"n=\", 2); s += pt::repr(x->a_n);"),
+        "{cpp}"
+    );
+    assert!(!cpp.contains(" o = x;"), "{cpp}");
     // フィールドのない dataclass（値の構造体）。
     let cpp = build("@dataclass\nclass Z:\n  pass\nprint(Z() == Z(), Z())\n");
     for want in [
