@@ -249,6 +249,36 @@ fn fstring_parts_in_order() {
 }
 
 #[test]
+fn print_copies_args_only_when_user_str_runs() {
+    // 表示の途中で利用者のコードが動かなければ、引数は参照のまま渡す（コピーしない）。
+    let cpp = build("a = [\"x\"]\ns = \"y\"\nprint(a, a[0], s)\n");
+    assert!(
+        cpp.contains(
+            "pt::print(pt::Str(\" \", 1), pt::Str(\"\\012\", 1), g_a, g_a.get(INT64_C(0)), g_s)"
+        ),
+        "{cpp}"
+    );
+    // __str__ が動くなら、どの引数も表示の前に一時変数に持つ（最後の引数も、要素の読み出しも）。
+    let p =
+        "class P:\n  def __init__(self):\n    self.v = 1\n  def __str__(self):\n    return \"P\"\n";
+    let cpp = build(&format!(
+        "{p}a = [\"x\"]\ns = \"y\"\np = P()\nprint(p, a[0], s)\n"
+    ));
+    for want in [
+        "= g_p; ",
+        "pt::Str t_",
+        "= g_a.get(INT64_C(0)); ",
+        "= g_s; ",
+    ] {
+        assert!(cpp.contains(want), "{want}: {cpp}");
+    }
+    assert!(!cpp.contains("const pt::Str& t_"), "{cpp}");
+    // * の展開は、リストをコピーしてから並べる。
+    let cpp = build(&format!("{p}ps = [P()]\nprint(*ps)\n"));
+    assert!(cpp.contains("= g_ps.copy();"), "{cpp}");
+}
+
+#[test]
 fn classes_become_structs_and_handles() {
     let p = "class P:\n  def __init__(self, x):\n    self.x = x\n    self.ys = []\n  def add(self, y):\n    self.ys.append(y)\n    return len(self.ys)\n";
     let q = "class Q:\n  def __init__(self):\n    self.v = 0\n";

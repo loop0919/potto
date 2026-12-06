@@ -365,7 +365,7 @@ impl<'a> Gen<'a> {
     }
 
     /// 式 x の型に、利用者の特殊メソッドを持つクラスがあるか（class.rs の `has_specials`）。
-    fn typed_specials(&self, x: &Expr) -> bool {
+    pub(super) fn typed_specials(&self, x: &Expr) -> bool {
         self.body
             .expr_types
             .get(&x.id)

@@ -399,9 +399,11 @@ impl<'a> Gen<'a> {
     }
 
     /// `*x` のある print。引数を書いた順にすべて評価してから（`*x` はその位置で並べる）、
-    /// 1つずつ sep をはさんで出す。値を返さない C++ の式を返す。
-    pub(super) fn print_star(&mut self, args: &[Arg]) -> String {
-        let has_call = args.iter().any(|a| self.calls_user(arg_expr(a)));
+    /// 1つずつ sep をはさんで出す。値を返さない C++ の式を返す。`runs_user` は、表示の途中で利用者の
+    /// コード（`__str__`・`__repr__`）が動きうるか（expr.rs の `print`）。動くなら、Python と同じく表示の前に
+    /// `*x` をすべて並べ（リスト・辞書・集合はコピーする）、ほかの引数も一時変数に持つ。
+    pub(super) fn print_star(&mut self, args: &[Arg], runs_user: bool) -> String {
+        let has_call = runs_user || args.iter().any(|a| self.calls_user(arg_expr(a)));
         let effect: Vec<bool> = args
             .iter()
             .map(|a| !self.is_simple(arg_expr(a), !has_call))
@@ -419,8 +421,8 @@ impl<'a> Gen<'a> {
                     }
                     continue;
                 }
-                // 後の引数の評価が x を変えうるなら、その場で並べた値（複製）を持つ。
-                let later = effect[i + 1..].iter().any(|&e| e);
+                // 後の引数の評価か表示が x を変えうるなら、その場で並べた値（複製）を持つ。
+                let later = runs_user || effect[i + 1..].iter().any(|&e| e);
                 let star = matches!(a, Arg::Star(_));
                 let (value, ty) = match ty {
                     Type::List(_) | Type::Dict(..) | Type::Set(_) if star && later => {

@@ -275,6 +275,32 @@ impl<'a> Gen<'a> {
         (pre, codes)
     }
 
+    /// 値を左から右に評価し、一時変数にコピーして持つ。`seq` と違い、最後の値もその場では評価せず、要素を
+    /// 参照で持たない。値を使う前に利用者のコードが動くとき（print の表示の途中の `__str__`）に使う。
+    /// リテラルと、利用者のコードが書き換えられない変数（`is_simple` の allow_global が false）だけは、
+    /// そのまま読む。Discard は文として評価する。
+    pub(super) fn seq_owned(&mut self, items: &[(&Expr, Use)]) -> (String, Vec<String>) {
+        let mut pre = String::new();
+        let mut codes = Vec::new();
+        for (e, u) in items {
+            let code = self.expr(e);
+            let simple = self.is_simple(e, false);
+            if *u == Use::Discard {
+                if !simple {
+                    pre.push_str(&format!("(void)({code}); "));
+                }
+                codes.push(String::new());
+            } else if simple {
+                codes.push(code);
+            } else {
+                let t = self.temp();
+                pre.push_str(&format!("{} {t} = {code}; ", self.cpp(self.ty(e))));
+                codes.push(t);
+            }
+        }
+        (pre, codes)
+    }
+
     // ---- 演算子 ----
 
     fn unary(&mut self, e: &Expr, x: &Expr) -> String {
@@ -523,9 +549,15 @@ impl<'a> Gen<'a> {
     }
 
     /// `print(*args, sep=, end=, flush=)`。flush= は評価だけして使わない（ランタイムが流す）。
+    /// 表示する値の型に利用者の特殊メソッドを持つクラスがあれば、表示の途中で利用者のコード（`__str__`・
+    /// `__repr__`）が動き、後ろの引数が読んだ変数やリストを変えうる。そのときは Python と同じく、引数を
+    /// すべて評価して一時変数に持ってから表示する（`seq_owned`）。
     fn print(&mut self, args: &[Arg]) -> String {
+        let runs_user = args
+            .iter()
+            .any(|a| !matches!(a, Arg::Keyword(..)) && self.typed_specials(arg_expr(a)));
         if args.iter().any(|a| matches!(a, Arg::Star(_))) {
-            return self.print_star(args);
+            return self.print_star(args, runs_user);
         }
         let items: Vec<(&Expr, Use)> = args
             .iter()
@@ -534,7 +566,11 @@ impl<'a> Gen<'a> {
                 _ => (arg_expr(a), Use::Once),
             })
             .collect();
-        let (pre, codes) = self.seq(&items);
+        let (pre, codes) = if runs_user {
+            self.seq_owned(&items)
+        } else {
+            self.seq(&items)
+        };
         let mut sep = str_lit(" ");
         let mut end = str_lit("\n");
         let mut values = String::new();

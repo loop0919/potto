@@ -1,0 +1,84 @@
+# expect: python
+# 表示の途中で __str__・__repr__ が動いても、print は引数をすべて評価してから表示する（Python と同じ）。
+
+
+# __str__ が、表示している変数に別のオブジェクトを入れる。
+class P:
+    def __init__(self, x):
+        self.x = [x, x + 1]
+
+    def __str__(self):
+        global g
+        g = P(100)
+        return "P"
+
+
+g = P(1)
+print(g, g.x)
+print(g.x, g, g.x, sep=", ")
+print(g)
+
+
+# __str__ が、後ろの引数が読んだリストに足す。
+log = [7]
+note = "a"
+
+
+class Q:
+    def __init__(self):
+        self.v = 1
+
+    def __str__(self):
+        global note
+        for i in range(1000):
+            log.append(i)
+        note = "b"
+        return "Q"
+
+
+print(Q(), log[0], note, len(log))
+print(Q(), log[1], end=note + "\n")
+print(len(log))
+s = f"{Q()} {log[0]}"
+print(s)
+
+
+# __repr__ が、表示しているリストに足す（* の展開は、表示の前に済ませる）。
+class S:
+    def __init__(self, v):
+        self.v = v
+
+    def __str__(self):
+        objs.append(S(self.v + 10))
+        return "S" + str(self.v)
+
+
+objs = [S(1), S(2), S(3)]
+print(*objs)
+print(len(objs))
+print(*objs[:2], objs[0], sep="-")
+print(len(objs))
+print(*objs, *objs, sep="")
+print(len(objs))
+
+
+# __repr__ が、表示している辞書に足す。
+class D:
+    def __init__(self, k):
+        self.k = k
+
+    def __repr__(self):
+        table[self.k + 100] = 0
+        return "D" + str(self.k)
+
+
+table = {1: 0, 2: 0}
+ds = [D(1), D(2)]
+print(*ds, len(table))
+print(len(table))
+keys = {D(3): 1, D(4): 2}
+print(*keys)
+print(len(table))
+marks = {D(5), D(6)}
+print(*marks, sep=",")
+print(len(table))
